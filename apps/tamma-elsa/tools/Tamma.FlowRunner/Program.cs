@@ -84,6 +84,12 @@ public static class Program
 
         if (options.Command == "delivers-changes")
         {
+            if (BrainFlowDeliveryAudit.ValidateInputPaths(options.FlowsDir!, options.EnabledPath, options.BaselineDir) is { } pathError)
+            {
+                await stderr.WriteLineAsync(pathError).ConfigureAwait(false);
+                return ExitUsage;
+            }
+
             var services = BrainFlowLoader.PrivateServices();
             var read = BrainFlowDeliveryAudit.ReadDirectory(options.FlowsDir!, services);
             if (read.Errors.Count > 0)
@@ -144,7 +150,8 @@ public static class Program
             {
                 try
                 {
-                    targetFingerprints = BrainFlowDeliveryAudit.ComputeContentFingerprints(options.FlowsDir!, files);
+                    targetFingerprints = BrainFlowDeliveryAudit.ComputeContentFingerprints(
+                        options.FlowsDir!, files, read.RawFileHashes, read.RawPromptHashes);
                 }
                 catch (Exception e) when (IsUnreadable(e))
                 {
@@ -153,33 +160,70 @@ public static class Program
                 }
             }
 
-            IReadOnlyList<RefusedEntry>? refused = null;
-            if (enabledBrain is not null)
+            IReadOnlyDictionary<string, IReadOnlySet<CellPool>>? headStartable = enabledBrain is not null
+                ? BrainFlowDeliveryAudit.SelectStartableVersions(files, enabledBrain)
+                : null;
+
+            bool IsBlockingAgainstBaseline(string key, IEnumerable<CellPool> failingPools)
             {
-                refused = results
-                    .Where(r => (!enabledBrain.TryGetValue(r.FlowId, out var on) || on)
-                                && r.RefusedPools.Count > 0)
-                    .Select(r =>
+                if (baseline is null || targetFingerprints is null) return true;
+                var sameContent = baseline.Fingerprints.TryGetValue(key, out var baseFp)
+                                  && targetFingerprints.TryGetValue(key, out var curFp)
+                                  && string.Equals(baseFp, curFp, StringComparison.Ordinal);
+                if (!sameContent) return true;
+                if (!baseline.StartableVersions.TryGetValue(key, out var basePools)) return true;
+                return failingPools.Any(p => !basePools.Contains(p));
+            }
+
+            IReadOnlyList<RefusedEntry>? refused = null;
+            var blockingUnknown = false;
+            var unknownLines = new List<string>();
+            if (enabledBrain is not null && headStartable is not null)
+            {
+                var refusedList = new List<RefusedEntry>();
+                foreach (var r in results)
+                {
+                    var key = $"{r.FlowId}@{r.Version}";
+                    if (!headStartable.TryGetValue(key, out var startablePools) || startablePools.Count == 0)
+                        continue;
+
+                    var startableUnknownPools = r.Pools
+                        .Where(p => startablePools.Contains(p.Pool) && p.Unknown is { Count: > 0 })
+                        .ToList();
+                    if (startableUnknownPools.Count > 0)
+                    {
+                        var unkBlocking = IsBlockingAgainstBaseline(key, startableUnknownPools.Select(p => p.Pool));
+                        if (unkBlocking) blockingUnknown = true;
+                        var unkItems = BrainFlowDeliveryAudit.SortAndDeduplicateUnknowns(
+                            startableUnknownPools.SelectMany(p => p.Unknown!).ToList());
+                        var unkDetails = string.Join(", ", unkItems.Select(u =>
+                            string.IsNullOrEmpty(u.Stage) ? u.Tool : $"{u.Stage}:{u.Tool}"));
+                        var prefix = unkBlocking ? "UNKNOWN" : "UNKNOWN (existing in baseline, non-blocking)";
+                        unknownLines.Add($"{prefix} {key}: unknown or unsupported tool/action ({unkDetails})");
+                    }
+
+                    var refusedPools = r.Pools
+                        .Where(p => startablePools.Contains(p.Pool) && p.RefusedInPool)
+                        .ToList();
+                    if (refusedPools.Count > 0)
                     {
                         var refusedChanges = BrainFlowDeliveryAudit.SortAndDeduplicateChanges(
-                            r.Pools.Where(p => p.RefusedInPool).SelectMany(p => p.ChangesFiles).ToList());
-                        var blocking = true;
-                        if (baseline is not null && targetFingerprints is not null)
-                        {
-                            var key = $"{r.FlowId}@{r.Version}";
-                            var wasEnabled = baseline.KnownFlowIds.Contains(r.FlowId)
-                                             && (!baseline.EnabledBrain.TryGetValue(r.FlowId, out var bOn) || bOn);
-                            var sameContent = baseline.Fingerprints.TryGetValue(key, out var baseFp)
-                                              && targetFingerprints.TryGetValue(key, out var curFp)
-                                              && string.Equals(baseFp, curFp, StringComparison.Ordinal);
-                            blocking = !(wasEnabled && sameContent);
-                        }
-                        return new RefusedEntry(r, refusedChanges, blocking);
-                    })
-                    .ToList();
+                            refusedPools.SelectMany(p => p.ChangesFiles).ToList());
+                        var poolNames = refusedPools.Select(p => p.Pool.ToWire()).OrderBy(x => x, StringComparer.Ordinal).ToList();
+                        var blocking = IsBlockingAgainstBaseline(key, refusedPools.Select(p => p.Pool));
+                        refusedList.Add(new RefusedEntry(r, poolNames, refusedChanges, blocking));
+                    }
+                }
+                refused = refusedList;
+            }
+            else
+            {
+                blockingUnknown = results.Any(r => r.Unknown.Count > 0);
             }
 
             await stdout.WriteAsync(DeliversChangesText(results, refused)).ConfigureAwait(false);
+            foreach (var line in unknownLines)
+                await stderr.WriteLineAsync(line).ConfigureAwait(false);
             if (refused is { Count: > 0 })
             {
                 foreach (var entry in refused)
@@ -194,7 +238,7 @@ public static class Program
                 }
             }
 
-            if (results.Any(r => r.Unknown.Count > 0)) return ExitUnknown;
+            if (blockingUnknown) return ExitUnknown;
             if (refused is { Count: > 0 } && refused.Any(r => r.Blocking)) return ExitRefused;
             return ExitOk;
         }
@@ -435,22 +479,26 @@ public static class Program
 
     private sealed record RefusedEntry(
         BrainFlowDeliveryAudit.FlowResult Flow,
+        IReadOnlyList<string> Pools,
         IReadOnlyList<BrainFlowDeliveryAudit.FileChange> ChangesFiles,
         bool Blocking);
 
     private sealed record BaselineState(
-        IReadOnlySet<string> KnownFlowIds,
-        IReadOnlyDictionary<string, bool> EnabledBrain,
+        IReadOnlyDictionary<string, IReadOnlySet<CellPool>> StartableVersions,
         IReadOnlyDictionary<string, string> Fingerprints);
 
     private static BaselineState LoadBaseline(string baselineDir, IServiceProvider services)
     {
         var full = Path.GetFullPath(baselineDir);
+        if (BrainFlowDeliveryAudit.IsSymlink(full))
+            throw new FormatException($"symlink is not allowed: '{baselineDir}'");
         if (!Directory.Exists(full))
             throw new FormatException($"folder does not exist: '{baselineDir}'");
 
         var brainDir = Path.Combine(full, "brain");
         var enabledPath = Path.Combine(full, "enabled.json");
+        if (BrainFlowDeliveryAudit.IsSymlink(enabledPath))
+            throw new FormatException("baseline enabled.json must not be a symlink");
         if (!File.Exists(enabledPath))
             throw new FormatException("baseline is missing enabled.json");
 
@@ -461,8 +509,10 @@ public static class Program
         var knownIds = read.Files.Select(f => f.FlowId).ToHashSet(StringComparer.Ordinal);
         var enabledBrain = LoadEnabledBrain(enabledPath, knownIds);
         BrainFlowDeliveryAudit.InspectAll(read.Files);
-        var fingerprints = BrainFlowDeliveryAudit.ComputeContentFingerprints(brainDir, read.Files);
-        return new BaselineState(knownIds, enabledBrain, fingerprints);
+        var fingerprints = BrainFlowDeliveryAudit.ComputeContentFingerprints(
+            brainDir, read.Files, read.RawFileHashes, read.RawPromptHashes);
+        var startable = BrainFlowDeliveryAudit.SelectStartableVersions(read.Files, enabledBrain);
+        return new BaselineState(startable, fingerprints);
     }
 
     /// <summary>Deterministic JSON report of <c>delivers_changes</c>, <c>unproven_delivery</c>, <c>changes_files</c>, reasons, and unknown names for every flow version.</summary>
@@ -523,7 +573,7 @@ public static class Program
                 ["version"] = entry.Flow.Version.ToString(),
                 ["status"] = "failing",
                 ["blocking"] = entry.Blocking,
-                ["pools"] = new JsonArray(entry.Flow.RefusedPools.Select(p => (JsonNode)p).ToArray()),
+                ["pools"] = new JsonArray(entry.Pools.Select(p => (JsonNode)p).ToArray()),
                 ["changes_files"] = ChangesArray(entry.ChangesFiles),
             }).ToArray());
         }

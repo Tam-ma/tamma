@@ -610,15 +610,19 @@ public class BrainFlowDeliveryAuditTests
         var bookAk = SampleSubFlows.File("book-ak", Flow("",
             S("do_it", """ "allowed_tools": ["read", "edit"] """),
             S("land_it", """ "action_key": "git.commit" """, "bookkeeping")));
+        var bookCall = SampleSubFlows.File("book-call", Flow("",
+            S("do_it", """ "allowed_tools": ["read", "edit"] """),
+            S("land_it", """ "call": {"type": "git_action", "key": "commit"} """, "bookkeeping")));
 
-        var results = BrainFlowDeliveryAudit.InspectAll(SampleSubFlows.WithEngines(new[] { workActionKey, workHaa, bookHaa, bookAk }))
+        var results = BrainFlowDeliveryAudit.InspectAll(SampleSubFlows.WithEngines(new[] { workActionKey, workHaa, bookHaa, bookAk, bookCall }))
             .ToDictionary(r => r.FlowId, StringComparer.Ordinal);
 
         results["work-ak"].DeliversChanges.Should().BeFalse("action_key on a work stage is not dispatched by CatalogFlowPolicy.StepFor");
         results["work-haa"].DeliversChanges.Should().BeFalse("human_approval_action is an approval wait, not a dispatched call");
         results["book-haa"].DeliversChanges.Should().BeFalse("human_approval_action on bookkeeping is not a dispatched call");
-        results["book-ak"].DeliversChanges.Should().BeTrue("action_key on bookkeeping dispatches ExactCall.TrackerAction");
-        results["book-ak"].Reasons.Should().ContainSingle(r => r.Stage == "land_it" && r.Tool == "git.commit");
+        results["book-ak"].DeliversChanges.Should().BeFalse("action_key on bookkeeping emits TrackerAction, which has no Desktop v0.1.81 landing executor");
+        results["book-call"].DeliversChanges.Should().BeTrue("call git_action/commit is a real Desktop v0.1.81 landing executor");
+        results["book-call"].Reasons.Should().ContainSingle(r => r.Stage == "land_it" && r.Tool == "commit");
     }
 
     [Test]
@@ -673,9 +677,8 @@ public class BrainFlowDeliveryAuditTests
     [Test]
     public void Refusal_is_decided_per_pool_before_merging_report()
     {
-        // Per-pool masking check: desktop delivers while saas changes files without landing.
-        // Merging reasons across pools first would falsely mark delivers_changes=true and clear the refusal;
-        // deciding per pool first keeps saas in RefusedPools.
+        // Independent pool decisions: desktop delivers while saas changes files without landing;
+        // deciding per pool before merging keeps saas in RefusedPools and delivers_changes false.
         var editChange = new BrainFlowDeliveryAudit.FileChange("work", "edit", BrainFlowDeliveryAudit.FileChangeReasons.Edit, Array.Empty<string>());
         var commitReason = new BrainFlowDelivery.Reason("land", "commit", new[] { "child@2.0.0" });
         var desktopPool = new BrainFlowDeliveryAudit.PoolResult(
@@ -788,5 +791,374 @@ public class BrainFlowDeliveryAuditTests
         results["parent@1.0.0"].ChangesFiles.Should().BeEmpty();
         results["offerer@1.0.0"].DeliversChanges.Should().BeFalse("next_flow must not propagate delivers_changes");
         results["offerer@1.0.0"].ChangesFiles.Should().BeEmpty("next_flow must not propagate changes_files");
+    }
+
+    [Test]
+    public void Branching_loop_else_post_delivery_edit_and_for_each_child_are_not_proven_delivery()
+    {
+        // 1. Branching around delivery: yes -> commit, no -> end completed -> NOT proven.
+        var branchBypass = SampleSubFlows.File("branch-bypass", Flow("",
+            S("edit_step", """ "allowed_tools": ["read", "edit"], "result": ["yes", "no"], "routes": {"yes": {"goto": "commit_step"}, "no": {"end": "completed"}} """),
+            S("commit_step", """ "call": {"type": "git_action", "key": "commit"} """, "bookkeeping")));
+
+        // 2. Branching around delivery inside a child -> NOT proven.
+        var branchChild = SampleSubFlows.File("branch-child", Flow("",
+            S("edit_step", """ "allowed_tools": ["read", "edit"], "result": ["yes", "no"], "routes": {"yes": {"goto": "commit_step"}, "no": {"end": "completed"}} """),
+            S("commit_step", """ "call": {"type": "git_action", "key": "commit"} """, "bookkeeping")),
+            contract: NoInputs);
+        var branchParent = SampleSubFlows.File("branch-parent", Flow("",
+            S("prep", """ "allowed_tools": ["read"] """),
+            Sub("run", "branch-child", Plain)));
+
+        // 3. Loop whose else exits to completed without passing commit -> NOT proven.
+        var loopElseBypass = SampleSubFlows.File("loop-else-bypass", Flow(
+            """ "loops": {"fix": {"max": 2}} """,
+            S("edit_step", """ "allowed_tools": ["read", "edit"], "result": ["done", "again"], "routes": {"done": {"goto": "commit_step"}, "again": {"goto": "edit_step", "loop": "fix", "else": {"end": "completed"}}} """),
+            S("commit_step", """ "call": {"type": "git_action", "key": "commit"} """, "bookkeeping")));
+
+        // 4. File change AFTER the last delivery -> NOT proven.
+        var postEdit = SampleSubFlows.File("post-delivery-edit", Flow("",
+            S("edit_1", """ "allowed_tools": ["read", "edit"] """),
+            S("commit_step", """ "call": {"type": "git_action", "key": "commit"} """, "bookkeeping"),
+            S("edit_2", """ "allowed_tools": ["read", "edit"] """)));
+
+        // 5. File change in a finally stage after commit -> NOT proven.
+        var finallyEdit = SampleSubFlows.File("finally-edit", Flow("",
+            S("edit_1", """ "allowed_tools": ["read", "edit"] """),
+            S("commit_step", """ "call": {"type": "git_action", "key": "commit"} """, "bookkeeping"),
+            S("cleanup", """ "finally": true, "allowed_tools": ["read", "edit"] """)));
+
+        // 6. Parent edits, then runs a committing child via for_each (which may start 0 children) -> NOT proven.
+        var committerChild = SampleSubFlows.File("committer-child", Flow("",
+            S("commit_step", """ "call": {"type": "git_action", "key": "commit"} """, "bookkeeping")),
+            contract: NoInputs);
+        var forEachParent = SampleSubFlows.File("foreach-parent", Flow("",
+            S("edit_and_list", """ "allowed_tools": ["read", "edit"] """),
+            S("each_commit", """ "for_each": {"from_stage": "edit_and_list", "max": 4, "mode": "sequential", "on_error": "stop"}, "sub_flow": {"workflow_id": "committer-child", "version": "1.0.0"}, "routes": {"completed": "next", "escalated": "escalate", "halted": "halt"} """)));
+
+        // 7. Positive control: edit -> commit -> read_only summary -> normal end -> PROVEN.
+        var allPathsDeliver = SampleSubFlows.File("all-paths-deliver", Flow("",
+            S("edit_step", """ "allowed_tools": ["read", "edit"] """),
+            S("commit_step", """ "call": {"type": "git_action", "key": "commit"} """, "bookkeeping"),
+            S("summary", """ "allowed_tools": ["read"] """)));
+
+        var set = SampleSubFlows.WithEngines(new[]
+        {
+            branchBypass, branchChild, branchParent, loopElseBypass,
+            postEdit, finallyEdit, committerChild, forEachParent, allPathsDeliver,
+        });
+        BrainFlowSubflows.Check(set).Refused.Should().BeEmpty();
+
+        var results = BrainFlowDeliveryAudit.InspectAll(set).ToDictionary(r => r.FlowId, StringComparer.Ordinal);
+        results["branch-bypass"].DeliversChanges.Should().BeFalse("no branch finishes without committing");
+        results["branch-parent"].DeliversChanges.Should().BeFalse("child no branch finishes without committing");
+        results["loop-else-bypass"].DeliversChanges.Should().BeFalse("loop else exits without committing");
+        results["post-delivery-edit"].DeliversChanges.Should().BeFalse("file changes after last delivery are undelivered");
+        results["finally-edit"].DeliversChanges.Should().BeFalse("file changes in a finally stage after commit are undelivered");
+        results["foreach-parent"].DeliversChanges.Should().BeFalse("for_each child may run zero times");
+        results["all-paths-deliver"].DeliversChanges.Should().BeTrue("every path from edit passes commit with no later file changes");
+    }
+
+    [Test]
+    public void Step_budget_including_init_override_and_child_budget_must_cover_delivery_path()
+    {
+        // 1. max_steps: 1 with edit (1) + commit (1) = 2 steps -> engine halts before commit -> NOT proven.
+        var tightSpec = SampleSubFlows.File("tight-spec", Flow(
+            """ "max_steps": 1 """,
+            S("edit_step", """ "allowed_tools": ["read", "edit"] """),
+            S("commit_step", """ "call": {"type": "git_action", "key": "commit"} """, "bookkeeping")));
+
+        // 2. max_steps: 2 with edit (1) + gate (0) + commit (1) = 2 steps -> gate costs 0 -> PROVEN.
+        var withGate = SampleSubFlows.File("with-gate-budget", Flow(
+            """ "max_steps": 2 """,
+            S("edit_step", """ "allowed_tools": ["read", "edit"] """),
+            S("approve_it", """ "human_approval_action": "doc.accept.plan" """, "gate"),
+            S("commit_step", """ "call": {"type": "git_action", "key": "commit"} """, "bookkeeping")));
+
+        // 3. InitCatalogFlow activity maxSteps literal override (1) overrides spec max_steps (10) -> NOT proven.
+        var initOverride = SampleSubFlows.File("init-override", Flow(
+            """ "max_steps": 10 """,
+            S("edit_step", """ "allowed_tools": ["read", "edit"] """),
+            S("commit_step", """ "call": {"type": "git_action", "key": "commit"} """, "bookkeeping")),
+            change: d =>
+            {
+                var init = d["root"]!["activities"]!.AsArray().OfType<JsonObject>()
+                    .First(a => a["type"]!.GetValue<string>() == CatalogFlowActivities.InitTypeName);
+                init["maxSteps"] = new JsonObject
+                {
+                    ["typeName"] = "Int32",
+                    ["expression"] = new JsonObject { ["type"] = "Literal", ["value"] = 1 },
+                };
+            });
+
+        // 4. Child with tight max_steps: 1 (edit + commit) called by parent with max_steps: 10 -> NOT proven.
+        var tightChild = SampleSubFlows.File("tight-child", Flow(
+            """ "max_steps": 1 """,
+            S("edit_step", """ "allowed_tools": ["read", "edit"] """),
+            S("commit_step", """ "call": {"type": "git_action", "key": "commit"} """, "bookkeeping")),
+            contract: NoInputs);
+        var parentOfTightChild = SampleSubFlows.File("parent-tight-child", Flow(
+            """ "max_steps": 10 """,
+            S("prep", """ "allowed_tools": ["read"] """),
+            Sub("run", "tight-child", Plain)));
+
+        // 5. Parent with max_steps: 1 (edit + sub_flow to valid committer) -> parent halts before sub_flow -> NOT proven.
+        var goodCommitter = SampleSubFlows.File("good-committer", Flow(
+            """ "max_steps": 5 """,
+            S("commit_step", """ "call": {"type": "git_action", "key": "commit"} """, "bookkeeping")),
+            contract: NoInputs);
+        var tightParent = SampleSubFlows.File("tight-parent", Flow(
+            """ "max_steps": 1 """,
+            S("edit_step", """ "allowed_tools": ["read", "edit"] """),
+            Sub("run", "good-committer", Plain)));
+
+        var set = SampleSubFlows.WithEngines(new[] { tightSpec, withGate, initOverride, tightChild, parentOfTightChild, goodCommitter, tightParent });
+        BrainFlowSubflows.Check(set).Refused.Should().BeEmpty();
+
+        var results = BrainFlowDeliveryAudit.InspectAll(set).ToDictionary(r => r.FlowId, StringComparer.Ordinal);
+        results["tight-spec"].DeliversChanges.Should().BeFalse("max_steps 1 stops before commit");
+        results["with-gate-budget"].DeliversChanges.Should().BeTrue("gate costs 0 so 2 steps suffice");
+        results["init-override"].DeliversChanges.Should().BeFalse("InitCatalogFlow maxSteps override of 1 stops before commit");
+        results["parent-tight-child"].DeliversChanges.Should().BeFalse("child max_steps 1 stops before child commit");
+        results["tight-parent"].DeliversChanges.Should().BeFalse("parent max_steps 1 stops before calling committing child");
+    }
+
+    [Test]
+    public void Provider_tools_require_pinned_supported_entries_and_reject_no_tool_yet_and_non_desktop_exemptions()
+    {
+        using var stream = typeof(BrainFlowDeliveryAudit).Assembly.GetManifestResourceStream("brain-allowed-tools.v1.json")!;
+        using var ms = new MemoryStream();
+        stream.CopyTo(ms);
+        var doc = JsonNode.Parse(ms.ToArray())!.AsObject();
+
+        // Collect every matrix action name whose status != "supported" (no_tool_yet).
+        var unsupportedNames = new List<string>();
+        foreach (var entry in doc["matrix_actions"]!.AsArray().OfType<JsonObject>())
+        {
+            if (string.Equals(entry["status"]?.GetValue<string>(), "supported", StringComparison.Ordinal))
+                continue;
+            if (entry["action_id"]?.GetValue<string>() is { } id) unsupportedNames.Add(id);
+            if (entry["name"]?.GetValue<string>() is { } name) unsupportedNames.Add(name);
+            if (entry["aliases"] is JsonArray aliases)
+                foreach (var a in aliases)
+                    if (a?.GetValue<string>() is { } alias) unsupportedNames.Add(alias);
+        }
+        unsupportedNames.Should().NotBeEmpty();
+
+        // Every pinned unsupported name in allowed_tools must be unknown + file-changing, never harmless or delivery.
+        foreach (var name in unsupportedNames.Distinct(StringComparer.Ordinal))
+        {
+            var flow = SampleSubFlows.File("unsup-tool", Flow("", S("work", $$""" "allowed_tools": ["read", "{{name}}"] """)));
+            var res = BrainFlowDeliveryAudit.InspectOwn(flow);
+            res.Unknown.Should().Contain(u => u.Stage == "work" && u.Tool == name, $"unsupported provider tool '{name}' must be unknown");
+            res.ChangesFiles.Should().Contain(c => c.Stage == "work" && c.Tool == name && c.Reason == BrainFlowDeliveryAudit.FileChangeReasons.Unknown,
+                $"unsupported provider tool '{name}' must count as unknown file-changing capability");
+            res.DeliversChanges.Should().BeFalse($"unsupported provider tool '{name}' must never prove delivery");
+        }
+
+        // Every name in NonFileChangingNames tested in provider context (allowed_tools):
+        // only names that are Found && Supported && !GrantsShell && !GrantsWrite in Desktop v0.1.81 may pass as harmless.
+        foreach (var name in BrainFlowDeliveryAudit.NonFileChangingNames)
+        {
+            var resolved = BrainFlowDeliveryAudit.ResolveDesktopTool(name);
+            var harmlessInProvider = resolved.Found && resolved.Supported && !resolved.GrantsShell && !resolved.GrantsWrite;
+            var flow = SampleSubFlows.File("prov-check", Flow("", S("work", $$""" "allowed_tools": ["{{name}}"] """)));
+            var res = BrainFlowDeliveryAudit.InspectOwn(flow);
+            if (harmlessInProvider)
+            {
+                res.Unknown.Should().BeEmpty($"supported read-only provider tool '{name}'");
+                res.ChangesFiles.Should().BeEmpty($"supported read-only provider tool '{name}'");
+            }
+            else
+            {
+                res.Unknown.Should().Contain(u => u.Stage == "work" && u.Tool == name,
+                    $"non-supported or absent name '{name}' must be unknown when placed in allowed_tools");
+                res.ChangesFiles.Should().Contain(c => c.Stage == "work" && c.Tool == name,
+                    $"non-supported or absent name '{name}' must count as file-changing when placed in allowed_tools");
+            }
+        }
+    }
+
+    [Test]
+    public void Capabilities_and_unsupported_tracker_actions_do_not_prove_delivery_only_real_executors_do()
+    {
+        // 1. allowed_tools: ["edit", "git_commit"] is a permission only, NEVER delivery.
+        var permOnly = SampleSubFlows.File("perm-only", Flow("", S("do_it", """ "allowed_tools": ["edit", "git_commit"] """)));
+
+        // 2. Bookkeeping action_key: "git.commit" emits TrackerAction("git.commit"), unsupported in Desktop v0.1.81.
+        var legacyTrackerCommit = SampleSubFlows.File("legacy-tracker-commit", Flow("",
+            S("do_it", """ "allowed_tools": ["read", "edit"] """),
+            S("land_it", """ "action_key": "git.commit" """, "bookkeeping")));
+
+        // 3. git_action/merge_pull_request and hygiene_action/apply are not executed by Desktop v0.1.81.
+        var unsupPrMerge = SampleSubFlows.File("unsup-pr-merge", Flow("",
+            S("do_it", """ "allowed_tools": ["read", "edit"] """),
+            S("land_it", """ "call": {"type": "git_action", "key": "merge_pull_request"} """, "bookkeeping")));
+        var unsupHygiene = SampleSubFlows.File("unsup-hygiene", Flow("",
+            S("do_it", """ "allowed_tools": ["read", "edit"] """),
+            S("land_it", """ "call": {"type": "hygiene_action", "key": "apply"} """, "bookkeeping")));
+
+        // 4. Positive controls: real Desktop v0.1.81 git_action landing executors prove delivery.
+        var realCommit = SampleSubFlows.File("real-commit", Flow("",
+            S("do_it", """ "allowed_tools": ["read", "edit"] """),
+            S("land_it", """ "call": {"type": "git_action", "key": "commit"} """, "bookkeeping")));
+        var realPush = SampleSubFlows.File("real-push", Flow("",
+            S("do_it", """ "allowed_tools": ["read", "edit"] """),
+            S("land_it", """ "call": {"type": "git_action", "key": "push"} """, "bookkeeping")));
+        var realOpenPr = SampleSubFlows.File("real-pr", Flow("",
+            S("do_it", """ "allowed_tools": ["read", "edit"] """),
+            S("land_it", """ "call": {"type": "git_action", "key": "open_pull_request"} """, "bookkeeping")));
+        var realMerge = SampleSubFlows.File("real-merge", Flow("",
+            S("do_it", """ "allowed_tools": ["read", "edit"] """),
+            S("land_it", """ "call": {"type": "git_action", "key": "merge"} """, "bookkeeping")));
+
+        var results = BrainFlowDeliveryAudit.InspectAll(SampleSubFlows.WithEngines(
+            new[] { permOnly, legacyTrackerCommit, unsupPrMerge, unsupHygiene, realCommit, realPush, realOpenPr, realMerge }))
+            .ToDictionary(r => r.FlowId, StringComparer.Ordinal);
+
+        results["perm-only"].DeliversChanges.Should().BeFalse("allowed_tools is a permission, not an executed delivery");
+        results["legacy-tracker-commit"].DeliversChanges.Should().BeFalse("TrackerAction git.commit has no Desktop v0.1.81 executor");
+        results["unsup-pr-merge"].DeliversChanges.Should().BeFalse("git_action/merge_pull_request has no Desktop v0.1.81 executor");
+        results["unsup-hygiene"].DeliversChanges.Should().BeFalse("hygiene_action/apply has no Desktop v0.1.81 executor");
+        results["real-commit"].DeliversChanges.Should().BeTrue();
+        results["real-push"].DeliversChanges.Should().BeTrue();
+        results["real-pr"].DeliversChanges.Should().BeTrue();
+        results["real-merge"].DeliversChanges.Should().BeTrue();
+
+        // Exact Desktop v0.1.81 landing executor table (crates/tammad/src/brain_exec.rs):
+        BrainFlowDeliveryAudit.DesktopLandingExecutors.Should().BeEquivalentTo(new[]
+        {
+            (CatalogCalls.GitAction, "commit"),
+            (CatalogCalls.GitAction, "commit_work_in_progress"),
+            (CatalogCalls.GitAction, "push"),
+            (CatalogCalls.GitAction, "open_pull_request"),
+            (CatalogCalls.GitAction, "merge"),
+            (CatalogCalls.GitAction, "sync"),
+        }, "landing executors must match Desktop v0.1.81 brain_exec.rs SUPPORTED_GIT_ACTION_KEYS (excluding status/diff_stat)");
+
+        // Every listed Desktop v0.1.81 executor proves delivery when invoked unconditionally after an edit.
+        foreach (var (_, key) in BrainFlowDeliveryAudit.DesktopLandingExecutors)
+        {
+            var steps = new[]
+            {
+                new InternalStep
+                {
+                    StageId = "edit", Role = BrainRole.Implementer, RecommendedTier = ModelTier.Balanced, Brief = "Edit",
+                    ExactCalls = new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Balanced, new[] { "read", "edit" }) },
+                },
+                new InternalStep
+                {
+                    StageId = "land", Role = BrainRole.Orchestrator, RecommendedTier = ModelTier.Fast, Brief = "Land",
+                    ExactCalls = new List<ExactCall> { new ExactCall.GitAction(key) },
+                },
+            };
+            var res = BrainFlowDeliveryAudit.InspectSteps($"exec-{key}", steps);
+            res.DeliversChanges.Should().BeTrue($"Desktop v0.1.81 git_action/{key} must prove delivery");
+            res.Reasons.Should().ContainSingle(r => r.Stage == "land" && r.Tool == key);
+        }
+    }
+
+    [Test]
+    public void Unclassified_definition_is_unknown_and_never_proves_delivery()
+    {
+        // Take a loadable coded definition (desktop-requirements) and give it a new definitionId without a catalog spec.
+        var req = SampleFlowCell.Flow(DesktopRequirementsPolicy.WorkflowId);
+        var renamedJson = JsonNode.Parse(req.Json)!.AsObject();
+        renamedJson["definitionId"] = "custom-renamed-coded";
+        var renamed = BrainFlowCatalog.Parse(renamedJson.ToJsonString());
+
+        var res = BrainFlowDeliveryAudit.InspectOwn(renamed);
+        res.DeliversChanges.Should().BeFalse("an unclassified definition must never prove delivery");
+        res.Reasons.Should().BeEmpty();
+        res.Unknown.Should().NotBeEmpty("an unclassified definition must be reported as unknown");
+        res.ChangesFiles.Should().Contain(c => c.Reason == BrainFlowDeliveryAudit.FileChangeReasons.Unknown);
+    }
+
+    [Test]
+    public void InspectSteps_reports_git_action_status_and_diff_stat_as_file_changing()
+    {
+        var steps = new[]
+        {
+            new InternalStep
+            {
+                StageId = "check_status", Role = BrainRole.Orchestrator, RecommendedTier = ModelTier.Fast, Brief = "Status",
+                ExactCalls = new List<ExactCall> { new ExactCall.GitAction("status") },
+            },
+            new InternalStep
+            {
+                StageId = "check_diff", Role = BrainRole.Orchestrator, RecommendedTier = ModelTier.Fast, Brief = "Diff stat",
+                ExactCalls = new List<ExactCall> { new ExactCall.GitAction("diff_stat") },
+            },
+        };
+
+        var res = BrainFlowDeliveryAudit.InspectSteps("git-inspect", steps);
+        res.DeliversChanges.Should().BeFalse();
+        res.ChangesFiles.Should().Contain(c => c.Stage == "check_status" && c.Tool == "status" && c.Reason == BrainFlowDeliveryAudit.FileChangeReasons.Git);
+        res.ChangesFiles.Should().Contain(c => c.Stage == "check_diff" && c.Tool == "diff_stat" && c.Reason == BrainFlowDeliveryAudit.FileChangeReasons.Git);
+    }
+
+    [Test]
+    public void Fingerprint_hashes_raw_bytes_and_excludes_offered_only_next_flow_pins()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), $"tamma-fp-{Guid.NewGuid():N}");
+        try
+        {
+            var repoA = Path.Combine(tmp, "repo-a");
+            var repoB = Path.Combine(tmp, "repo-b");
+            var brainA = Path.Combine(repoA, "brain");
+            var brainB = Path.Combine(repoB, "brain");
+            Directory.CreateDirectory(Path.Combine(brainA, "offerer"));
+            Directory.CreateDirectory(Path.Combine(brainB, "offerer"));
+            Directory.CreateDirectory(Path.Combine(brainA, "sample-next"));
+            Directory.CreateDirectory(Path.Combine(brainB, "sample-next"));
+            Directory.CreateDirectory(Path.Combine(repoA, "subflows"));
+            Directory.CreateDirectory(Path.Combine(repoB, "subflows"));
+
+            var offerer = BrainCellNextFlowTests.Offering(
+                "offerer",
+                Flow("", S("a", $"\"routes\": {{\"pass\": {BrainCellNextFlowTests.Offer}}}")),
+                next: "sample-next");
+            var next1 = SampleSubFlows.File("sample-next", Flow("", S("s", """ "allowed_tools": ["read"] """)), version: "1.0.0");
+            var next2 = SampleSubFlows.File("sample-next", Flow("", S("s", """ "allowed_tools": ["read"] """)), version: "1.1.0");
+            var withEngines = SampleSubFlows.WithEngines(new[] { offerer, next1, next2 });
+            var offJson = withEngines.Single(f => f.FlowId == "offerer").Json;
+            var n1Json = withEngines.Single(f => f.FlowId == "sample-next" && f.Version == FlowSemVer.Parse("1.0.0")).Json;
+            var n2Json = withEngines.Single(f => f.FlowId == "sample-next" && f.Version == FlowSemVer.Parse("1.1.0")).Json;
+
+            // 1. Changing only an offered-only next_flow pin in lock.json must NOT change the offerer's fingerprint.
+            System.IO.File.WriteAllText(Path.Combine(brainA, "offerer", "1.0.0.json"), offJson);
+            System.IO.File.WriteAllText(Path.Combine(brainA, "sample-next", "1.0.0.json"), n1Json);
+            System.IO.File.WriteAllText(Path.Combine(brainA, "sample-next", "1.1.0.json"), n2Json);
+            System.IO.File.WriteAllText(Path.Combine(repoA, "subflows", "lock.json"),
+                """{"calls":{"brain/offerer/1.0.0.json":{"sample-next":"1.0.0"}}}""");
+
+            System.IO.File.WriteAllText(Path.Combine(brainB, "offerer", "1.0.0.json"), offJson);
+            System.IO.File.WriteAllText(Path.Combine(brainB, "sample-next", "1.0.0.json"), n1Json);
+            System.IO.File.WriteAllText(Path.Combine(brainB, "sample-next", "1.1.0.json"), n2Json);
+            System.IO.File.WriteAllText(Path.Combine(repoB, "subflows", "lock.json"),
+                """{"calls":{"brain/offerer/1.0.0.json":{"sample-next":"1.1.0"}}}""");
+
+            var services = BrainFlowLoader.PrivateServices();
+            var filesA = BrainFlowDeliveryAudit.ReadDirectory(brainA, services).Files;
+            var filesB = BrainFlowDeliveryAudit.ReadDirectory(brainB, services).Files;
+            var fpA = BrainFlowDeliveryAudit.ComputeContentFingerprints(brainA, filesA);
+            var fpB = BrainFlowDeliveryAudit.ComputeContentFingerprints(brainB, filesB);
+            fpA["offerer@1.0.0"].Should().Be(fpB["offerer@1.0.0"], "changing an offered-only next_flow pin must not change the fingerprint");
+
+            // 2. Changing LF to CRLF on disk must change the raw-byte fingerprint.
+            var lfJson = offJson.Replace("\r\n", "\n", StringComparison.Ordinal) + "\n";
+            var crlfJson = lfJson.Replace("\n", "\r\n", StringComparison.Ordinal);
+            System.IO.File.WriteAllBytes(Path.Combine(brainA, "offerer", "1.0.0.json"), System.Text.Encoding.UTF8.GetBytes(lfJson));
+            System.IO.File.WriteAllBytes(Path.Combine(brainB, "offerer", "1.0.0.json"), System.Text.Encoding.UTF8.GetBytes(crlfJson));
+            var readLf = BrainFlowDeliveryAudit.ReadDirectory(brainA, services);
+            var readCrlf = BrainFlowDeliveryAudit.ReadDirectory(brainB, services);
+            var fpLf = BrainFlowDeliveryAudit.ComputeContentFingerprints(brainA, readLf.Files, readLf.RawFileHashes, readLf.RawPromptHashes);
+            var fpCrlf = BrainFlowDeliveryAudit.ComputeContentFingerprints(brainB, readCrlf.Files, readCrlf.RawFileHashes, readCrlf.RawPromptHashes);
+            fpCrlf["offerer@1.0.0"].Should().NotBe(fpLf["offerer@1.0.0"], "fingerprints must hash raw file bytes without normalizing line endings");
+        }
+        finally
+        {
+            if (Directory.Exists(tmp)) Directory.Delete(tmp, recursive: true);
+        }
     }
 }

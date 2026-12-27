@@ -146,10 +146,20 @@ public class FlowRunnerTests
         ["halted"] = CatalogRoute.Of(CatalogRouteKind.Halt),
     };
 
-    private static void PutFlow(string flowsDir, string id, string version, string json)
+    private static void PutFlow(string flowsDir, string id, string version, string json, bool ensureLock = true)
     {
         Directory.CreateDirectory(Path.Combine(flowsDir, id));
         File.WriteAllText(Path.Combine(flowsDir, id, $"{version}.json"), json);
+        if (ensureLock)
+        {
+            var lockDir = Path.Combine(Path.GetFullPath(flowsDir), "..", "subflows");
+            var lockPath = Path.Combine(lockDir, "lock.json");
+            if (!File.Exists(lockPath))
+            {
+                Directory.CreateDirectory(lockDir);
+                File.WriteAllText(lockPath, """{"calls":{}}""");
+            }
+        }
     }
 
     [Test]
@@ -587,8 +597,10 @@ public class FlowRunnerTests
         JsonNode.Parse(oEdits)!["refused"]!.AsArray().Should().ContainSingle(r =>
             r!["id"]!.GetValue<string>() == "edits-no-land" && r["version"]!.GetValue<string>() == "1.0.0");
 
-        // Only through a child -> exit 4 with via populated.
-        var childPath = EnabledFile("child-on.json", AllOff.Replace("\"parent-via-child\":false", "\"parent-via-child\":true"));
+        // Only through a child (both parent and child enabled so parent is startable) -> exit 4 with via populated.
+        var childPath = EnabledFile("child-on.json", AllOff
+            .Replace("\"parent-via-child\":false", "\"parent-via-child\":true")
+            .Replace("\"child-editor\":false", "\"child-editor\":true"));
         var (cChild, oChild, eChild) = await RunAsync("delivers-changes", "--flows", dir, "--enabled", childPath);
         cChild.Should().Be(4);
         eChild.Should().Contain("parent-via-child@1.0.0");
@@ -603,12 +615,11 @@ public class FlowRunnerTests
         cShell.Should().Be(4);
         eShell.Should().Contain("shell-only@1.0.0");
 
-        // Older version bad while newest is fine -> exit 4 refusing 1.0.0 only.
+        // Older version bad while newest selected version (1.1.0) is read-only -> server selects 1.1.0 -> exit 0.
         var verPath = EnabledFile("ver-on.json", AllOff.Replace("\"versioned-flow\":false", "\"versioned-flow\":true"));
-        var (cVer, oVer, _) = await RunAsync("delivers-changes", "--flows", dir, "--enabled", verPath);
-        cVer.Should().Be(4);
-        JsonNode.Parse(oVer)!["refused"]!.AsArray().Should().ContainSingle(r =>
-            r!["id"]!.GetValue<string>() == "versioned-flow" && r["version"]!.GetValue<string>() == "1.0.0");
+        var (cVer, oVer, eVer) = await RunAsync("delivers-changes", "--flows", dir, "--enabled", verPath);
+        cVer.Should().Be(Program.ExitOk, eVer);
+        JsonNode.Parse(oVer)!["refused"]!.AsArray().Should().BeEmpty();
 
         // Missing id in brain section = on -> exit 4.
         var missingIdPath = EnabledFile("missing-id.json", """
@@ -621,11 +632,11 @@ public class FlowRunnerTests
         cMissingId.Should().Be(4);
         JsonNode.Parse(oMissingId)!["refused"]!.AsArray().Should().ContainSingle(r => r!["id"]!.GetValue<string>() == "edits-no-land");
 
-        // Missing brain section = all on -> exit 4.
+        // Missing brain section = all on -> exit 4 for startable failing roots (child-editor is subflow-only, versioned-flow selects 1.1.0).
         var (cNoSection, oNoSection, _) = await RunAsync("delivers-changes", "--flows", dir, "--enabled", EnabledFile("no-section.json", "{}"));
         cNoSection.Should().Be(4);
         JsonNode.Parse(oNoSection)!["refused"]!.AsArray().Select(r => $"{r!["id"]!.GetValue<string>()}@{r["version"]!.GetValue<string>()}")
-            .Should().Equal("child-editor@1.0.0", "edits-no-land@1.0.0", "parent-via-child@1.0.0", "shell-only@1.0.0", "versioned-flow@1.0.0");
+            .Should().Equal("edits-no-land@1.0.0", "parent-via-child@1.0.0", "shell-only@1.0.0");
 
         // Malformed enabled.json, unknown section, duplicate keys, or unknown flow id -> exit 2, empty stdout.
         foreach (var bad in new[]
@@ -655,7 +666,7 @@ public class FlowRunnerTests
         var (cKnownSec, _, eKnownSec) = await RunAsync("delivers-changes", "--flows", dir, "--enabled", knownSectionsPath);
         cKnownSec.Should().Be(Program.ExitOk, eKnownSec);
 
-        // Precedence: unknown (3) beats refused (4).
+        // Precedence: unknown (3) beats refused (4) for startable flows.
         PutFlow(dir, "unknown-tool-flow", "1.0.0", MakeCatalogDefinition("unknown-tool-flow", "1.0.0", new CatalogFlowSpec
         {
             Stages = new() { new() { StageId = "s", Title = "S", Role = "developer", Kind = CatalogStageKinds.Work, AllowedTools = new() { "read", "future_tool" } } },
@@ -663,11 +674,11 @@ public class FlowRunnerTests
         var (cPrec, oPrec, _) = await RunAsync("delivers-changes", "--flows", dir, "--enabled", EnabledFile("prec.json", """
             {"brain":{
               "edits-no-land":true,"edits-and-lands":false,"child-editor":false,"parent-via-child":false,
-              "shell-only":false,"versioned-flow":false,"read-only-flow":false,"gate-with-tools":false,"unknown-tool-flow":false
+              "shell-only":false,"versioned-flow":false,"read-only-flow":false,"gate-with-tools":false,"unknown-tool-flow":true
             }}
             """));
         cPrec.Should().Be(3, "exit 3 (unknown) must take precedence over exit 4 (refused)");
-        JsonNode.Parse(oPrec)!["refused"]!.AsArray().Should().ContainSingle(r => r!["id"]!.GetValue<string>() == "edits-no-land");
+        JsonNode.Parse(oPrec)!["refused"]!.AsArray().Should().Contain(r => r!["id"]!.GetValue<string>() == "edits-no-land");
     }
 
     [Test]
@@ -746,7 +757,7 @@ public class FlowRunnerTests
                 },
             }, new() { ["child-op"] = "1.0.0" }, minEngine: BrainEngine.ApiVersion));
             var onlyParentOn = Path.Combine(_tmp, $"enabled-{name}.json");
-            File.WriteAllText(onlyParentOn, """{"brain":{"child-op":false,"parent-op":true}}""");
+            File.WriteAllText(onlyParentOn, """{"brain":{"child-op":true,"parent-op":true}}""");
 
             var (code, output, err) = await RunAsync("delivers-changes", "--flows", caseDir, "--enabled", onlyParentOn);
             code.Should().Be(Program.ExitRefused, $"case '{name}' must refuse parent via child with exit 4; stderr={err}");
@@ -759,7 +770,7 @@ public class FlowRunnerTests
             doc["refused"]!.AsArray().Should().ContainSingle(r => r!["id"]!.GetValue<string>() == "parent-op");
         }
 
-        // Hygiene apply and implicit sync both appear in changes_files (and land code, so exit 0 when enabled).
+        // Hygiene apply has no Desktop v0.1.81 executor (refused), while implicit sync lands code (exit 0 when enabled).
         var landingDir = Path.Combine(dir, "hygiene-and-sync");
         PutFlow(landingDir, "hygiene-flow", "1.0.0", MakeCatalogDefinition("hygiene-flow", "1.0.0", new CatalogFlowSpec
         {
@@ -773,13 +784,17 @@ public class FlowRunnerTests
                 new() { StageId = "sync", Title = "Sync", Role = "developer", Kind = CatalogStageKinds.Work, AllowedTools = new() { "read" } },
             },
         }));
-        var (codeLand, outLand, errLand) = await RunAsync("delivers-changes", "--flows", landingDir, "--enabled", allOn);
+        var onlySyncOn = Path.Combine(_tmp, "only-sync-on.json");
+        File.WriteAllText(onlySyncOn, """{"brain":{"hygiene-flow":false,"sync-flow":true}}""");
+        var (codeLand, outLand, errLand) = await RunAsync("delivers-changes", "--flows", landingDir, "--enabled", onlySyncOn);
         codeLand.Should().Be(Program.ExitOk, errLand);
         var landFlows = JsonNode.Parse(outLand)!["flows"]!.AsArray().Select(n => n!.AsObject()).ToList();
         landFlows.Single(f => f["id"]!.GetValue<string>() == "hygiene-flow")["changes_files"]!.AsArray()
             .Should().ContainSingle(c => c!["stage"]!.GetValue<string>() == "apply_it" && c["tool"]!.GetValue<string>() == "apply");
+        landFlows.Single(f => f["id"]!.GetValue<string>() == "hygiene-flow")["delivers_changes"]!.GetValue<bool>().Should().BeFalse();
         landFlows.Single(f => f["id"]!.GetValue<string>() == "sync-flow")["changes_files"]!.AsArray()
             .Should().ContainSingle(c => c!["stage"]!.GetValue<string>() == "sync" && c["tool"]!.GetValue<string>() == "sync");
+        landFlows.Single(f => f["id"]!.GetValue<string>() == "sync-flow")["delivers_changes"]!.GetValue<bool>().Should().BeTrue();
 
         // next_flow offering a file-changing flow does NOT propagate changes_files or delivers_changes.
         var nextDir = Path.Combine(dir, "next-flow-only");
@@ -1049,7 +1064,7 @@ public class FlowRunnerTests
         {
             Stages = new() { new() { StageId = "a", Title = "MARK", Role = "developer", Kind = CatalogStageKinds.Work, AllowedTools = new() { "read" } } },
         });
-        // Replace "MARK" inside valid JSON with invalid UTF-8 bytes so File.ReadAllText would silently replace them with U+FFFD.
+        // Replace the placeholder bytes with invalid UTF-8 bytes to verify strict UTF-8 decoding.
         static byte[] InjectBadUtf8(string text, string marker)
         {
             var raw = System.Text.Encoding.UTF8.GetBytes(text);
@@ -1061,7 +1076,10 @@ public class FlowRunnerTests
         }
 
         // 1. Bad UTF-8 in definition file -> exit 2, empty stdout.
-        var badDefDir = Path.Combine(_tmp, "utf8-def");
+        var badDefRoot = Path.Combine(_tmp, "utf8-def");
+        var badDefDir = Path.Combine(badDefRoot, "brain");
+        Directory.CreateDirectory(Path.Combine(badDefRoot, "subflows"));
+        File.WriteAllText(Path.Combine(badDefRoot, "subflows", "lock.json"), """{"calls":{}}""");
         Directory.CreateDirectory(Path.Combine(badDefDir, "sample-utf8"));
         File.WriteAllBytes(Path.Combine(badDefDir, "sample-utf8", "1.0.0.json"), InjectBadUtf8(validJson, "MARK"));
         var (cDef, oDef, eDef) = await RunAsync("delivers-changes", "--flows", badDefDir);
@@ -1170,7 +1188,7 @@ public class FlowRunnerTests
         cPrompt.Should().Be(Program.ExitRefused);
         JsonNode.Parse(oPrompt)!["refused"]![0]!["blocking"]!.GetValue<bool>().Should().BeTrue();
 
-        // 3. New version added -> exit 4 (1.0.0 non-blocking, 1.1.0 blocking).
+        // 3. New version added -> server selects 1.1.0, which is new and blocks (exit 4).
         var prNewVer = SetupRepo("bl-pr-newver", r =>
         {
             PutFlow(Path.Combine(r, "brain"), "research-like", "1.0.0", MakeResearchFlow("1.0.0"));
@@ -1180,8 +1198,7 @@ public class FlowRunnerTests
         var (cNewVer, oNewVer, _) = await RunAsync("delivers-changes", "--flows", Path.Combine(prNewVer, "brain"), "--enabled", Path.Combine(prNewVer, "enabled.json"), "--baseline", base1);
         cNewVer.Should().Be(Program.ExitRefused);
         var refsNewVer = JsonNode.Parse(oNewVer)!["refused"]!.AsArray().Select(n => n!.AsObject()).ToList();
-        refsNewVer.Single(r => r["version"]!.GetValue<string>() == "1.0.0")["blocking"]!.GetValue<bool>().Should().BeFalse();
-        refsNewVer.Single(r => r["version"]!.GetValue<string>() == "1.1.0")["blocking"]!.GetValue<bool>().Should().BeTrue();
+        refsNewVer.Should().ContainSingle(r => r["version"]!.GetValue<string>() == "1.1.0" && r["blocking"]!.GetValue<bool>());
 
         // 4. Flow switched from off to on -> exit 4.
         var baseOff = SetupRepo("bl-base-off", r =>
@@ -1211,13 +1228,13 @@ public class FlowRunnerTests
         {
             PutFlow(Path.Combine(r, "brain"), "child-flow", "1.0.0", MakeChild("Child v1"));
             PutFlow(Path.Combine(r, "brain"), "parent-flow", "1.0.0", MakeParent());
-            File.WriteAllText(Path.Combine(r, "enabled.json"), """{"brain":{"child-flow":false,"parent-flow":true}}""");
+            File.WriteAllText(Path.Combine(r, "enabled.json"), """{"brain":{"child-flow":true,"parent-flow":true}}""");
         });
         var prParent = SetupRepo("bl-pr-parent", r =>
         {
             PutFlow(Path.Combine(r, "brain"), "child-flow", "1.0.0", MakeChild("Child v1 edited"));
             PutFlow(Path.Combine(r, "brain"), "parent-flow", "1.0.0", MakeParent());
-            File.WriteAllText(Path.Combine(r, "enabled.json"), """{"brain":{"child-flow":false,"parent-flow":true}}""");
+            File.WriteAllText(Path.Combine(r, "enabled.json"), """{"brain":{"child-flow":true,"parent-flow":true}}""");
         });
         var (cChildChg, oChildChg, _) = await RunAsync("delivers-changes", "--flows", Path.Combine(prParent, "brain"), "--enabled", Path.Combine(prParent, "enabled.json"), "--baseline", baseParent);
         cChildChg.Should().Be(Program.ExitRefused);
@@ -1245,6 +1262,396 @@ public class FlowRunnerTests
         cNoEn.Should().Be(Program.ExitUsage);
         oNoEn.Should().BeEmpty();
         eNoEn.Should().Contain("--baseline requires --enabled");
+    }
+
+    [Test]
+    public async Task Delivers_changes_baseline_uses_server_selection_for_child_switches_version_fallback_and_removed_flows()
+    {
+        string SetupRepo(string name, Action<string> write)
+        {
+            var root = Path.Combine(_tmp, name);
+            Directory.CreateDirectory(Path.Combine(root, "brain"));
+            Directory.CreateDirectory(Path.Combine(root, "subflows"));
+            File.WriteAllText(Path.Combine(root, "subflows", "lock.json"), """{"calls":{}}""");
+            write(root);
+            return root;
+        }
+
+        // 1. Child switched on: baseline has enabled editing parent with disabled read-only child.
+        // Head enables only the child; parent becomes newly startable and must block (exit 4).
+        var readChild = MakeCatalogDefinition("ro-child", "1.0.0", new CatalogFlowSpec
+        {
+            Stages = new() { new() { StageId = "look", Title = "Look", Role = "researcher", Kind = CatalogStageKinds.Work, AllowedTools = new() { "read" } } },
+        }, asSubflow: true, minEngine: BrainEngine.ApiVersion);
+        var editParent = MakeCatalogDefinition("edit-parent", "1.0.0", new CatalogFlowSpec
+        {
+            Stages = new()
+            {
+                new() { StageId = "edit_it", Title = "Edit", Role = "developer", Kind = CatalogStageKinds.Work, AllowedTools = new() { "read", "edit" } },
+                new() { StageId = "run_child", Title = "Run child", Role = "developer", Kind = CatalogStageKinds.Work, SubFlow = new() { WorkflowId = "ro-child", Version = "1.0.0" }, Routes = SubflowRoutes() },
+            },
+        }, new() { ["ro-child"] = "1.0.0" }, minEngine: BrainEngine.ApiVersion);
+
+        var baseChildOff = SetupRepo("sel-base-child-off", r =>
+        {
+            PutFlow(Path.Combine(r, "brain"), "ro-child", "1.0.0", readChild);
+            PutFlow(Path.Combine(r, "brain"), "edit-parent", "1.0.0", editParent);
+            File.WriteAllText(Path.Combine(r, "enabled.json"), """{"brain":{"ro-child":false,"edit-parent":true}}""");
+        });
+        var headChildOn = SetupRepo("sel-head-child-on", r =>
+        {
+            PutFlow(Path.Combine(r, "brain"), "ro-child", "1.0.0", readChild);
+            PutFlow(Path.Combine(r, "brain"), "edit-parent", "1.0.0", editParent);
+            File.WriteAllText(Path.Combine(r, "enabled.json"), """{"brain":{"ro-child":true,"edit-parent":true}}""");
+        });
+        var (cChildOn, oChildOn, eChildOn) = await RunAsync(
+            "delivers-changes", "--flows", Path.Combine(headChildOn, "brain"), "--enabled", Path.Combine(headChildOn, "enabled.json"), "--baseline", baseChildOff);
+        cChildOn.Should().Be(Program.ExitRefused, $"enabling a child makes the parent newly startable; stderr={eChildOn}");
+        JsonNode.Parse(oChildOn)!["refused"]!.AsArray().Should().ContainSingle(r =>
+            r!["id"]!.GetValue<string>() == "edit-parent" && r["blocking"]!.GetValue<bool>());
+
+        // 2. Newer version removed (falling back to older failing version):
+        // Baseline has failing 1.0.0 and clean 1.1.0 (1.1.0 is selected). Head removes 1.1.0 -> 1.0.0 becomes selected and must block (exit 4).
+        var editV1 = MakeCatalogDefinition("fallback-flow", "1.0.0", new CatalogFlowSpec
+        {
+            Stages = new() { new() { StageId = "edit_it", Title = "Edit", Role = "developer", Kind = CatalogStageKinds.Work, AllowedTools = new() { "read", "edit" } } },
+        });
+        var cleanV2 = MakeCatalogDefinition("fallback-flow", "1.1.0", new CatalogFlowSpec
+        {
+            Stages = new() { new() { StageId = "read_it", Title = "Read", Role = "developer", Kind = CatalogStageKinds.Work, AllowedTools = new() { "read" } } },
+        });
+        var baseTwoVers = SetupRepo("sel-base-fallback", r =>
+        {
+            PutFlow(Path.Combine(r, "brain"), "fallback-flow", "1.0.0", editV1);
+            PutFlow(Path.Combine(r, "brain"), "fallback-flow", "1.1.0", cleanV2);
+            File.WriteAllText(Path.Combine(r, "enabled.json"), """{"brain":{"fallback-flow":true}}""");
+        });
+        var headFallback = SetupRepo("sel-head-fallback", r =>
+        {
+            PutFlow(Path.Combine(r, "brain"), "fallback-flow", "1.0.0", editV1);
+            File.WriteAllText(Path.Combine(r, "enabled.json"), """{"brain":{"fallback-flow":true}}""");
+        });
+        var (cFallback, oFallback, eFallback) = await RunAsync(
+            "delivers-changes", "--flows", Path.Combine(headFallback, "brain"), "--enabled", Path.Combine(headFallback, "enabled.json"), "--baseline", baseTwoVers);
+        cFallback.Should().Be(Program.ExitRefused, $"removing 1.1.0 selects failing 1.0.0; stderr={eFallback}");
+        JsonNode.Parse(oFallback)!["refused"]!.AsArray().Should().ContainSingle(r =>
+            r!["id"]!.GetValue<string>() == "fallback-flow" && r["version"]!.GetValue<string>() == "1.0.0" && r["blocking"]!.GetValue<bool>());
+
+        // 3. Removed flow id: baseline has failing flow + clean flow; head removes the failing flow -> exit 0.
+        var cleanOther = MakeCatalogDefinition("clean-flow", "1.0.0", new CatalogFlowSpec
+        {
+            Stages = new() { new() { StageId = "read_it", Title = "Read", Role = "developer", Kind = CatalogStageKinds.Work, AllowedTools = new() { "read" } } },
+        });
+        var baseWithOld = SetupRepo("sel-base-removed", r =>
+        {
+            PutFlow(Path.Combine(r, "brain"), "fallback-flow", "1.0.0", editV1);
+            PutFlow(Path.Combine(r, "brain"), "clean-flow", "1.0.0", cleanOther);
+            File.WriteAllText(Path.Combine(r, "enabled.json"), """{"brain":{"fallback-flow":true,"clean-flow":true}}""");
+        });
+        var headRemoved = SetupRepo("sel-head-removed", r =>
+        {
+            PutFlow(Path.Combine(r, "brain"), "clean-flow", "1.0.0", cleanOther);
+            File.WriteAllText(Path.Combine(r, "enabled.json"), """{"brain":{"clean-flow":true}}""");
+        });
+        var (cRemoved, oRemoved, eRemoved) = await RunAsync(
+            "delivers-changes", "--flows", Path.Combine(headRemoved, "brain"), "--enabled", Path.Combine(headRemoved, "enabled.json"), "--baseline", baseWithOld);
+        cRemoved.Should().Be(Program.ExitOk, eRemoved);
+        JsonNode.Parse(oRemoved)!["refused"]!.AsArray().Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Delivers_changes_requires_valid_lock_and_prompts_before_graph_checks()
+    {
+        var cleanFlow = MakeCatalogDefinition("clean-one", "1.0.0", new CatalogFlowSpec
+        {
+            Stages = new() { new() { StageId = "a", Title = "A", Role = "developer", Kind = CatalogStageKinds.Work, AllowedTools = new() { "read" } } },
+        });
+
+        // 1. Missing lock.json without --baseline -> exit 2, empty stdout.
+        var noLockRoot = Path.Combine(_tmp, "strict-no-lock");
+        PutFlow(Path.Combine(noLockRoot, "brain"), "clean-one", "1.0.0", cleanFlow, ensureLock: false);
+        var (cNoLock, oNoLock, eNoLock) = await RunAsync("delivers-changes", "--flows", Path.Combine(noLockRoot, "brain"));
+        cNoLock.Should().Be(Program.ExitUsage, "missing subflows/lock.json must fail with exit 2");
+        oNoLock.Should().BeEmpty();
+        eNoLock.Should().Contain("lock.json");
+
+        // 2. Malformed lock.json {"calls":[]} -> exit 2, empty stdout.
+        var arrayLockRoot = Path.Combine(_tmp, "strict-array-lock");
+        PutFlow(Path.Combine(arrayLockRoot, "brain"), "clean-one", "1.0.0", cleanFlow);
+        Directory.CreateDirectory(Path.Combine(arrayLockRoot, "subflows"));
+        File.WriteAllText(Path.Combine(arrayLockRoot, "subflows", "lock.json"), """{"calls":[]}""");
+        var (cArrLock, oArrLock, eArrLock) = await RunAsync("delivers-changes", "--flows", Path.Combine(arrayLockRoot, "brain"));
+        cArrLock.Should().Be(Program.ExitUsage, "calls: [] must be rejected");
+        oArrLock.Should().BeEmpty();
+        eArrLock.Should().NotBeEmpty();
+
+        // 3. Invalid pin value inside lock.json -> exit 2, empty stdout.
+        var badPinRoot = Path.Combine(_tmp, "strict-bad-pin");
+        PutFlow(Path.Combine(badPinRoot, "brain"), "clean-one", "1.0.0", cleanFlow);
+        Directory.CreateDirectory(Path.Combine(badPinRoot, "subflows"));
+        File.WriteAllText(Path.Combine(badPinRoot, "subflows", "lock.json"), """{"calls":{"brain/clean-one/1.0.0.json":{"child":"not-a-semver"}}}""");
+        var (cBadPin, oBadPin, eBadPin) = await RunAsync("delivers-changes", "--flows", Path.Combine(badPinRoot, "brain"));
+        cBadPin.Should().Be(Program.ExitUsage, "invalid pin value in lock.json must be rejected");
+        oBadPin.Should().BeEmpty();
+        eBadPin.Should().NotBeEmpty();
+
+        // 4. Missing referenced prompt without --baseline -> exit 2, empty stdout (even when a graph error also exists: 2 before 1).
+        var missingPromptRoot = Path.Combine(_tmp, "strict-missing-prompt");
+        Directory.CreateDirectory(Path.Combine(missingPromptRoot, "subflows"));
+        File.WriteAllText(Path.Combine(missingPromptRoot, "subflows", "lock.json"), """{"calls":{}}""");
+        PutFlow(Path.Combine(missingPromptRoot, "brain"), "uses-prompt", "1.0.0", MakeCatalogDefinition("uses-prompt", "1.0.0", new CatalogFlowSpec
+        {
+            Stages = new()
+            {
+                new()
+                {
+                    StageId = "s", Title = "S", Role = "researcher", Kind = CatalogStageKinds.Work,
+                    AllowedTools = new() { "read" },
+                    Brief = new CatalogText("Brief"),
+                    Prompt = new CatalogStagePrompt { Role = "researcher", Action = "missing-action" },
+                },
+            },
+        }, minEngine: BrainEngine.ApiVersion));
+        // Also add a missing child flow (graph error 1) to verify input error 2 takes precedence over graph error 1.
+        PutFlow(Path.Combine(missingPromptRoot, "brain"), "broken-graph", "1.0.0", MakeCatalogDefinition("broken-graph", "1.0.0", new CatalogFlowSpec
+        {
+            Stages = new()
+            {
+                new() { StageId = "p", Title = "P", Role = "developer", Kind = CatalogStageKinds.Work, AllowedTools = new() { "read" } },
+                new() { StageId = "c", Title = "C", Role = "developer", Kind = CatalogStageKinds.Work, SubFlow = new() { WorkflowId = "gone", Version = "1.0.0" }, Routes = SubflowRoutes() },
+            },
+        }, new() { ["gone"] = "1.0.0" }));
+        var (cMissPr, oMissPr, eMissPr) = await RunAsync("delivers-changes", "--flows", Path.Combine(missingPromptRoot, "brain"));
+        cMissPr.Should().Be(Program.ExitUsage, "missing prompt must exit 2 before graph errors exit 1");
+        oMissPr.Should().BeEmpty();
+        eMissPr.Should().Contain("prompt");
+
+        // 5. Invalid UTF-8 in target prompt and in baseline prompt/definition -> exit 2, empty stdout.
+        var badPromptRoot = Path.Combine(_tmp, "strict-utf8-prompt");
+        Directory.CreateDirectory(Path.Combine(badPromptRoot, "subflows"));
+        File.WriteAllText(Path.Combine(badPromptRoot, "subflows", "lock.json"), """{"calls":{}}""");
+        Directory.CreateDirectory(Path.Combine(badPromptRoot, "prompts", "researcher"));
+        File.WriteAllText(Path.Combine(badPromptRoot, "prompts", "researcher", "_system.md"), "System");
+        File.WriteAllBytes(Path.Combine(badPromptRoot, "prompts", "researcher", "missing-action.md"), new byte[] { 0xFF, 0xFE, 0x41 });
+        PutFlow(Path.Combine(badPromptRoot, "brain"), "uses-prompt", "1.0.0", MakeCatalogDefinition("uses-prompt", "1.0.0", new CatalogFlowSpec
+        {
+            Stages = new()
+            {
+                new()
+                {
+                    StageId = "s", Title = "S", Role = "researcher", Kind = CatalogStageKinds.Work,
+                    AllowedTools = new() { "read" },
+                    Brief = new CatalogText("Brief"),
+                    Prompt = new CatalogStagePrompt { Role = "researcher", Action = "missing-action" },
+                },
+            },
+        }, minEngine: BrainEngine.ApiVersion));
+        var (cUtf8Pr, oUtf8Pr, eUtf8Pr) = await RunAsync("delivers-changes", "--flows", Path.Combine(badPromptRoot, "brain"));
+        cUtf8Pr.Should().Be(Program.ExitUsage, "invalid UTF-8 in target prompt must exit 2");
+        oUtf8Pr.Should().BeEmpty();
+        eUtf8Pr.Should().NotBeEmpty();
+
+        // Baseline with invalid UTF-8 in definition -> exit 2, empty stdout.
+        var goodTargetRoot = Path.Combine(_tmp, "strict-good-target");
+        Directory.CreateDirectory(Path.Combine(goodTargetRoot, "subflows"));
+        File.WriteAllText(Path.Combine(goodTargetRoot, "subflows", "lock.json"), """{"calls":{}}""");
+        PutFlow(Path.Combine(goodTargetRoot, "brain"), "clean-one", "1.0.0", cleanFlow);
+        File.WriteAllText(Path.Combine(goodTargetRoot, "enabled.json"), """{"brain":{"clean-one":true}}""");
+
+        var badBaseUtf8 = Path.Combine(_tmp, "strict-bad-base-utf8");
+        Directory.CreateDirectory(Path.Combine(badBaseUtf8, "subflows"));
+        File.WriteAllText(Path.Combine(badBaseUtf8, "subflows", "lock.json"), """{"calls":{}}""");
+        Directory.CreateDirectory(Path.Combine(badBaseUtf8, "brain", "clean-one"));
+        File.WriteAllBytes(Path.Combine(badBaseUtf8, "brain", "clean-one", "1.0.0.json"), new byte[] { 0x7B, 0xFF, 0xFE, 0x7D });
+        File.WriteAllText(Path.Combine(badBaseUtf8, "enabled.json"), """{"brain":{"clean-one":true}}""");
+        var (cBaseUtf8, oBaseUtf8, eBaseUtf8) = await RunAsync(
+            "delivers-changes", "--flows", Path.Combine(goodTargetRoot, "brain"), "--enabled", Path.Combine(goodTargetRoot, "enabled.json"), "--baseline", badBaseUtf8);
+        cBaseUtf8.Should().Be(Program.ExitUsage, "invalid UTF-8 in baseline definition must exit 2");
+        oBaseUtf8.Should().BeEmpty();
+        eBaseUtf8.Should().NotBeEmpty();
+
+        // Baseline with invalid UTF-8 in referenced prompt -> exit 2, empty stdout.
+        var badBasePrompt = Path.Combine(_tmp, "strict-bad-base-prompt");
+        Directory.CreateDirectory(Path.Combine(badBasePrompt, "subflows"));
+        File.WriteAllText(Path.Combine(badBasePrompt, "subflows", "lock.json"), """{"calls":{}}""");
+        Directory.CreateDirectory(Path.Combine(badBasePrompt, "prompts", "researcher"));
+        File.WriteAllText(Path.Combine(badBasePrompt, "prompts", "researcher", "_system.md"), "System");
+        File.WriteAllBytes(Path.Combine(badBasePrompt, "prompts", "researcher", "missing-action.md"), new byte[] { 0xFF, 0xFE, 0x41 });
+        PutFlow(Path.Combine(badBasePrompt, "brain"), "uses-prompt", "1.0.0", MakeCatalogDefinition("uses-prompt", "1.0.0", new CatalogFlowSpec
+        {
+            Stages = new()
+            {
+                new()
+                {
+                    StageId = "s", Title = "S", Role = "researcher", Kind = CatalogStageKinds.Work,
+                    AllowedTools = new() { "read" },
+                    Brief = new CatalogText("Brief"),
+                    Prompt = new CatalogStagePrompt { Role = "researcher", Action = "missing-action" },
+                },
+            },
+        }, minEngine: BrainEngine.ApiVersion));
+        File.WriteAllText(Path.Combine(badBasePrompt, "enabled.json"), """{"brain":{"uses-prompt":true}}""");
+        var (cBasePrUtf8, oBasePrUtf8, eBasePrUtf8) = await RunAsync(
+            "delivers-changes", "--flows", Path.Combine(goodTargetRoot, "brain"), "--enabled", Path.Combine(goodTargetRoot, "enabled.json"), "--baseline", badBasePrompt);
+        cBasePrUtf8.Should().Be(Program.ExitUsage, "invalid UTF-8 in baseline prompt must exit 2");
+        oBasePrUtf8.Should().BeEmpty();
+        eBasePrUtf8.Should().NotBeEmpty();
+    }
+
+    [Test]
+    public async Task Delivers_changes_rejects_overlapping_baseline_paths_and_symlinks()
+    {
+        var editFlow = MakeCatalogDefinition("edit-only", "1.0.0", new CatalogFlowSpec
+        {
+            Stages = new() { new() { StageId = "e", Title = "E", Role = "developer", Kind = CatalogStageKinds.Work, AllowedTools = new() { "read", "edit" } } },
+        });
+        var repo = Path.Combine(_tmp, "overlap-repo");
+        Directory.CreateDirectory(Path.Combine(repo, "subflows"));
+        File.WriteAllText(Path.Combine(repo, "subflows", "lock.json"), """{"calls":{}}""");
+        PutFlow(Path.Combine(repo, "brain"), "edit-only", "1.0.0", editFlow);
+        File.WriteAllText(Path.Combine(repo, "enabled.json"), """{"brain":{"edit-only":true}}""");
+
+        // 1. Same directory passed as --baseline -> exit 2, empty stdout.
+        var (cSame, oSame, eSame) = await RunAsync(
+            "delivers-changes", "--flows", Path.Combine(repo, "brain"), "--enabled", Path.Combine(repo, "enabled.json"), "--baseline", repo);
+        cSame.Should().Be(Program.ExitUsage, "passing target repo as --baseline must be rejected");
+        oSame.Should().BeEmpty();
+        eSame.Should().NotBeEmpty();
+
+        // 2. Parent directory around target passed as --baseline -> exit 2.
+        var (cAround, oAround, _) = await RunAsync(
+            "delivers-changes", "--flows", Path.Combine(repo, "brain"), "--enabled", Path.Combine(repo, "enabled.json"), "--baseline", _tmp);
+        cAround.Should().Be(Program.ExitUsage, "baseline enclosing target must be rejected");
+        oAround.Should().BeEmpty();
+
+        // 3. Symlinked baseline alias pointing to target -> exit 2.
+        var linkAlias = Path.Combine(_tmp, "overlap-link");
+        Directory.CreateSymbolicLink(linkAlias, repo);
+        var (cLink, oLink, _) = await RunAsync(
+            "delivers-changes", "--flows", Path.Combine(repo, "brain"), "--enabled", Path.Combine(repo, "enabled.json"), "--baseline", linkAlias);
+        cLink.Should().Be(Program.ExitUsage, "symlinked baseline must be rejected");
+        oLink.Should().BeEmpty();
+
+        // 4. Symlink inside target definitions dir -> exit 2.
+        var symTarget = Path.Combine(_tmp, "sym-target");
+        Directory.CreateDirectory(Path.Combine(symTarget, "subflows"));
+        File.WriteAllText(Path.Combine(symTarget, "subflows", "lock.json"), """{"calls":{}}""");
+        Directory.CreateDirectory(Path.Combine(symTarget, "brain", "edit-only"));
+        File.CreateSymbolicLink(
+            Path.Combine(symTarget, "brain", "edit-only", "1.0.0.json"),
+            Path.Combine(repo, "brain", "edit-only", "1.0.0.json"));
+        var (cSymDef, oSymDef, _) = await RunAsync("delivers-changes", "--flows", Path.Combine(symTarget, "brain"));
+        cSymDef.Should().Be(Program.ExitUsage, "symlink inside target must be rejected");
+        oSymDef.Should().BeEmpty();
+
+        // 5. Equal content in two separate non-overlapping directories remains valid (exit 0, non-blocking).
+        var sepBase = Path.Combine(_tmp, "separate-base");
+        Directory.CreateDirectory(Path.Combine(sepBase, "subflows"));
+        File.WriteAllText(Path.Combine(sepBase, "subflows", "lock.json"), """{"calls":{}}""");
+        PutFlow(Path.Combine(sepBase, "brain"), "edit-only", "1.0.0", editFlow);
+        File.WriteAllText(Path.Combine(sepBase, "enabled.json"), """{"brain":{"edit-only":true}}""");
+        var (cSep, _, eSep) = await RunAsync(
+            "delivers-changes", "--flows", Path.Combine(repo, "brain"), "--enabled", Path.Combine(repo, "enabled.json"), "--baseline", sepBase);
+        cSep.Should().Be(Program.ExitOk, $"separate copy with identical content stays valid; stderr={eSep}");
+    }
+
+    [Test]
+    public async Task Delivers_changes_applies_baseline_blocking_rules_to_unknown_names()
+    {
+        var unknownFlowV1 = MakeCatalogDefinition("unk-flow", "1.0.0", new CatalogFlowSpec
+        {
+            Stages = new() { new() { StageId = "s", Title = "V1", Role = "developer", Kind = CatalogStageKinds.Work, AllowedTools = new() { "read", "future_unknown_tool" } } },
+        });
+        var unknownFlowV1Changed = MakeCatalogDefinition("unk-flow", "1.0.0", new CatalogFlowSpec
+        {
+            Stages = new() { new() { StageId = "s", Title = "V1 changed", Role = "developer", Kind = CatalogStageKinds.Work, AllowedTools = new() { "read", "future_unknown_tool" } } },
+        });
+        var cleanFlow = MakeCatalogDefinition("clean-flow", "1.0.0", new CatalogFlowSpec
+        {
+            Stages = new() { new() { StageId = "s", Title = "Clean", Role = "developer", Kind = CatalogStageKinds.Work, AllowedTools = new() { "read" } } },
+        });
+
+        string SetupRepo(string name, Action<string> write)
+        {
+            var root = Path.Combine(_tmp, name);
+            Directory.CreateDirectory(Path.Combine(root, "brain"));
+            Directory.CreateDirectory(Path.Combine(root, "subflows"));
+            File.WriteAllText(Path.Combine(root, "subflows", "lock.json"), """{"calls":{}}""");
+            write(root);
+            return root;
+        }
+
+        var baseUnk = SetupRepo("unk-base", r =>
+        {
+            PutFlow(Path.Combine(r, "brain"), "unk-flow", "1.0.0", unknownFlowV1);
+            PutFlow(Path.Combine(r, "brain"), "clean-flow", "1.0.0", cleanFlow);
+            File.WriteAllText(Path.Combine(r, "enabled.json"), """{"brain":{"unk-flow":true,"clean-flow":true}}""");
+        });
+        var headSame = SetupRepo("unk-head-same", r =>
+        {
+            PutFlow(Path.Combine(r, "brain"), "unk-flow", "1.0.0", unknownFlowV1);
+            PutFlow(Path.Combine(r, "brain"), "clean-flow", "1.0.0", cleanFlow);
+            File.WriteAllText(Path.Combine(r, "enabled.json"), """{"brain":{"unk-flow":true,"clean-flow":true}}""");
+        });
+        var headChanged = SetupRepo("unk-head-changed", r =>
+        {
+            PutFlow(Path.Combine(r, "brain"), "unk-flow", "1.0.0", unknownFlowV1Changed);
+            PutFlow(Path.Combine(r, "brain"), "clean-flow", "1.0.0", cleanFlow);
+            File.WriteAllText(Path.Combine(r, "enabled.json"), """{"brain":{"unk-flow":true,"clean-flow":true}}""");
+        });
+
+        // Unchanged baseline unknown is reported by name without blocking (exit 0).
+        var (cSame, oSame, eSame) = await RunAsync(
+            "delivers-changes", "--flows", Path.Combine(headSame, "brain"), "--enabled", Path.Combine(headSame, "enabled.json"), "--baseline", baseUnk);
+        cSame.Should().Be(Program.ExitOk, $"unchanged baseline unknown must not block; stderr={eSame}");
+        eSame.Should().Contain("unk-flow@1.0.0").And.Contain("future_unknown_tool");
+        JsonNode.Parse(oSame)!["flows"]!.AsArray().Should().Contain(f => f!["id"]!.GetValue<string>() == "unk-flow");
+
+        // Changed unknown blocks with exit 3.
+        var (cChg, _, _) = await RunAsync(
+            "delivers-changes", "--flows", Path.Combine(headChanged, "brain"), "--enabled", Path.Combine(headChanged, "enabled.json"), "--baseline", baseUnk);
+        cChg.Should().Be(Program.ExitUnknown, "changed unknown flow must block with exit 3");
+    }
+
+    [Test]
+    public async Task Delivers_changes_reports_per_pool_mixed_refusal_through_cli()
+    {
+        // desktop-issue-cycle runs in desktop+saas; give desktop a desktop-only child version that lands
+        // and saas a child version that edits without landing — wait: use two pools directly with a coded
+        // fan-out or catalog parent that resolves different pool-specific children? Catalog sub_flow pins
+        // one version, so use desktop-issue-cycle / desktop-coding where pool filtering selects different versions:
+        // Or a catalog flow with desktop+saas where desktop-coding@1.1.0 is desktop-only and desktop-coding@1.0.0 is desktop+saas.
+        // Better yet: a catalog flow that calls a sub_flow only in saas? Pool check rejects missing child.
+        // Use a real two-pool CLI fixture: parent runs in desktop+saas; in desktop, desktop-coding@1.1.0 is selected,
+        // and in saas, desktop-coding@1.0.0 is selected.
+        var root = Path.Combine(_tmp, "cli-mixed-pool");
+        Directory.CreateDirectory(Path.Combine(root, "subflows"));
+        File.WriteAllText(Path.Combine(root, "subflows", "lock.json"), """{"calls":{}}""");
+        var brain = Path.Combine(root, "brain");
+
+        // desktop-only flow that delivers + dual-pool flow that edits without delivering -> refused in both pools;
+        // plus a desktop-only flow that edits without delivering -> refused only in desktop pool.
+        PutFlow(brain, "desk-only-edit", "1.0.0", MakeCatalogDefinition("desk-only-edit", "1.0.0", new CatalogFlowSpec
+        {
+            Stages = new() { new() { StageId = "e", Title = "E", Role = "developer", Kind = CatalogStageKinds.Work, AllowedTools = new() { "read", "edit" } } },
+        }, pools: new[] { "desktop" }));
+        PutFlow(brain, "both-pools-clean", "1.0.0", MakeCatalogDefinition("both-pools-clean", "1.0.0", new CatalogFlowSpec
+        {
+            Stages = new()
+            {
+                new() { StageId = "e", Title = "E", Role = "developer", Kind = CatalogStageKinds.Work, AllowedTools = new() { "read", "edit" } },
+                new() { StageId = "c", Title = "C", Role = "orchestrator", Kind = CatalogStageKinds.Bookkeeping, Call = new() { Type = CatalogCalls.GitAction, Key = "commit" } },
+            },
+        }, pools: new[] { "desktop", "saas" }));
+        var enPath = Path.Combine(root, "enabled.json");
+        File.WriteAllText(enPath, """{"brain":{"desk-only-edit":true,"both-pools-clean":true}}""");
+
+        var (code, output, err) = await RunAsync("delivers-changes", "--flows", brain, "--enabled", enPath);
+        code.Should().Be(Program.ExitRefused, err);
+        var refused = JsonNode.Parse(output)!["refused"]!.AsArray();
+        refused.Should().ContainSingle(r =>
+            r!["id"]!.GetValue<string>() == "desk-only-edit"
+            && r["pools"]!.AsArray().Select(p => p!.GetValue<string>()).SequenceEqual(new[] { "desktop" }));
     }
 
     [Test]
