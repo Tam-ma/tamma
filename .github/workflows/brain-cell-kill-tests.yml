@@ -116,7 +116,7 @@ jobs:
               Script16_WriteAgainElevenTimes_AsksManyRoundsAndGoOnGrantsTenMoreFree
           - suite: upgrade-gate
             filter: TestCategory=RealKillUpgradeGate
-            expected_count: 14
+            expected_count: 15
     services:
       postgres:
         image: postgres:16-alpine
@@ -252,7 +252,7 @@ jobs:
             "nested-subflow=7"
             "nested-scripts-a=8"
             "nested-scripts-b=8"
-            "upgrade-gate=14"
+            "upgrade-gate=15"
           )
           missing=0
           for entry in "${required[@]}"; do
