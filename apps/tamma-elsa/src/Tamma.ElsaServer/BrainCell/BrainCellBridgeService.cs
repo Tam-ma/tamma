@@ -991,65 +991,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         => BrainCellProtocolVersion.IsAtLeastV2(protocolVersion)
            || !(BrainCellFlowRegistry.IsDesktopOnly(workflowId, file) || RepoGitPolicy.IsRepoWorkflow(workflowId));
 
-    internal static bool IsSwitchedOff(BrainFlowSet? flows, string definitionId) => flows?.Index.Disabled.Contains(definitionId) == true;
-
-    /// <summary>
-    /// Pure selection order shared between <see cref="ResolveFlowAsync"/> and flow audits: picks the
-    /// newest version in <paramref name="set"/> matching <paramref name="range"/> and <paramref name="pool"/>
-    /// that satisfies <paramref name="isAvailable"/>, passing over versions that require
-    /// <see cref="BrainCellCapabilities.RequirementsSettledBy"/> when <paramref name="settlesRequirements"/>
-    /// is false (falling back to the passed-over version when no older version is available).
-    /// </summary>
-    internal static BrainFlowFile? SelectFile(
-        BrainFlowSet? set,
-        string definitionId,
-        FlowVersionRange? range,
-        CellPool pool,
-        Func<BrainFlowFile, bool>? isAvailable = null,
-        Func<BrainFlowFile, bool>? asksUntilAnswered = null,
-        bool settlesRequirements = true)
-    {
-        if (set is null) return null;
-        bool InRange(FlowSemVer v) => range is not { } want || want.Matches(v);
-        BrainFlowFile? passedOver = null;
-        foreach (var file in set.VersionsOf(definitionId).Where(f => InRange(f.Version) && f.RunsIn(pool)))
-        {
-            if (isAvailable is not null && !isAvailable(file)) continue;
-            var needsSettle = asksUntilAnswered is not null
-                ? asksUntilAnswered(file)
-                : BrainFlowValidator.AsksUntilAnswered(file);
-            if (settlesRequirements || !needsSettle) return file;
-            passedOver ??= file;
-        }
-        return passedOver;
-    }
-
-    /// <summary>
-    /// Pure synchronous equivalent of <see cref="SwitchedOffBelowAsync"/> over an in-memory
-    /// <see cref="BrainFlowSet"/>, using the exact same switch and version selection rules.
-    /// </summary>
-    internal static string? SwitchedOffBelow(
-        BrainFlowSet? flows,
-        BrainFlowFile file,
-        CellPool pool,
-        Func<BrainFlowFile, CatalogFlowSpec?>? specOf = null,
-        HashSet<string>? seen = null,
-        bool settlesRequirements = true)
-    {
-        if (flows is null || flows.Index.Disabled.Count == 0) return null;
-        seen ??= new HashSet<string>(StringComparer.Ordinal);
-        if (!seen.Add(file.Key)) return null;
-        var spec = specOf is not null ? specOf(file) : CatalogFlowPolicy.EffectiveSpecOf(file);
-        foreach (var (subId, declared) in file.Subflows)
-        {
-            if (BrainFlowSubflows.IsOnlyOffered(file, spec, subId)) continue;
-            if (IsSwitchedOff(flows, subId)) return subId;
-            var range = BrainFlowSubflows.PinOf(file, spec, subId) is { } exact ? FlowVersionRange.Parse(exact.ToString()!) : declared;
-            if (SelectFile(flows, subId, range, pool, settlesRequirements: settlesRequirements) is { } sub
-                && SwitchedOffBelow(flows, sub, pool, specOf, seen, settlesRequirements) is { } below) return below;
-        }
-        return null;
-    }
+    private static bool IsSwitchedOff(BrainFlowSet? flows, string definitionId) => flows?.Index.Disabled.Contains(definitionId) == true;
 
     /// <summary>
     /// The first flow a new run of <paramref name="flow"/> would start, at any depth, that is switched off; null when
@@ -5786,13 +5728,15 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         bool InRange(FlowSemVer v) => range is not { } want || want.Matches(v);
         var rows = loaded?[definitionId].ToList()
             ?? (await _definitions.FindManyAsync(new WorkflowDefinitionFilter { DefinitionId = definitionId }, ct).ConfigureAwait(false)).ToList();
-        var selected = SelectFile(
-            set, definitionId, range, _options.Pool,
-            isAvailable: f => WorkflowSeeder.RowSeededFrom(rows, f) is not null,
-            asksUntilAnswered: f => _flowStore.FactsOf(f).AsksUntilAnswered,
-            settlesRequirements: settlesRequirements);
-        if (selected is not null && WorkflowSeeder.RowSeededFrom(rows, selected) is { } selectedRow)
-            return new ResolvedFlow(selectedRow, selected.Version.ToString(), selected.RequiresEngine, selected);
+        ResolvedFlow? passedOver = null;
+        foreach (var file in set.VersionsOf(definitionId).Where(f => InRange(f.Version) && f.RunsIn(_options.Pool)))
+            if (WorkflowSeeder.RowSeededFrom(rows, file) is { } row)
+            {
+                var flow = new ResolvedFlow(row, file.Version.ToString(), file.RequiresEngine, file);
+                if (settlesRequirements || !AsksUntilAnswered(flow)) return flow;
+                passedOver ??= flow;
+            }
+        if (passedOver is not null) return passedOver;
         var needNewer = set.NeedNewerEngine.Where(e => e.FlowId == definitionId && InRange(e.Version)).ToList();
         return needNewer.Count == 0 ? null : new ResolvedFlow(null, null, needNewer.Min(e => e.RequiresEngine!.Value));
     }

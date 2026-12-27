@@ -16,6 +16,7 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
   replay    --definition <file> --recording <run.jsonl> [--against <file>] [--engine N] [--flows <dir>]
   manifest         --flows <dir>
   delivers-changes --flows <dir> [--enabled <enabled.json>] [--baseline <dir>]
+                   [--format json|markdown] [--flows-commit <sha>]
   batch            --out <dir> [--parallel N]
 ```
 
@@ -46,47 +47,55 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
   `children` instead: a dry run of it alone ends as `not_a_root`; `desktop_only` is of its newest version.
 - **delivers-changes**: validates input paths (rejecting symlinks inside target or baseline and
   overlapping target/baseline paths), reads every definition file, required `../subflows/lock.json`
-  (strict structure and exact semver pins), every referenced `../prompts/<name>.md`, and `--enabled`
-  strictly as UTF-8 (`BrainFlowCatalog.DecodeUtf8`) before running child-flow graph checks, validates
-  every definition (`BrainFlowValidator.Read`) and every pool's child-flow graph in `--flows <dir>`,
-  then prints one deterministic JSON document listing each version's `delivers_changes`, `reasons`,
-  `unproven_delivery`, `changes_files` (`stage`, `tool`, `reason`, `via`), and `unknown`.
-  Provider tools (`allowed_tools`) are resolved solely against the pinned Desktop `v0.1.81` tool
-  table (`brain-allowed-tools.v1.json`): absent or unsupported (`no_tool_yet`) names are unknown
-  file-changing capabilities, shell/write names count as file-changing, and provider tools never
-  prove delivery. Delivery is decided by one control-flow graph rule: every path from a file-changing
-  stage to a normal completion must pass an unconditional, non-failure, non-`for_each` stage that
-  executes a real Desktop `v0.1.81` landing operation (`git_action`: `commit`,
-  `commit_work_in_progress`, `push`, `open_pull_request`, `merge`, `sync`, or implicit `sync` turn;
-  or a certainly started child that itself lands on every normal completion) within the effective
-  step budget (including any init activity override), with no file changes afterwards. Unclassified
-  definitions are unknown and never prove delivery.
+  (strict structure and exact semver pins), every referenced `../prompts/<name>.md` (validated with
+  `BrainPrompts.BodyOf` and `BrainPrompts` single-prompt and combined-step byte limits), and
+  `--enabled` strictly as UTF-8 (`BrainFlowCatalog.DecodeUtf8`) before running child-flow graph
+  checks, validates every definition (`BrainFlowValidator.Read`) and every pool's child-flow graph
+  in `--flows <dir>`, then prints one deterministic JSON document (or a sorted Markdown table with
+  `--format markdown [--flows-commit <sha>]`; see `flows-audit.md` next to this README).
+  Each flow version is inspected from the engine's emitted steps (`CatalogFlowPolicy.StepFor` for
+  catalog flows and `BrainFlowFacts.CodedStepsOf` for verified coded definitions) and across every
+  flow it can start (`sub_flow`, coded fan-out, `refusalRoutes`, never `next_flow`) per pool:
+  - Provider tools (`allowed_tools`) are resolved solely against the pinned Desktop `v0.1.81` tool
+    table (`brain-allowed-tools.v1.json`). Any tool whose Desktop tools include `Bash` counts as
+    able to change files (`reason: "shell"`, `"allows a shell"`), regardless of its name; any tool
+    with `Edit`, `Write`, or `MultiEdit` without `Bash` counts as `reason: "edit"` (`"can edit files"`).
+    Absent or unsupported (`no_tool_yet`) names are unknown (`unknown`, `reason: "unknown"`).
+  - Non-provider calls (`verify_gate`, `git_action`, `hygiene_action/apply`, `local_flow.run`
+    `run.worktrees.prepare`, implicit `sync` turns) count as able to change files; unknown call
+    keys or local flow ids are unknown.
+  - Coded definitions are clean only when every activity in the definition belongs to a known
+    non-file-changing family with recognized literal inputs; unknown activities or unrecognized
+    mode-selecting literals are unknown.
+  - Any flow version that can change files — directly or through any flow it can start — is refused.
+    `delivers_changes` is included in JSON as informational output from `BrainFlowDelivery.InspectOwn`
+    and is never used for the refusal verdict.
   With `--enabled <enabled.json>` (known sections: `brain`, `lite`, `desktop`; `brain` maps flow id
-  to `true`/`false`; missing id or `brain` section means `true`), startable versions are chosen per
-  pool using the server's own selection logic (`MayStart`, switches, version selection, and
-  `SwitchedOffBelow`): every startable version that changes files without proven delivery in a pool
-  is added to `refused` (`status: "failing"`, `blocking`, `pools`, `changes_files`) and printed on
-  stderr with its step, tool, and reason.
+  to `true`/`false`; missing id or `brain` section means `true`), every refused or unknown version
+  of an enabled flow is added to `refused` (`status: "failing"` or `"unknown"`, `blocking`, `pools`,
+  `message`, `changes_files`, `unknown`, `baseline_changes`) and printed on stderr in plain words.
   With `--baseline <dir>` (a separate checkout of the flows repository's `main` branch containing
   `brain/`, `enabled.json`, `subflows/lock.json`, and referenced `prompts/`, read with the same
-  strict reader), a startable failing version (refused or unknown) is non-blocking only when that
-  exact version was already startable in the same pool(s) in the baseline and its raw-byte content
-  fingerprint (definition bytes, effective started-child pins, referenced prompt bytes, and started
-  children closure) is identical; otherwise it blocks (exit `3` for unknown, exit `4` for refused).
-  Existing baseline failures are still printed on stderr as `FAILING` (or `UNKNOWN`) and recorded in
-  JSON with `status: "failing"`, `blocking: false`. Without `--baseline`, every startable failing
-  version blocks.
+  strict reader), a refused or unknown version `V` of an enabled flow is non-blocking only when:
+  (a) the flow was enabled in the baseline too;
+  (b) `V` exists in the baseline, byte-identical, with the same prompts and effective started-child pins;
+  (c) every baseline version of that flow still exists byte-identical with the same prompts and effective pins (adding new versions is allowed; removing or modifying any baseline version blocks);
+  (d) for every flow `V` can start transitively, its enabled state matches the baseline and (c) holds for it as well.
+  Otherwise it blocks (exit `3` for unknown, exit `4` for refused), naming what changed compared
+  with the baseline on stderr and in `baseline_changes`. Existing baseline findings are still
+  printed on stderr and recorded in JSON with `blocking: false`. Without `--baseline`, every
+  refused or unknown version of an enabled flow blocks.
   CI must check out `--baseline <dir>` from the repository's `main` branch and pin the
   `Tamma.FlowRunner` release version in the workflow itself rather than reading the baseline path,
   baseline settings, or tool version from the pull request under test.
-  Exit codes (precedence `2`, `1`, `3`, `4`): `0` clean (or only non-blocking baseline failures),
+  Exit codes (precedence `2`, `1`, `3`, `4`): `0` clean (or only non-blocking baseline findings),
   `2` bad usage, unreadable/empty folder, symlink, overlapping `--baseline`, missing/malformed
-  `lock.json` or prompt, invalid UTF-8, malformed `--enabled`, missing/broken `--baseline`, or
-  invalid definition (empty stdout), `1` invalid child-flow graph, pool mismatch, unused
-  `requires.flows` dependency, or missing/unlocked/inconsistent child pin (empty stdout), `3` any
-  blocking unknown name (or any unknown name without `--enabled`; full JSON on stdout), `4` one or
-  more blocking refused startable versions (full JSON on stdout and one `FAILING` line per refusal
-  on stderr).
+  `lock.json` or prompt (including missing front matter, empty body, or size limit exceeded),
+  invalid UTF-8, malformed `--enabled`, missing/broken `--baseline`, or invalid definition (empty
+  stdout), `1` invalid child-flow graph, pool mismatch, unused `requires.flows` dependency, or
+  missing/unlocked/inconsistent child pin (empty stdout), `3` any blocking unknown finding (or any
+  unknown finding without `--enabled`; full output on stdout), `4` one or more blocking refused
+  versions of enabled flows (full output on stdout and plain-word refusal lines on stderr).
 - **batch**: many dry runs in one process, which is about twice as fast as a process for each. Stdin
   has one run per line, `{"id": "a", "args": ["dry-run", "--definition", "…"]}`. Each run writes its
   events to `<out>/<id>.jsonl`, the same events as on its own. As it ends, one line goes to stdout:
@@ -239,6 +248,6 @@ three line types.
 
 ## Exit codes
 
-0 ok (finished or aborted) · 1 replay found differences (even when a run did not finish) · 2 usage,
-unreadable file (definition, script, recording or stubs) or a definition that does not load · 3 needs a
-newer engine · 4 the run did not finish (script ran out or mismatched, bridge error, 500 replies).
+0 ok (finished or aborted, or clean `delivers-changes`) · 1 replay found differences (even when a run did not finish) or `delivers-changes` child-flow graph error · 2 usage,
+unreadable file (definition, script, recording, stubs, `lock.json`, prompt, `--enabled`, or `--baseline`) or a definition that does not load · 3 needs a
+newer engine or `delivers-changes` unknown tool/action/definition · 4 the run did not finish (script ran out or mismatched, bridge error, 500 replies) or `delivers-changes` refused an enabled flow version.

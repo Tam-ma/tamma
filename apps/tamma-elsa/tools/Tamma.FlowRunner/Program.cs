@@ -14,7 +14,7 @@ namespace Tamma.FlowRunner;
 ///   sandbox  --definition &lt;file&gt; --script &lt;replies.json&gt; [--engine N] [--break …|--step] [--store memory]
 ///   replay   --definition &lt;file&gt; --recording &lt;run.jsonl&gt; [--against &lt;file&gt;] [--engine N]
 ///   manifest         --flows &lt;dir&gt;
-///   delivers-changes --flows &lt;dir&gt; [--enabled &lt;enabled.json&gt;] [--baseline &lt;dir&gt;]
+///   delivers-changes --flows &lt;dir&gt; [--enabled &lt;enabled.json&gt;] [--baseline &lt;dir&gt;] [--format json|markdown] [--flows-commit &lt;sha&gt;]
 ///   batch            --out &lt;dir&gt; [--parallel N]
 /// </code>
 /// Events go to stdout as JSON lines; control lines are read from stdin while paused.
@@ -115,7 +115,7 @@ public static class Program
                 }
             }
 
-            BaselineState? baseline = null;
+            BrainFlowDeliveryAudit.RepoSnapshot? baseline = null;
             if (options.BaselineDir is not null)
             {
                 try
@@ -145,75 +145,60 @@ public static class Program
                 return ExitUsage;
             }
 
-            IReadOnlyDictionary<string, string>? targetFingerprints = null;
-            if (baseline is not null)
-            {
-                try
-                {
-                    targetFingerprints = BrainFlowDeliveryAudit.ComputeContentFingerprints(
-                        options.FlowsDir!, files, read.RawFileHashes, read.RawPromptHashes);
-                }
-                catch (Exception e) when (IsUnreadable(e))
-                {
-                    await stderr.WriteLineAsync($"cannot read prompt files: {e.Message}").ConfigureAwait(false);
-                    return ExitUsage;
-                }
-            }
-
-            IReadOnlyDictionary<string, IReadOnlySet<CellPool>>? headStartable = enabledBrain is not null
-                ? BrainFlowDeliveryAudit.SelectStartableVersions(files, enabledBrain)
-                : null;
-
-            bool IsBlockingAgainstBaseline(string key, IEnumerable<CellPool> failingPools)
-            {
-                if (baseline is null || targetFingerprints is null) return true;
-                var sameContent = baseline.Fingerprints.TryGetValue(key, out var baseFp)
-                                  && targetFingerprints.TryGetValue(key, out var curFp)
-                                  && string.Equals(baseFp, curFp, StringComparison.Ordinal);
-                if (!sameContent) return true;
-                if (!baseline.StartableVersions.TryGetValue(key, out var basePools)) return true;
-                return failingPools.Any(p => !basePools.Contains(p));
-            }
-
             IReadOnlyList<RefusedEntry>? refused = null;
             var blockingUnknown = false;
-            var unknownLines = new List<string>();
-            if (enabledBrain is not null && headStartable is not null)
+            var blockingRefused = false;
+            var stderrLines = new List<string>();
+
+            if (enabledBrain is not null)
             {
+                var headSnapshot = BrainFlowDeliveryAudit.RepoSnapshot.From(read, enabledBrain);
                 var refusedList = new List<RefusedEntry>();
+
                 foreach (var r in results)
                 {
-                    var key = $"{r.FlowId}@{r.Version}";
-                    if (!headStartable.TryGetValue(key, out var startablePools) || startablePools.Count == 0)
+                    if (!headSnapshot.IsEnabled(r.FlowId))
                         continue;
 
-                    var startableUnknownPools = r.Pools
-                        .Where(p => startablePools.Contains(p.Pool) && p.Unknown is { Count: > 0 })
-                        .ToList();
-                    if (startableUnknownPools.Count > 0)
-                    {
-                        var unkBlocking = IsBlockingAgainstBaseline(key, startableUnknownPools.Select(p => p.Pool));
-                        if (unkBlocking) blockingUnknown = true;
-                        var unkItems = BrainFlowDeliveryAudit.SortAndDeduplicateUnknowns(
-                            startableUnknownPools.SelectMany(p => p.Unknown!).ToList());
-                        var unkDetails = string.Join(", ", unkItems.Select(u =>
-                            string.IsNullOrEmpty(u.Stage) ? u.Tool : $"{u.Stage}:{u.Tool}"));
-                        var prefix = unkBlocking ? "UNKNOWN" : "UNKNOWN (existing in baseline, non-blocking)";
-                        unknownLines.Add($"{prefix} {key}: unknown or unsupported tool/action ({unkDetails})");
-                    }
+                    var hasUnknown = r.Unknown.Count > 0;
+                    var isRefused = r.Refused;
+                    if (!hasUnknown && !isRefused)
+                        continue;
 
-                    var refusedPools = r.Pools
-                        .Where(p => startablePools.Contains(p.Pool) && p.RefusedInPool)
-                        .ToList();
-                    if (refusedPools.Count > 0)
-                    {
-                        var refusedChanges = BrainFlowDeliveryAudit.SortAndDeduplicateChanges(
-                            refusedPools.SelectMany(p => p.ChangesFiles).ToList());
-                        var poolNames = refusedPools.Select(p => p.Pool.ToWire()).OrderBy(x => x, StringComparer.Ordinal).ToList();
-                        var blocking = IsBlockingAgainstBaseline(key, refusedPools.Select(p => p.Pool));
-                        refusedList.Add(new RefusedEntry(r, poolNames, refusedChanges, blocking));
-                    }
+                    IReadOnlyList<string> baselineChanges = baseline is not null
+                        ? BrainFlowDeliveryAudit.BaselineBlockingReasons(r, headSnapshot, baseline)
+                        : Array.Empty<string>();
+                    var blocking = baseline is null || baselineChanges.Count > 0;
+
+                    var status = hasUnknown ? "unknown" : "failing";
+                    if (hasUnknown && blocking) blockingUnknown = true;
+                    if (isRefused && blocking) blockingRefused = true;
+
+                    refusedList.Add(new RefusedEntry(
+                        r,
+                        status,
+                        blocking,
+                        r.RefusedPools,
+                        r.ChangesFiles,
+                        r.Unknown,
+                        baselineChanges));
+
+                    var label = hasUnknown
+                        ? (blocking ? "UNKNOWN" : "UNKNOWN (existing in baseline, non-blocking)")
+                        : (blocking ? "FAILING" : "FAILING (existing in baseline, non-blocking)");
+
+                    var causeList = hasUnknown
+                        ? r.Unknown.Select(BrainFlowDeliveryAudit.DescribeUnknown)
+                            .Concat(r.ChangesFiles.Where(c => c.Reason != BrainFlowDeliveryAudit.FileChangeReasons.Unknown)
+                                .Select(BrainFlowDeliveryAudit.DescribeFileChange))
+                        : r.ChangesFiles.Select(BrainFlowDeliveryAudit.DescribeFileChange);
+                    var causes = string.Join("; ", causeList);
+                    var baselineSuffix = baseline is not null && baselineChanges.Count > 0
+                        ? $" Change compared with baseline: {string.Join("; ", baselineChanges)}."
+                        : string.Empty;
+                    stderrLines.Add($"{label} {r.FlowId}@{r.Version}: {causes}.{baselineSuffix} {BrainFlowDeliveryAudit.MissingCapabilityMessage}");
                 }
+
                 refused = refusedList;
             }
             else
@@ -221,25 +206,15 @@ public static class Program
                 blockingUnknown = results.Any(r => r.Unknown.Count > 0);
             }
 
-            await stdout.WriteAsync(DeliversChangesText(results, refused)).ConfigureAwait(false);
-            foreach (var line in unknownLines)
+            var outputText = options.Format == "markdown"
+                ? DeliversChangesMarkdown(results, enabledBrain, options.FlowsCommit)
+                : DeliversChangesText(results, refused);
+            await stdout.WriteAsync(outputText).ConfigureAwait(false);
+            foreach (var line in stderrLines)
                 await stderr.WriteLineAsync(line).ConfigureAwait(false);
-            if (refused is { Count: > 0 })
-            {
-                foreach (var entry in refused)
-                {
-                    var r = entry.Flow;
-                    var details = string.Join(", ", entry.ChangesFiles.Select(c =>
-                        c.Via.Count > 0
-                            ? $"{c.Stage}:{c.Tool} [{c.Reason}] (via {string.Join(" -> ", c.Via)})"
-                            : $"{c.Stage}:{c.Tool} [{c.Reason}]"));
-                    var prefix = entry.Blocking ? "FAILING" : "FAILING (existing in baseline, non-blocking)";
-                    await stderr.WriteLineAsync($"{prefix} {r.FlowId}@{r.Version}: changes files without landing code ({details})").ConfigureAwait(false);
-                }
-            }
 
             if (blockingUnknown) return ExitUnknown;
-            if (refused is { Count: > 0 } && refused.Any(r => r.Blocking)) return ExitRefused;
+            if (blockingRefused) return ExitRefused;
             return ExitOk;
         }
 
@@ -479,15 +454,14 @@ public static class Program
 
     private sealed record RefusedEntry(
         BrainFlowDeliveryAudit.FlowResult Flow,
+        string Status,
+        bool Blocking,
         IReadOnlyList<string> Pools,
         IReadOnlyList<BrainFlowDeliveryAudit.FileChange> ChangesFiles,
-        bool Blocking);
+        IReadOnlyList<BrainFlowDeliveryAudit.UnknownEntry> Unknown,
+        IReadOnlyList<string> BaselineChanges);
 
-    private sealed record BaselineState(
-        IReadOnlyDictionary<string, IReadOnlySet<CellPool>> StartableVersions,
-        IReadOnlyDictionary<string, string> Fingerprints);
-
-    private static BaselineState LoadBaseline(string baselineDir, IServiceProvider services)
+    private static BrainFlowDeliveryAudit.RepoSnapshot LoadBaseline(string baselineDir, IServiceProvider services)
     {
         var full = Path.GetFullPath(baselineDir);
         if (BrainFlowDeliveryAudit.IsSymlink(full))
@@ -509,41 +483,40 @@ public static class Program
         var knownIds = read.Files.Select(f => f.FlowId).ToHashSet(StringComparer.Ordinal);
         var enabledBrain = LoadEnabledBrain(enabledPath, knownIds);
         BrainFlowDeliveryAudit.InspectAll(read.Files);
-        var fingerprints = BrainFlowDeliveryAudit.ComputeContentFingerprints(
-            brainDir, read.Files, read.RawFileHashes, read.RawPromptHashes);
-        var startable = BrainFlowDeliveryAudit.SelectStartableVersions(read.Files, enabledBrain);
-        return new BaselineState(startable, fingerprints);
+        return BrainFlowDeliveryAudit.RepoSnapshot.From(read, enabledBrain);
     }
 
-    /// <summary>Deterministic JSON report of <c>delivers_changes</c>, <c>unproven_delivery</c>, <c>changes_files</c>, reasons, and unknown names for every flow version.</summary>
+    /// <summary>Deterministic JSON report of file-changing capabilities, unknown entries, per-pool results, and refusals.</summary>
     private static string DeliversChangesText(
         IReadOnlyList<BrainFlowDeliveryAudit.FlowResult> results,
         IReadOnlyList<RefusedEntry>? refused)
     {
-        static JsonArray ReasonArray(IReadOnlyList<BrainFlowDelivery.Reason> items)
-            => new(items.Select(reason => (JsonNode)new JsonObject
-            {
-                ["stage"] = reason.Stage,
-                ["tool"] = reason.Tool,
-                ["via"] = new JsonArray(reason.Via.Select(v => (JsonNode)v).ToArray()),
-            }).ToArray());
-
-        static JsonArray UnprovenArray(IReadOnlyList<BrainFlowDeliveryAudit.UnprovenDelivery> items)
-            => new(items.Select(u => (JsonNode)new JsonObject
-            {
-                ["stage"] = u.Stage,
-                ["tool"] = u.Tool,
-                ["condition"] = u.Condition,
-                ["via"] = new JsonArray(u.Via.Select(v => (JsonNode)v).ToArray()),
-            }).ToArray());
-
         static JsonArray ChangesArray(IReadOnlyList<BrainFlowDeliveryAudit.FileChange> items)
             => new(items.Select(fc => (JsonNode)new JsonObject
             {
                 ["stage"] = fc.Stage,
                 ["tool"] = fc.Tool,
                 ["reason"] = fc.Reason,
+                ["effect"] = fc.Effect,
                 ["via"] = new JsonArray(fc.Via.Select(v => (JsonNode)v).ToArray()),
+            }).ToArray());
+
+        static JsonArray UnknownArray(IReadOnlyList<BrainFlowDeliveryAudit.UnknownEntry> items)
+            => new(items.Select(u => (JsonNode)new JsonObject
+            {
+                ["stage"] = u.Stage,
+                ["tool"] = u.Tool,
+                ["effect"] = u.Effect,
+                ["via"] = new JsonArray(u.Via.Select(v => (JsonNode)v).ToArray()),
+            }).ToArray());
+
+        static JsonArray PoolsArray(IReadOnlyList<BrainFlowDeliveryAudit.PoolResult> pools)
+            => new(pools.Select(p => (JsonNode)new JsonObject
+            {
+                ["pool"] = p.Pool.ToWire(),
+                ["refused"] = p.RefusedInPool,
+                ["changes_files"] = ChangesArray(p.ChangesFiles),
+                ["unknown"] = UnknownArray(p.Unknown),
             }).ToArray());
 
         var doc = new JsonObject
@@ -554,15 +527,11 @@ public static class Program
             {
                 ["id"] = r.FlowId,
                 ["version"] = r.Version.ToString(),
+                ["can_change_files"] = r.CanChangeFiles,
                 ["delivers_changes"] = r.DeliversChanges,
-                ["reasons"] = ReasonArray(r.Reasons),
-                ["unproven_delivery"] = UnprovenArray(r.UnprovenDelivery),
                 ["changes_files"] = ChangesArray(r.ChangesFiles),
-                ["unknown"] = new JsonArray(r.Unknown.Select(u => (JsonNode)new JsonObject
-                {
-                    ["stage"] = u.Stage,
-                    ["tool"] = u.Tool,
-                }).ToArray()),
+                ["unknown"] = UnknownArray(r.Unknown),
+                ["pools"] = PoolsArray(r.Pools),
             }).ToArray()),
         };
         if (refused is not null)
@@ -571,10 +540,13 @@ public static class Program
             {
                 ["id"] = entry.Flow.FlowId,
                 ["version"] = entry.Flow.Version.ToString(),
-                ["status"] = "failing",
+                ["status"] = entry.Status,
                 ["blocking"] = entry.Blocking,
                 ["pools"] = new JsonArray(entry.Pools.Select(p => (JsonNode)p).ToArray()),
+                ["message"] = BrainFlowDeliveryAudit.MissingCapabilityMessage,
                 ["changes_files"] = ChangesArray(entry.ChangesFiles),
+                ["unknown"] = UnknownArray(entry.Unknown),
+                ["baseline_changes"] = new JsonArray(entry.BaselineChanges.Select(b => (JsonNode)b).ToArray()),
             }).ToArray());
         }
         return doc.ToJsonString(new System.Text.Json.JsonSerializerOptions
@@ -582,6 +554,64 @@ public static class Program
             WriteIndented = true,
             Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         }).Replace("\r\n", "\n", StringComparison.Ordinal) + "\n";
+    }
+
+    /// <summary>Sorted, stable Markdown report for every flow version in a flows repository.</summary>
+    private static string DeliversChangesMarkdown(
+        IReadOnlyList<BrainFlowDeliveryAudit.FlowResult> results,
+        IReadOnlyDictionary<string, bool>? enabledBrain,
+        string? flowsCommit)
+    {
+        static string EscapeCell(string text) => text.Replace("|", "\\|", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal);
+
+        var sb = new System.Text.StringBuilder();
+        var commit = string.IsNullOrWhiteSpace(flowsCommit) ? "(unspecified)" : flowsCommit;
+        var cleanCount = results.Count(r => !r.Refused && r.Unknown.Count == 0);
+        var refusedOnlyCount = results.Count(r => r.Refused && r.Unknown.Count == 0);
+        var unknownCount = results.Count(r => r.Unknown.Count > 0);
+        var onCount = enabledBrain is null ? results.Count : results.Count(r => !enabledBrain.TryGetValue(r.FlowId, out var on) || on);
+
+        sb.AppendLine("# Brain Flows File-Change Audit Report");
+        sb.AppendLine();
+        sb.AppendLine($"- Flows commit: `{commit}`");
+        sb.AppendLine($"- Engine version: `{BrainEngine.ApiVersion}`");
+        sb.AppendLine($"- Total versions: `{results.Count}` (`{onCount}` on, `{results.Count - onCount}` off) — `{cleanCount}` clean, `{refusedOnlyCount}` refused, `{unknownCount}` unknown");
+        sb.AppendLine();
+        sb.AppendLine("Regenerate from a clean checkout of the flows repository:");
+        sb.AppendLine();
+        sb.AppendLine("```sh");
+        sb.AppendLine($"dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- delivers-changes --flows <flows-dir>/brain --enabled <flows-dir>/enabled.json --format markdown --flows-commit {commit} > apps/tamma-elsa/tools/Tamma.FlowRunner/flows-audit.md");
+        sb.AppendLine("```");
+        sb.AppendLine();
+        sb.AppendLine("| Flow | Version | Enabled | Result | Reasons |");
+        sb.AppendLine("| --- | --- | --- | --- | --- |");
+
+        foreach (var r in results)
+        {
+            var isOn = enabledBrain is null || !enabledBrain.TryGetValue(r.FlowId, out var on) || on;
+            var onOff = isOn ? "on" : "off";
+            var verdict = r.Unknown.Count > 0 ? "unknown" : r.Refused ? "refused" : "clean";
+
+            string reasons;
+            if (verdict == "clean")
+            {
+                reasons = "-";
+            }
+            else
+            {
+                var parts = r.ChangesFiles.Select(c =>
+                {
+                    var stagePrefix = string.IsNullOrEmpty(c.Stage) ? string.Empty : $"{c.Stage}:";
+                    var viaSuffix = c.Via.Count > 0 ? $" (via {string.Join(" -> ", c.Via)})" : string.Empty;
+                    return $"{stagePrefix}{c.Tool} [{c.Reason}]{viaSuffix}";
+                });
+                reasons = string.Join("; ", parts);
+            }
+
+            sb.AppendLine($"| {EscapeCell(r.FlowId)} | {EscapeCell(r.Version.ToString())} | {onOff} | {verdict} | {EscapeCell(reasons)} |");
+        }
+
+        return sb.ToString();
     }
 
     private static IReadOnlyDictionary<string, bool> LoadEnabledBrain(string path, IReadOnlySet<string> knownFlowIds)
@@ -702,6 +732,7 @@ public sealed record Options
           replay    --definition <file> --recording <run.jsonl> [--against <file>] [--engine N] [--flows <dir>]
           manifest         --flows <dir>
           delivers-changes --flows <dir> [--enabled <enabled.json>] [--baseline <dir>]
+                           [--format json|markdown] [--flows-commit <sha>]
           batch            --out <dir> [--parallel N]
 
         Events are JSON lines on stdout. While paused at a breakpoint, stdin takes:
@@ -720,6 +751,8 @@ public sealed record Options
     public string? FlowsDir { get; init; }
     public string? EnabledPath { get; init; }
     public string? BaselineDir { get; init; }
+    public string Format { get; init; } = "json";
+    public string? FlowsCommit { get; init; }
     public string? OutDir { get; init; }
     public int Parallel { get; init; } = Environment.ProcessorCount;
     public int? Engine { get; init; }
@@ -739,7 +772,7 @@ public sealed record Options
         if (command is not ("dry-run" or "sandbox" or "replay" or "manifest" or "delivers-changes" or "batch"))
             throw new UsageException($"unknown command '{command}'");
 
-        string? definition = null, script = null, recording = null, against = null, flows = null, enabled = null, baseline = null, title = null, protocol = null, store = null, stubs = null, outDir = null;
+        string? definition = null, script = null, recording = null, against = null, flows = null, enabled = null, baseline = null, format = null, flowsCommit = null, title = null, protocol = null, store = null, stubs = null, outDir = null;
         int? engine = null, parallel = null;
         var breaks = new List<string>();
         var labels = new List<string>();
@@ -763,6 +796,8 @@ public sealed record Options
                 case "--flows": flows = Value(); break;
                 case "--enabled": enabled = Value(); break;
                 case "--baseline": baseline = Value(); break;
+                case "--format": format = Value(); break;
+                case "--flows-commit": flowsCommit = Value(); break;
                 case "--out": outDir = Value(); break;
                 case "--parallel":
                     if (!int.TryParse(Value(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var many) || many is < 1 or > 64)
@@ -806,10 +841,12 @@ public sealed record Options
         if (command == "delivers-changes")
         {
             if (flows is null) throw new UsageException("delivers-changes needs --flows <dir>: the runner has no flows of its own");
-            if (usedOptions.FirstOrDefault(o => o is not ("--flows" or "--enabled" or "--baseline")) is { } disallowed)
+            if (usedOptions.FirstOrDefault(o => o is not ("--flows" or "--enabled" or "--baseline" or "--format" or "--flows-commit")) is { } disallowed)
                 throw new UsageException($"{disallowed} does not go with delivers-changes");
             if (baseline is not null && enabled is null)
                 throw new UsageException("--baseline requires --enabled");
+            if (format is not null && format is not ("json" or "markdown"))
+                throw new UsageException("--format takes json or markdown");
         }
         else if (enabled is not null)
         {
@@ -818,6 +855,10 @@ public sealed record Options
         else if (baseline is not null)
         {
             throw new UsageException("--baseline goes with delivers-changes");
+        }
+        else if (format is not null || flowsCommit is not null)
+        {
+            throw new UsageException("--format and --flows-commit go with delivers-changes");
         }
         if (command is not ("manifest" or "delivers-changes" or "batch") && definition is null) throw new UsageException($"{command} needs --definition <file>: the runner has no flows of its own");
         if (command == "manifest" && flows is null) throw new UsageException("manifest needs --flows <dir>: the runner has no flows of its own");
@@ -844,6 +885,8 @@ public sealed record Options
             FlowsDir = flows,
             EnabledPath = enabled,
             BaselineDir = baseline,
+            Format = format ?? "json",
+            FlowsCommit = flowsCommit,
             OutDir = outDir,
             Parallel = parallel ?? Environment.ProcessorCount,
             Engine = engine,
