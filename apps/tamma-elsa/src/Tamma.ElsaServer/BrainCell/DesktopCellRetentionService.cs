@@ -544,7 +544,7 @@ public sealed class DesktopCellRetentionService(
 
         try
         {
-            return await WorkflowInstanceLock.EnterRunAsync(
+            Task<DeleteRunResult> RunDeleteAsync() => WorkflowInstanceLock.EnterRunAsync(
                 distributed,
                 local,
                 innerRuntime,
@@ -663,7 +663,11 @@ public sealed class DesktopCellRetentionService(
                 instances: store,
                 onRefused: kind => kind == BrainRunDeferKind.Ineligible
                     ? new DeleteRunResult(0, Busy: false, ExceededLockLimit: false)
-                    : new DeleteRunResult(0, Busy: true, ExceededLockLimit: false)).ConfigureAwait(false);
+                    : new DeleteRunResult(0, Busy: true, ExceededLockLimit: false));
+
+            return await (LockPoolAdmission.For(distributed) is { } admission
+                ? admission.RunWithSlotsAsync(maxLocks, LockTimeout, ct, RunDeleteAsync)
+                : RunDeleteAsync()).ConfigureAwait(false);
         }
         catch (WorkflowInstanceLockBusyException)
         {

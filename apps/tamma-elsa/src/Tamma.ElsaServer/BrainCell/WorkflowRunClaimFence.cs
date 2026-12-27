@@ -91,7 +91,17 @@ public sealed record ClaimBacklogSnapshot(
     DateTimeOffset? AsOf = null);
 
 /// <summary>One item claimed for reconciliation together with the database lease deadline.</summary>
-public sealed record ClaimedSweepItem(string InstanceId, DateTimeOffset LeaseUntil);
+public sealed record ClaimedSweepItem(string InstanceId, DateTimeOffset LeaseUntil, bool Rejected = false);
+
+/// <summary>Shared predicate for whether a claim row carries pending receipt/input data.</summary>
+internal static class RunClaimPendingPredicate
+{
+    internal const string SqlPredicate = "(claimed_bookmark_id IS NOT NULL OR claimed_input_json IS NOT NULL)";
+    internal const string AliasedSqlPredicate = "(c.claimed_bookmark_id IS NOT NULL OR c.claimed_input_json IS NOT NULL)";
+
+    public static bool IsPending(string? claimedBookmarkId, string? claimedInputJson)
+        => !string.IsNullOrEmpty(claimedBookmarkId) || !string.IsNullOrEmpty(claimedInputJson);
+}
 
 /// <summary>
 /// Extracts <c>Elsa.Delay</c> deadline timestamps directly from a Brain run's <see cref="WorkflowState"/>.
@@ -624,7 +634,8 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
     public string? FailureReason => null;
     public int Count => _entries.Count;
     public bool Contains(string instanceId) => _entries.ContainsKey(instanceId);
-    public bool HasStoredInput(string instanceId) => _entries.TryGetValue(instanceId, out var e) && e.ClaimedInputJson is not null;
+    public bool HasStoredInput(string instanceId) => _entries.TryGetValue(instanceId, out var e)
+        && RunClaimPendingPredicate.IsPending(e.ClaimedBookmarkId, e.ClaimedInputJson);
     public long GenerationOf(string instanceId) => _entries.TryGetValue(instanceId, out var e) ? e.Generation : 0;
     public DateTimeOffset? UpdatedAtOf(string instanceId) => _entries.TryGetValue(instanceId, out var e) ? e.UpdatedAt : null;
     public DateTimeOffset? DueAtOf(string instanceId) => _entries.TryGetValue(instanceId, out var e) ? e.DueAt : null;
@@ -650,7 +661,7 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
         HashSet<string>? pending = null;
         foreach (var id in instanceIds)
         {
-            if (_entries.TryGetValue(id, out var e) && !string.IsNullOrEmpty(e.ClaimedBookmarkId))
+            if (_entries.TryGetValue(id, out var e) && RunClaimPendingPredicate.IsPending(e.ClaimedBookmarkId, e.ClaimedInputJson))
             {
                 pending ??= new HashSet<string>(StringComparer.Ordinal);
                 pending.Add(id);
@@ -772,13 +783,23 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
         HashSet<string>? pending = null;
         foreach (var id in ids)
         {
-            if (_entries.TryGetValue(id, out var e) && !string.IsNullOrEmpty(e.ClaimedBookmarkId))
+            if (_entries.TryGetValue(id, out var e) && RunClaimPendingPredicate.IsPending(e.ClaimedBookmarkId, e.ClaimedInputJson))
             {
                 pending ??= new HashSet<string>(StringComparer.Ordinal);
                 pending.Add(id);
             }
         }
         return pending ?? (IReadOnlySet<string>)ImmutableHashSet<string>.Empty;
+    }
+
+    internal void SetRawPendingForTesting(string instanceId, string? bookmarkId, string? inputJson, DateTimeOffset? acceptedAt = null)
+    {
+        var now = _time.GetUtcNow();
+        _entries.AddOrUpdate(
+            instanceId,
+            _ => new Entry(1, bookmarkId, inputJson, now, AcceptedAt: acceptedAt),
+            (_, cur) => cur with { ClaimedBookmarkId = bookmarkId, ClaimedInputJson = inputJson, AcceptedAt = acceptedAt ?? cur.AcceptedAt });
+        Interlocked.Increment(ref _mutationVersion);
     }
 
     public async Task<RunClaimAcquisition?> AcquireAsync(string instanceId, bool createIfMissing, CancellationToken ct)
@@ -996,7 +1017,7 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
             var acceptedBefore = now - (grace < TimeSpan.Zero ? TimeSpan.Zero : grace);
             var leaseUntil = now + leaseDuration;
             var picked = _entries
-                .Where(kv => !string.IsNullOrEmpty(kv.Value.ClaimedInputJson)
+                .Where(kv => RunClaimPendingPredicate.IsPending(kv.Value.ClaimedBookmarkId, kv.Value.ClaimedInputJson)
                              && kv.Value.AcceptedAt is { } acc
                              && acc <= acceptedBefore
                              && (kv.Value.NextTryAt is null || kv.Value.NextTryAt <= now)
@@ -1119,7 +1140,7 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
         ct.ThrowIfCancellationRequested();
         foreach (var (id, cur) in _entries.ToArray())
         {
-            if (!string.IsNullOrEmpty(cur.ClaimedInputJson)
+            if (RunClaimPendingPredicate.IsPending(cur.ClaimedBookmarkId, cur.ClaimedInputJson)
                 && cur.AcceptedAt is null)
             {
                 _entries.TryUpdate(id, cur with { AcceptedAt = cur.UpdatedAt }, cur);
@@ -1140,7 +1161,7 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
         DateTimeOffset? oldestReceipt = null, oldestDue = null;
         foreach (var cur in _entries.Values)
         {
-            if (!string.IsNullOrEmpty(cur.ClaimedInputJson))
+            if (RunClaimPendingPredicate.IsPending(cur.ClaimedBookmarkId, cur.ClaimedInputJson))
             {
                 receipts++;
                 var acc = cur.AcceptedAt ?? cur.UpdatedAt;
@@ -1181,6 +1202,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     private readonly string _qualifiedTable;
     private readonly string _instancesTable;
     private readonly string _bookmarksTable;
+    private readonly string _ownersTable;
     private readonly string _acquireExistingSql;
     private readonly string _acquireCreateSql;
     private readonly string _updateExistingClaimSql;
@@ -1200,13 +1222,25 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     private readonly string _snapshotByIdsSql;
     private readonly string _pruneSql;
     private readonly string _claimBatchReceiptsSql;
+    private readonly string _claimBatchReceiptsWithOwnersSql;
+    private readonly string _selectDueReceiptCandidatesSql;
+    private readonly string _selectDueReceiptCandidatesWithOwnersSql;
     private readonly string _claimBatchDeadlinesSql;
+    private readonly string _claimBatchDeadlinesWithOwnersSql;
+    private readonly string _selectDueDeadlineCandidatesSql;
+    private readonly string _selectDueDeadlineCandidatesWithOwnersSql;
+    private readonly string _leaseSingleClaimSql;
     private readonly string _recordBackoffSql;
     private readonly string _releaseLeaseSql;
     private readonly string _syncDueAtSql;
     private readonly string _backfillDueAtSql;
     private readonly string _backfillAcceptedAtSql;
+    private readonly string _backfillAcceptedAtWithOwnersSql;
+    private readonly string _selectUnbackfilledAcceptedAtSql;
+    private readonly string _selectUnbackfilledAcceptedAtWithOwnersSql;
+    private readonly string _backfillSingleAcceptedAtSql;
     private readonly string _backlogSnapshotSql;
+    private readonly string _backlogSnapshotWithOwnersSql;
     private readonly string _orderedSweepPageSql;
     private readonly string _orderedSweepMaxSql;
     private readonly string _orderedSweepCountSql;
@@ -1215,6 +1249,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     private readonly TaskCompletionSource _readyTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly bool _allowLazyInit;
     private volatile bool _initialized;
+    private volatile bool _ownersTablePresent;
     private volatile string? _failureReason;
 
     public PostgresRunClaimFence(string connectionString, string schema = DefaultSchema, bool allowLazyInit = false)
@@ -1230,29 +1265,31 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         _qualifiedTable = $"\"{schema}\".\"{TableName}\"";
         _instancesTable = $"\"{schema}\".\"WorkflowInstances\"";
         _bookmarksTable = $"\"{schema}\".\"Bookmarks\"";
+        _ownersTable = $"\"{schema}\".\"{PostgresSeatErasureStore.OwnersTableName}\"";
 
         // Acquire never alters accepted_at, and never renews updated_at for a row whose instance is already missing.
+        // Uses clock_timestamp() so post-lock acquisition timestamps are not anchored before row-lock waits.
         _acquireExistingSql = $"""
             INSERT INTO {_qualifiedTable} (instance_id, generation, updated_at)
-            SELECT @id, 1, NOW()
+            SELECT @id, 1, clock_timestamp()
             WHERE EXISTS (SELECT 1 FROM {_instancesTable} WHERE "Id" = @id)
                OR EXISTS (SELECT 1 FROM {_qualifiedTable} WHERE instance_id = @id)
             ON CONFLICT (instance_id) DO UPDATE
             SET generation = {_qualifiedTable}.generation + 1,
                 updated_at = CASE
-                    WHEN EXISTS (SELECT 1 FROM {_instancesTable} WHERE "Id" = @id) THEN NOW()
+                    WHEN EXISTS (SELECT 1 FROM {_instancesTable} WHERE "Id" = @id) THEN clock_timestamp()
                     ELSE {_qualifiedTable}.updated_at
                 END
-            RETURNING generation, claimed_bookmark_id, claimed_input_json, NOW();
+            RETURNING generation, claimed_bookmark_id, claimed_input_json, clock_timestamp();
             """;
 
         _acquireCreateSql = $"""
             INSERT INTO {_qualifiedTable} (instance_id, generation, updated_at)
-            VALUES (@id, 1, NOW())
+            VALUES (@id, 1, clock_timestamp())
             ON CONFLICT (instance_id) DO UPDATE
             SET generation = {_qualifiedTable}.generation + 1,
-                updated_at = NOW()
-            RETURNING generation, claimed_bookmark_id, claimed_input_json, NOW();
+                updated_at = clock_timestamp()
+            RETURNING generation, claimed_bookmark_id, claimed_input_json, clock_timestamp();
             """;
 
         // Used after _lockSingleClaimSql has already locked the existing claim row FOR UPDATE.
@@ -1262,11 +1299,11 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             UPDATE {_qualifiedTable}
             SET generation = generation + 1,
                 updated_at = CASE
-                    WHEN @createIfMissing OR EXISTS (SELECT 1 FROM {_instancesTable} WHERE "Id" = @id) THEN NOW()
+                    WHEN @createIfMissing OR EXISTS (SELECT 1 FROM {_instancesTable} WHERE "Id" = @id) THEN clock_timestamp()
                     ELSE {_qualifiedTable}.updated_at
                 END
             WHERE instance_id = @id
-            RETURNING generation, claimed_bookmark_id, claimed_input_json, NOW();
+            RETURNING generation, claimed_bookmark_id, claimed_input_json, clock_timestamp();
             """;
 
         _lockSingleClaimSql = $"""
@@ -1388,7 +1425,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             SELECT EXISTS (
                 SELECT 1 FROM {_qualifiedTable}
                 WHERE instance_id = @id
-                  AND claimed_input_json IS NOT NULL
+                  AND {RunClaimPendingPredicate.SqlPredicate}
             );
             """;
 
@@ -1404,7 +1441,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             SELECT instance_id
             FROM {_qualifiedTable}
             WHERE instance_id = ANY(@ids)
-              AND claimed_bookmark_id IS NOT NULL;
+              AND {RunClaimPendingPredicate.SqlPredicate};
             """;
 
         // Batched snapshot queries executed inside ONE REPEATABLE READ READ ONLY transaction.
@@ -1413,7 +1450,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                    w."ParentWorkflowInstanceId", w."CorrelationId", w."Name",
                    w."Status", w."SubStatus", w."CreatedAt", w."UpdatedAt", w."FinishedAt",
                    w."Data", w."DataCompressionAlgorithm",
-                   (c.claimed_bookmark_id IS NOT NULL) AS has_pending_claim
+                   {RunClaimPendingPredicate.AliasedSqlPredicate} AS has_pending_claim
             FROM {_instancesTable} w
             LEFT JOIN {_qualifiedTable} c ON c.instance_id = w."Id"
             WHERE (w."Status" = 'Running' OR (w."Status" = 'Finished' AND w."SubStatus" = 'Cancelled'))
@@ -1427,7 +1464,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                    w."ParentWorkflowInstanceId", w."CorrelationId", w."Name",
                    w."Status", w."SubStatus", w."CreatedAt", w."UpdatedAt", w."FinishedAt",
                    w."Data", w."DataCompressionAlgorithm",
-                   (c.claimed_bookmark_id IS NOT NULL) AS has_pending_claim
+                   {RunClaimPendingPredicate.AliasedSqlPredicate} AS has_pending_claim
             FROM {_instancesTable} w
             LEFT JOIN {_qualifiedTable} c ON c.instance_id = w."Id"
             WHERE w."Id" = ANY(@ids);
@@ -1441,16 +1478,24 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
               );
             """;
 
+        var notPositivelyErasedSql = $"""
+              AND NOT EXISTS (
+                  SELECT 1 FROM {_ownersTable} o
+                  WHERE o.instance_id = c.instance_id
+                    AND o.erased_at IS NOT NULL
+              )
+            """;
+
         _claimBatchReceiptsSql = $"""
             WITH picked AS (
-                SELECT instance_id
-                FROM {_qualifiedTable}
-                WHERE claimed_input_json IS NOT NULL
-                  AND accepted_at IS NOT NULL
-                  AND accepted_at <= NOW() - make_interval(secs => @graceSeconds)
-                  AND (next_try_at IS NULL OR next_try_at <= NOW())
-                  AND NOT (instance_id = ANY(@excludeIds))
-                ORDER BY accepted_at ASC, instance_id ASC
+                SELECT c.instance_id
+                FROM {_qualifiedTable} c
+                WHERE {RunClaimPendingPredicate.AliasedSqlPredicate}
+                  AND c.accepted_at IS NOT NULL
+                  AND c.accepted_at <= NOW() - make_interval(secs => @graceSeconds)
+                  AND (c.next_try_at IS NULL OR c.next_try_at <= NOW())
+                  AND NOT (c.instance_id = ANY(@excludeIds))
+                ORDER BY c.accepted_at ASC, c.instance_id ASC
                 LIMIT @limit
                 FOR UPDATE SKIP LOCKED
             )
@@ -1461,16 +1506,120 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             RETURNING c.instance_id, c.next_try_at;
             """;
 
+        _claimBatchReceiptsWithOwnersSql = $"""
+            WITH picked AS (
+                SELECT c.instance_id
+                FROM {_qualifiedTable} c
+                WHERE {RunClaimPendingPredicate.AliasedSqlPredicate}
+                  AND c.accepted_at IS NOT NULL
+                  AND c.accepted_at <= NOW() - make_interval(secs => @graceSeconds)
+                  AND (c.next_try_at IS NULL OR c.next_try_at <= NOW())
+                  AND NOT (c.instance_id = ANY(@excludeIds))
+            {notPositivelyErasedSql}
+                ORDER BY c.accepted_at ASC, c.instance_id ASC
+                LIMIT @limit
+                FOR UPDATE SKIP LOCKED
+            )
+            UPDATE {_qualifiedTable} c
+            SET next_try_at = NOW() + make_interval(secs => @leaseSeconds)
+            FROM picked
+            WHERE c.instance_id = picked.instance_id
+            RETURNING c.instance_id, c.next_try_at;
+            """;
+
+        _selectDueReceiptCandidatesSql = $"""
+            SELECT c.instance_id
+            FROM {_qualifiedTable} c
+            WHERE {RunClaimPendingPredicate.AliasedSqlPredicate}
+              AND c.accepted_at IS NOT NULL
+              AND c.accepted_at <= NOW() - make_interval(secs => @graceSeconds)
+              AND (c.next_try_at IS NULL OR c.next_try_at <= NOW())
+              AND NOT (c.instance_id = ANY(@excludeIds))
+            ORDER BY c.accepted_at ASC, c.instance_id ASC
+            LIMIT @limit;
+            """;
+
+        _selectDueReceiptCandidatesWithOwnersSql = $"""
+            SELECT c.instance_id
+            FROM {_qualifiedTable} c
+            WHERE {RunClaimPendingPredicate.AliasedSqlPredicate}
+              AND c.accepted_at IS NOT NULL
+              AND c.accepted_at <= NOW() - make_interval(secs => @graceSeconds)
+              AND (c.next_try_at IS NULL OR c.next_try_at <= NOW())
+              AND NOT (c.instance_id = ANY(@excludeIds))
+            {notPositivelyErasedSql}
+            ORDER BY c.accepted_at ASC, c.instance_id ASC
+            LIMIT @limit;
+            """;
+
         _claimBatchDeadlinesSql = $"""
+            WITH picked AS (
+                SELECT c.instance_id
+                FROM {_qualifiedTable} c
+                WHERE c.due_at IS NOT NULL
+                  AND c.due_at <= NOW() - make_interval(secs => @graceSeconds)
+                  AND (c.next_try_at IS NULL OR c.next_try_at <= NOW())
+                  AND NOT (c.instance_id = ANY(@excludeIds))
+                ORDER BY c.due_at ASC, c.instance_id ASC
+                LIMIT @limit
+                FOR UPDATE SKIP LOCKED
+            )
+            UPDATE {_qualifiedTable} c
+            SET next_try_at = NOW() + make_interval(secs => @leaseSeconds)
+            FROM picked
+            WHERE c.instance_id = picked.instance_id
+            RETURNING c.instance_id, c.next_try_at;
+            """;
+
+        _claimBatchDeadlinesWithOwnersSql = $"""
+            WITH picked AS (
+                SELECT c.instance_id
+                FROM {_qualifiedTable} c
+                WHERE c.due_at IS NOT NULL
+                  AND c.due_at <= NOW() - make_interval(secs => @graceSeconds)
+                  AND (c.next_try_at IS NULL OR c.next_try_at <= NOW())
+                  AND NOT (c.instance_id = ANY(@excludeIds))
+            {notPositivelyErasedSql}
+                ORDER BY c.due_at ASC, c.instance_id ASC
+                LIMIT @limit
+                FOR UPDATE SKIP LOCKED
+            )
+            UPDATE {_qualifiedTable} c
+            SET next_try_at = NOW() + make_interval(secs => @leaseSeconds)
+            FROM picked
+            WHERE c.instance_id = picked.instance_id
+            RETURNING c.instance_id, c.next_try_at;
+            """;
+
+        _selectDueDeadlineCandidatesSql = $"""
+            SELECT c.instance_id
+            FROM {_qualifiedTable} c
+            WHERE c.due_at IS NOT NULL
+              AND c.due_at <= NOW() - make_interval(secs => @graceSeconds)
+              AND (c.next_try_at IS NULL OR c.next_try_at <= NOW())
+              AND NOT (c.instance_id = ANY(@excludeIds))
+            ORDER BY c.due_at ASC, c.instance_id ASC
+            LIMIT @limit;
+            """;
+
+        _selectDueDeadlineCandidatesWithOwnersSql = $"""
+            SELECT c.instance_id
+            FROM {_qualifiedTable} c
+            WHERE c.due_at IS NOT NULL
+              AND c.due_at <= NOW() - make_interval(secs => @graceSeconds)
+              AND (c.next_try_at IS NULL OR c.next_try_at <= NOW())
+              AND NOT (c.instance_id = ANY(@excludeIds))
+            {notPositivelyErasedSql}
+            ORDER BY c.due_at ASC, c.instance_id ASC
+            LIMIT @limit;
+            """;
+
+        _leaseSingleClaimSql = $"""
             WITH picked AS (
                 SELECT instance_id
                 FROM {_qualifiedTable}
-                WHERE due_at IS NOT NULL
-                  AND due_at <= NOW() - make_interval(secs => @graceSeconds)
+                WHERE instance_id = @id
                   AND (next_try_at IS NULL OR next_try_at <= NOW())
-                  AND NOT (instance_id = ANY(@excludeIds))
-                ORDER BY due_at ASC, instance_id ASC
-                LIMIT @limit
                 FOR UPDATE SKIP LOCKED
             )
             UPDATE {_qualifiedTable} c
@@ -1512,22 +1661,76 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             """;
 
         _backfillAcceptedAtSql = $"""
+            UPDATE {_qualifiedTable} c
+            SET accepted_at = c.updated_at
+            WHERE {RunClaimPendingPredicate.AliasedSqlPredicate}
+              AND c.accepted_at IS NULL;
+            """;
+
+        _backfillAcceptedAtWithOwnersSql = $"""
+            UPDATE {_qualifiedTable} c
+            SET accepted_at = c.updated_at
+            WHERE {RunClaimPendingPredicate.AliasedSqlPredicate}
+              AND c.accepted_at IS NULL
+            {notPositivelyErasedSql};
+            """;
+
+        _selectUnbackfilledAcceptedAtSql = $"""
+            SELECT c.instance_id
+            FROM {_qualifiedTable} c
+            WHERE {RunClaimPendingPredicate.AliasedSqlPredicate}
+              AND c.accepted_at IS NULL
+              AND (@afterId IS NULL OR c.instance_id > @afterId)
+            ORDER BY c.instance_id ASC
+            LIMIT @limit;
+            """;
+
+        _selectUnbackfilledAcceptedAtWithOwnersSql = $"""
+            SELECT c.instance_id
+            FROM {_qualifiedTable} c
+            WHERE {RunClaimPendingPredicate.AliasedSqlPredicate}
+              AND c.accepted_at IS NULL
+              AND (@afterId IS NULL OR c.instance_id > @afterId)
+            {notPositivelyErasedSql}
+            ORDER BY c.instance_id ASC
+            LIMIT @limit;
+            """;
+
+        _backfillSingleAcceptedAtSql = $"""
             UPDATE {_qualifiedTable}
             SET accepted_at = updated_at
-            WHERE claimed_input_json IS NOT NULL
+            WHERE instance_id = @id
+              AND {RunClaimPendingPredicate.SqlPredicate}
               AND accepted_at IS NULL;
             """;
 
         _backlogSnapshotSql = $"""
             SELECT
-                (SELECT COUNT(*) FROM {_qualifiedTable}
-                 WHERE claimed_input_json IS NOT NULL),
-                (SELECT MIN(COALESCE(accepted_at, updated_at)) FROM {_qualifiedTable}
-                 WHERE claimed_input_json IS NOT NULL),
-                (SELECT COUNT(*) FROM {_qualifiedTable}
-                 WHERE due_at IS NOT NULL AND due_at <= NOW()),
-                (SELECT MIN(due_at) FROM {_qualifiedTable}
-                 WHERE due_at IS NOT NULL AND due_at <= NOW()),
+                (SELECT COUNT(*) FROM {_qualifiedTable} c
+                 WHERE {RunClaimPendingPredicate.AliasedSqlPredicate}),
+                (SELECT MIN(COALESCE(c.accepted_at, c.updated_at)) FROM {_qualifiedTable} c
+                 WHERE {RunClaimPendingPredicate.AliasedSqlPredicate}),
+                (SELECT COUNT(*) FROM {_qualifiedTable} c
+                 WHERE c.due_at IS NOT NULL AND c.due_at <= NOW()),
+                (SELECT MIN(c.due_at) FROM {_qualifiedTable} c
+                 WHERE c.due_at IS NOT NULL AND c.due_at <= NOW()),
+                NOW();
+            """;
+
+        _backlogSnapshotWithOwnersSql = $"""
+            SELECT
+                (SELECT COUNT(*) FROM {_qualifiedTable} c
+                 WHERE {RunClaimPendingPredicate.AliasedSqlPredicate}
+            {notPositivelyErasedSql}),
+                (SELECT MIN(COALESCE(c.accepted_at, c.updated_at)) FROM {_qualifiedTable} c
+                 WHERE {RunClaimPendingPredicate.AliasedSqlPredicate}
+            {notPositivelyErasedSql}),
+                (SELECT COUNT(*) FROM {_qualifiedTable} c
+                 WHERE c.due_at IS NOT NULL AND c.due_at <= NOW()
+            {notPositivelyErasedSql}),
+                (SELECT MIN(c.due_at) FROM {_qualifiedTable} c
+                 WHERE c.due_at IS NOT NULL AND c.due_at <= NOW()
+            {notPositivelyErasedSql}),
                 NOW();
             """;
 
@@ -2165,6 +2368,16 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                 }
             }
 
+            if (result is not null && !exists)
+            {
+                // On the insert-or-conflict path, read clock_timestamp() after the statement finishes so
+                // concurrent-insert contention cannot anchor DatabaseUtcNow before the lock wait ended.
+                await using var clockCmd = new NpgsqlCommand("SELECT clock_timestamp();", conn, tx);
+                await using var clockReader = await clockCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                if (await clockReader.ReadAsync(ct).ConfigureAwait(false))
+                    result = result with { DatabaseUtcNow = clockReader.GetFieldValue<DateTimeOffset>(0) };
+            }
+
             await tx.CommitAsync(ct).ConfigureAwait(false);
             return result;
         }
@@ -2411,6 +2624,16 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         }
     }
 
+    private async Task<bool> HasOwnersTableAsync(NpgsqlConnection conn, CancellationToken ct)
+    {
+        if (_ownersTablePresent) return true;
+        await using var cmd = new NpgsqlCommand("SELECT to_regclass(@tbl) IS NOT NULL;", conn);
+        cmd.Parameters.AddWithValue("tbl", _ownersTable);
+        var present = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) is true;
+        if (present) _ownersTablePresent = true;
+        return present;
+    }
+
     public async Task<IReadOnlyList<ClaimedSweepItem>> ClaimBatchDueReceiptsAsync(
         TimeSpan grace,
         TimeSpan leaseDuration,
@@ -2422,16 +2645,12 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
-        await using var cmd = new NpgsqlCommand(_claimBatchReceiptsSql, conn);
-        cmd.Parameters.AddWithValue("graceSeconds", Math.Max(0d, grace.TotalSeconds));
-        cmd.Parameters.AddWithValue("leaseSeconds", Math.Max(1d, leaseDuration.TotalSeconds));
-        cmd.Parameters.AddWithValue("excludeIds", excludeIds is { Count: > 0 } ? excludeIds.ToArray() : Array.Empty<string>());
-        cmd.Parameters.AddWithValue("limit", limit);
-        var items = new List<ClaimedSweepItem>(Math.Min(limit, 64));
-        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        while (await reader.ReadAsync(ct).ConfigureAwait(false))
-            items.Add(new ClaimedSweepItem(reader.GetString(0), reader.GetFieldValue<DateTimeOffset>(1)));
-        return items;
+        var hasOwners = await HasOwnersTableAsync(conn, ct).ConfigureAwait(false);
+        return await ClaimBatchCoreAsync(
+            conn,
+            batchSql: hasOwners ? _claimBatchReceiptsWithOwnersSql : _claimBatchReceiptsSql,
+            candidatesSql: hasOwners ? _selectDueReceiptCandidatesWithOwnersSql : _selectDueReceiptCandidatesSql,
+            grace, leaseDuration, limit, excludeIds, ct).ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyList<ClaimedSweepItem>> ClaimBatchDueDeadlinesAsync(
@@ -2445,16 +2664,78 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
-        await using var cmd = new NpgsqlCommand(_claimBatchDeadlinesSql, conn);
-        cmd.Parameters.AddWithValue("graceSeconds", Math.Max(0d, grace.TotalSeconds));
-        cmd.Parameters.AddWithValue("leaseSeconds", Math.Max(1d, leaseDuration.TotalSeconds));
-        cmd.Parameters.AddWithValue("excludeIds", excludeIds is { Count: > 0 } ? excludeIds.ToArray() : Array.Empty<string>());
-        cmd.Parameters.AddWithValue("limit", limit);
-        var items = new List<ClaimedSweepItem>(Math.Min(limit, 64));
-        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        while (await reader.ReadAsync(ct).ConfigureAwait(false))
-            items.Add(new ClaimedSweepItem(reader.GetString(0), reader.GetFieldValue<DateTimeOffset>(1)));
-        return items;
+        var hasOwners = await HasOwnersTableAsync(conn, ct).ConfigureAwait(false);
+        return await ClaimBatchCoreAsync(
+            conn,
+            batchSql: hasOwners ? _claimBatchDeadlinesWithOwnersSql : _claimBatchDeadlinesSql,
+            candidatesSql: hasOwners ? _selectDueDeadlineCandidatesWithOwnersSql : _selectDueDeadlineCandidatesSql,
+            grace, leaseDuration, limit, excludeIds, ct).ConfigureAwait(false);
+    }
+
+    private async Task<IReadOnlyList<ClaimedSweepItem>> ClaimBatchCoreAsync(
+        NpgsqlConnection conn,
+        string batchSql,
+        string candidatesSql,
+        TimeSpan grace,
+        TimeSpan leaseDuration,
+        int limit,
+        IReadOnlyCollection<string>? excludeIds,
+        CancellationToken ct)
+    {
+        var graceSecs = Math.Max(0d, grace.TotalSeconds);
+        var leaseSecs = Math.Max(1d, leaseDuration.TotalSeconds);
+        var excluded = excludeIds is { Count: > 0 } ? excludeIds.ToArray() : Array.Empty<string>();
+        try
+        {
+            await using var cmd = new NpgsqlCommand(batchSql, conn);
+            cmd.Parameters.AddWithValue("graceSeconds", graceSecs);
+            cmd.Parameters.AddWithValue("leaseSeconds", leaseSecs);
+            cmd.Parameters.AddWithValue("excludeIds", excluded);
+            cmd.Parameters.AddWithValue("limit", limit);
+            var items = new List<ClaimedSweepItem>(Math.Min(limit, 64));
+            await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                items.Add(new ClaimedSweepItem(reader.GetString(0), reader.GetFieldValue<DateTimeOffset>(1)));
+            return items;
+        }
+        catch (Exception ex) when (SeatErasureErrors.IsInstanceErased(ex))
+        {
+            // One failing row (e.g. missing owner or concurrent erase) must not obstruct healthy rows behind it.
+            var candidates = new List<string>();
+            await using (var selCmd = new NpgsqlCommand(candidatesSql, conn))
+            {
+                selCmd.Parameters.AddWithValue("graceSeconds", graceSecs);
+                selCmd.Parameters.AddWithValue("excludeIds", excluded);
+                selCmd.Parameters.AddWithValue("limit", Math.Max(limit * 4, 8));
+                await using var selReader = await selCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                while (await selReader.ReadAsync(ct).ConfigureAwait(false))
+                    candidates.Add(selReader.GetString(0));
+            }
+
+            var results = new List<ClaimedSweepItem>(candidates.Count);
+            var leased = 0;
+            foreach (var id in candidates)
+            {
+                if (leased >= limit) break;
+                try
+                {
+                    await using var oneCmd = new NpgsqlCommand(_leaseSingleClaimSql, conn);
+                    oneCmd.Parameters.AddWithValue("id", id);
+                    oneCmd.Parameters.AddWithValue("leaseSeconds", leaseSecs);
+                    await using var oneReader = await oneCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                    if (await oneReader.ReadAsync(ct).ConfigureAwait(false))
+                    {
+                        results.Add(new ClaimedSweepItem(oneReader.GetString(0), oneReader.GetFieldValue<DateTimeOffset>(1)));
+                        leased++;
+                    }
+                }
+                catch (Exception rowEx) when (SeatErasureErrors.IsInstanceErased(rowEx))
+                {
+                    results.Add(new ClaimedSweepItem(id, DateTimeOffset.MinValue, Rejected: true));
+                }
+            }
+            return results;
+        }
     }
 
     public async Task RecordSweepBackoffAsync(
@@ -2510,8 +2791,49 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
-        await using var cmd = new NpgsqlCommand(_backfillAcceptedAtSql, conn);
-        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        var hasOwners = await HasOwnersTableAsync(conn, ct).ConfigureAwait(false);
+        try
+        {
+            await using var cmd = new NpgsqlCommand(
+                hasOwners ? _backfillAcceptedAtWithOwnersSql : _backfillAcceptedAtSql, conn);
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (SeatErasureErrors.IsInstanceErased(ex))
+        {
+            // Fall back to bounded per-row updates so one missing-owner or concurrently erased row
+            // never prevents backfilling the remaining healthy rows.
+            string? afterId = null;
+            const int batchSize = 200;
+            var selectSql = hasOwners ? _selectUnbackfilledAcceptedAtWithOwnersSql : _selectUnbackfilledAcceptedAtSql;
+            while (true)
+            {
+                var ids = new List<string>(batchSize);
+                await using (var selCmd = new NpgsqlCommand(selectSql, conn))
+                {
+                    selCmd.Parameters.AddWithValue("afterId", NpgsqlDbType.Text, (object?)afterId ?? DBNull.Value);
+                    selCmd.Parameters.AddWithValue("limit", batchSize);
+                    await using var reader = await selCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                    while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                        ids.Add(reader.GetString(0));
+                }
+                if (ids.Count == 0) break;
+                afterId = ids[^1];
+                foreach (var id in ids)
+                {
+                    try
+                    {
+                        await using var oneCmd = new NpgsqlCommand(_backfillSingleAcceptedAtSql, conn);
+                        oneCmd.Parameters.AddWithValue("id", id);
+                        await oneCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    }
+                    catch (Exception rowEx) when (SeatErasureErrors.IsInstanceErased(rowEx))
+                    {
+                        // Skip this rejected row and continue backfilling the rest.
+                    }
+                }
+                if (ids.Count < batchSize) break;
+            }
+        }
     }
 
     public async Task<ClaimBacklogSnapshot> GetBacklogSnapshotAsync(CancellationToken ct)
@@ -2519,7 +2841,9 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
-        await using var cmd = new NpgsqlCommand(_backlogSnapshotSql, conn);
+        var hasOwners = await HasOwnersTableAsync(conn, ct).ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand(
+            hasOwners ? _backlogSnapshotWithOwnersSql : _backlogSnapshotSql, conn);
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         if (!await reader.ReadAsync(ct).ConfigureAwait(false))
             return new ClaimBacklogSnapshot(0, null, 0, null);
@@ -2767,8 +3091,8 @@ internal sealed class StoredClaimBlockedByCancelException(string? highestMarkedI
 internal static class StoredReceiptSettler
 {
     public static bool HasPending(string instanceId)
-        => WorkflowRunClaimContext.CurrentLeaseFor(instanceId)
-            is { PreviousClaimedBookmarkId.Length: > 0 } or { PreviousClaimedInputJson.Length: > 0 };
+        => WorkflowRunClaimContext.CurrentLeaseFor(instanceId) is { } lease
+           && RunClaimPendingPredicate.IsPending(lease.PreviousClaimedBookmarkId, lease.PreviousClaimedInputJson);
 
     public static async Task<StoredReceiptSettleResult> SettleIfPendingAsync(
         IWorkflowClient client,

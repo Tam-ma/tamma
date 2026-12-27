@@ -743,6 +743,7 @@ var healthChecks = builder.Services.AddHealthChecks()
 if (brainCell.Enabled)
 {
     healthChecks.AddTypeActivatedCheck<Tamma.ElsaServer.BrainCell.SeatErasureHealthCheck>("seat-erasure");
+    healthChecks.AddTypeActivatedCheck<Tamma.ElsaServer.BrainInstanceIdHealthCheck>("brain-instance-ids");
 }
 
 // Seed workflow definitions from code / JSON at startup (serialized across pool cells via Postgres advisory lock)

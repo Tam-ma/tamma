@@ -429,28 +429,37 @@ internal sealed class BrainCellTakeover(
                 var preferReceipt = (turn++ & 1) == 0;
 
                 ClaimedSweepItem? claimed = null;
-                ItemKind kind;
+                ItemKind kind = ItemKind.Receipt;
+                var sawRejected = false;
+
+                bool TryPick(IReadOnlyList<ClaimedSweepItem> items, ItemKind itemKind)
+                {
+                    foreach (var item in items)
+                    {
+                        if (item.Rejected)
+                        {
+                            excludedIneligible[item.InstanceId] = 0;
+                            sawRejected = true;
+                            continue;
+                        }
+                        claimed = item;
+                        kind = itemKind;
+                        return true;
+                    }
+                    return false;
+                }
 
                 if (preferReceipt)
                 {
                     var receiptItems = await claimFence.ClaimBatchDueReceiptsAsync(
                         grace, leaseDuration, limit: 1, excludeSnapshot, ct).ConfigureAwait(false);
-                    if (receiptItems.Count > 0)
-                    {
-                        claimed = receiptItems[0];
-                        kind = ItemKind.Receipt;
-                    }
-                    else
+                    if (!TryPick(receiptItems, ItemKind.Receipt))
                     {
                         var deadlineItems = await claimFence.ClaimBatchDueDeadlinesAsync(
                             grace, leaseDuration, limit: 1, excludeSnapshot, ct).ConfigureAwait(false);
-                        if (deadlineItems.Count > 0)
+                        if (!TryPick(deadlineItems, ItemKind.Deadline))
                         {
-                            claimed = deadlineItems[0];
-                            kind = ItemKind.Deadline;
-                        }
-                        else
-                        {
+                            if (sawRejected) continue;
                             break;
                         }
                     }
@@ -459,26 +468,19 @@ internal sealed class BrainCellTakeover(
                 {
                     var deadlineItems = await claimFence.ClaimBatchDueDeadlinesAsync(
                         grace, leaseDuration, limit: 1, excludeSnapshot, ct).ConfigureAwait(false);
-                    if (deadlineItems.Count > 0)
-                    {
-                        claimed = deadlineItems[0];
-                        kind = ItemKind.Deadline;
-                    }
-                    else
+                    if (!TryPick(deadlineItems, ItemKind.Deadline))
                     {
                         var receiptItems = await claimFence.ClaimBatchDueReceiptsAsync(
                             grace, leaseDuration, limit: 1, excludeSnapshot, ct).ConfigureAwait(false);
-                        if (receiptItems.Count > 0)
+                        if (!TryPick(receiptItems, ItemKind.Receipt))
                         {
-                            claimed = receiptItems[0];
-                            kind = ItemKind.Receipt;
-                        }
-                        else
-                        {
+                            if (sawRejected) continue;
                             break;
                         }
                     }
                 }
+
+                if (claimed is null) continue;
 
                 var count = await ProcessOneAsync(
                     claimFence, claimed.InstanceId, kind, grace, lockTimeout, effectivePerRun,
@@ -542,7 +544,7 @@ internal sealed class BrainCellTakeover(
             var distributedLocks = wrappedRuntime is not null ? wrappedRuntime.DistributedLocks : sp.GetService<IDistributedLockProvider>();
             var bookmarks = sp.GetService<IBookmarkStore>();
 
-            return await WorkflowInstanceLock.EnterRunAsync(
+            Task<int> RunLockedAsync() => WorkflowInstanceLock.EnterRunAsync(
                 distributedLocks,
                 localLocks,
                 innerRuntime,
@@ -630,7 +632,11 @@ internal sealed class BrainCellTakeover(
                 brainCellOptions: options,
                 readiness: readiness,
                 pruneOrphans: false,
-                instances: store).ConfigureAwait(false);
+                instances: store);
+
+            return await (LockPoolAdmission.For(distributedLocks) is { } admission
+                ? admission.RunWithSlotsAsync(1, lockTimeout, runCt, RunLockedAsync)
+                : RunLockedAsync()).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {

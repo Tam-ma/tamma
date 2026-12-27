@@ -103,6 +103,8 @@ public class WorkflowSeeder : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         await RunSeedLoopAsync(maxAttempts: 15, retryDelay: TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+        if (_permanentFailure)
+            return;
         while (!ct.IsCancellationRequested)
         {
             var hasFlowStore = _flowStore is { Missing.Count: 0 };
@@ -291,6 +293,15 @@ public class WorkflowSeeder : BackgroundService
             {
                 return;
             }
+            catch (UnprefixedBrainRunsException ex)
+            {
+                _permanentFailure = true;
+                _logger.LogError(
+                    "Brain cell startup blocked: found {Count} stored Brain workflow instance(s) without the required instance id prefix; no rows were modified or deleted and the cell will remain not ready",
+                    ex.Count);
+                _readiness?.MarkFailed(UnprefixedBrainRunsReason);
+                return;
+            }
             catch (Npgsql.PostgresException ex) when (ex.SqlState == "42501"
                 && (_claimFence is { IsReady: false } || _seatErasureStore is { IsReady: false }))
             {
@@ -360,6 +371,14 @@ public class WorkflowSeeder : BackgroundService
         }
         if (schemaFailure is not null)
             throw schemaFailure;
+
+        if (_brainCell is { Enabled: true })
+        {
+            using var checkScope = _scopeFactory.CreateScope();
+            var legacyCount = await CountUnprefixedBrainRunsAsync(checkScope.ServiceProvider, ct).ConfigureAwait(false);
+            if (legacyCount > 0)
+                throw new UnprefixedBrainRunsException(legacyCount);
+        }
 
         if (_flowStore is not null)
             await SeedFirstFlowSetAsync(ct).ConfigureAwait(false);
@@ -579,6 +598,105 @@ public class WorkflowSeeder : BackgroundService
         }
     }
 
+    public const string UnprefixedBrainRunsReason = "unprefixed_brain_runs";
+
+    private static readonly HashSet<string> BuiltInBrainDefinitionIds = new(StringComparer.Ordinal)
+    {
+        DesktopCyclePolicy.RootWorkflowId,
+        DesktopCyclePolicy.ChildWorkflowId,
+        DesktopCodingPolicy.WorkflowId,
+        DesktopDebugPolicy.WorkflowId,
+        DesktopRequirementsPolicy.WorkflowId,
+        DesktopTriagePolicy.WorkflowId,
+    };
+
+    private sealed class UnprefixedBrainRunsException(int count)
+        : InvalidOperationException($"Found {count} stored Brain workflow instance(s) without the required prefix.")
+    {
+        public int Count { get; } = count;
+    }
+
+    internal static bool IsUnprefixedBrainInstance(WorkflowInstance instance)
+    {
+        if (SeatErasureKeys.IsBrainInstanceId(instance.Id))
+            return false;
+        if (instance.WorkflowState?.Properties is { Count: > 0 } props)
+        {
+            foreach (var key in props.Keys)
+            {
+                if (key.StartsWith("Tamma:BrainCell:", StringComparison.Ordinal))
+                    return true;
+            }
+        }
+        return !string.IsNullOrEmpty(instance.DefinitionId)
+            && BuiltInBrainDefinitionIds.Contains(instance.DefinitionId);
+    }
+
+    /// <summary>
+    /// Counts stored Brain workflow instances (roots and children) lacking the required
+    /// <c>tbr-</c> instance id prefix without modifying or deleting any rows.
+    /// </summary>
+    internal static async Task<int> CountUnprefixedBrainRunsAsync(IServiceProvider sp, CancellationToken ct)
+    {
+        var store = sp.GetService<IWorkflowInstanceStore>();
+        if (store is null) return 0;
+
+        var count = 0;
+        var dbFactory = sp.GetService<Microsoft.EntityFrameworkCore.IDbContextFactory<Elsa.EntityFrameworkCore.Modules.Management.ManagementElsaDbContext>>();
+        if (dbFactory is not null)
+        {
+            string? afterId = null;
+            const int pageSize = 500;
+            while (true)
+            {
+                List<string> candidateIds;
+                await using (var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false))
+                {
+                    var q = Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AsNoTracking(db.WorkflowInstances)
+                        .Where(w => !w.Id.StartsWith(SeatErasureKeys.BrainInstanceIdPrefix));
+                    if (afterId is not null)
+                        q = q.Where(w => string.Compare(w.Id, afterId) > 0);
+                    candidateIds = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.ToListAsync(
+                        q.OrderBy(w => w.Id).Select(w => w.Id).Take(pageSize), ct).ConfigureAwait(false);
+                }
+                if (candidateIds.Count == 0) break;
+                afterId = candidateIds[^1];
+
+                var rows = await store.FindManyAsync(new WorkflowInstanceFilter { Ids = candidateIds }, ct).ConfigureAwait(false);
+                foreach (var row in rows)
+                {
+                    if (IsUnprefixedBrainInstance(row))
+                        count++;
+                }
+                if (candidateIds.Count < pageSize) break;
+            }
+            return count;
+        }
+
+        // In-memory / non-EF store: scan in bounded pages.
+        var order = new WorkflowInstanceOrder<string>(x => x.Id, Elsa.Common.Entities.OrderDirection.Ascending);
+        for (var offset = 0; ; offset += 500)
+        {
+            var page = await store.SummarizeManyAsync(new WorkflowInstanceFilter(), PageArgs.FromRange(offset, 500), order, ct).ConfigureAwait(false);
+            if (page.Items.Count == 0) break;
+            var nonPrefixedIds = page.Items
+                .Select(s => s.Id)
+                .Where(id => !SeatErasureKeys.IsBrainInstanceId(id))
+                .ToList();
+            if (nonPrefixedIds.Count > 0)
+            {
+                var rows = await store.FindManyAsync(new WorkflowInstanceFilter { Ids = nonPrefixedIds }, ct).ConfigureAwait(false);
+                foreach (var row in rows)
+                {
+                    if (IsUnprefixedBrainInstance(row))
+                        count++;
+                }
+            }
+            if (page.Items.Count < 500) break;
+        }
+        return count;
+    }
+
     public static string ComputeSha256(string input)
     {
         var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(input));
@@ -590,4 +708,17 @@ public class WorkflowSeeder : BackgroundService
         if (props is null || !props.TryGetValue(key, out var val) || val is null) return null;
         return DesktopStepMailbox.ExtractString(val);
     }
+}
+
+/// <summary>Reports unhealthy on <c>/health</c> when startup detected unprefixed stored Brain runs.</summary>
+public sealed class BrainInstanceIdHealthCheck(WorkflowSeedReadiness readiness)
+    : Microsoft.Extensions.Diagnostics.HealthChecks.IHealthCheck
+{
+    public Task<Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult> CheckHealthAsync(
+        Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckContext context,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult(
+            string.Equals(readiness.FailureReason, WorkflowSeeder.UnprefixedBrainRunsReason, StringComparison.Ordinal)
+                ? Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Unhealthy(readiness.FailureReason)
+                : Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Healthy());
 }

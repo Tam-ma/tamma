@@ -277,7 +277,15 @@ public sealed class SingleFireScheduler : IScheduler, IHostedService, IDisposabl
             }
             catch (MissingWorkflowInstanceStateException ex)
             {
-                if (await IsPositivelyErasedBrainRunAsync(scope.ServiceProvider, job.Task).ConfigureAwait(false))
+                if (!SeatErasureKeys.IsBrainInstanceId(ex.InstanceId))
+                {
+                    // Non-Brain workflows have no Brain deadline index to recover them: preserve
+                    // their former uncapped retry behavior when state is temporarily missing.
+                    retry = true;
+                    logger.LogError("Scheduled task {Name} failed ({ErrorType}); it will be tried again\n{Stack}",
+                        job.Name, ex.GetType().Name, ex.StackTrace);
+                }
+                else if (await IsPositivelyErasedBrainRunAsync(scope.ServiceProvider, job.Task).ConfigureAwait(false))
                 {
                     gone = true;
                     logger.LogInformation("Scheduled task stopped: its run no longer exists.");

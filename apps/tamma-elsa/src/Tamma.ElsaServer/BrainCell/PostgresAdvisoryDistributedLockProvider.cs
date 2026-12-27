@@ -32,7 +32,153 @@ namespace Tamma.ElsaServer.BrainCell;
 /// before returning the connection to the dedicated lock pool (and Npgsql resets pooled
 /// sessions with <c>DISCARD ALL</c> on reuse).</para>
 /// </summary>
-public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockProvider
+/// <summary>
+/// Exposes a shared FIFO lock-pool admission gate for operations that hold multiple advisory locks
+/// (tree cancel / retention) and background sweep workers, reserving connections for live requests.
+/// </summary>
+internal interface ILockPoolAdmissionProvider
+{
+    LockPoolAdmission LockAdmission { get; }
+}
+
+/// <summary>
+/// FIFO slot-based admission gate guarding a cell's advisory-lock pool budget so concurrent wide
+/// tree operations and background sweep workers never exhaust the pool or starve live requests.
+/// </summary>
+public sealed class LockPoolAdmission
+{
+    private sealed class Waiter(int slots)
+    {
+        public int Slots { get; } = slots;
+        public TaskCompletionSource<bool> Tcs { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool Cancelled;
+    }
+
+    private readonly object _gate = new();
+    private readonly Queue<Waiter> _queue = new();
+    private readonly int _capacity;
+    private readonly AsyncLocal<int> _heldByFlow = new();
+    private int _used;
+
+    public LockPoolAdmission(int capacity)
+    {
+        if (capacity < 1) throw new ArgumentOutOfRangeException(nameof(capacity), "Admission capacity must be at least 1.");
+        _capacity = capacity;
+    }
+
+    public int Capacity => _capacity;
+
+    public int Used
+    {
+        get { lock (_gate) return _used; }
+    }
+
+    public int HeldByCurrentFlow => _heldByFlow.Value;
+
+    public static LockPoolAdmission? For(IDistributedLockProvider? provider)
+        => provider is ILockPoolAdmissionProvider p ? p.LockAdmission : null;
+
+    /// <summary>
+    /// Runs <paramref name="body"/> while holding at least <paramref name="slots"/> admission slots
+    /// (clamped to <see cref="Capacity"/>). Nested calls on the same async execution flow reuse the
+    /// slots already held by the outer frame without re-queuing.
+    /// </summary>
+    public async Task<T> RunWithSlotsAsync<T>(
+        int slots, TimeSpan timeout, CancellationToken ct, Func<Task<T>> body)
+    {
+        if (slots < 1) throw new ArgumentOutOfRangeException(nameof(slots));
+        var requested = Math.Min(slots, _capacity);
+        var alreadyHeld = _heldByFlow.Value;
+        if (alreadyHeld >= requested)
+            return await body().ConfigureAwait(false);
+
+        var needed = requested - alreadyHeld;
+        await AcquireSlotsAsync(needed, timeout, ct).ConfigureAwait(false);
+        _heldByFlow.Value = alreadyHeld + needed;
+        try
+        {
+            return await body().ConfigureAwait(false);
+        }
+        finally
+        {
+            _heldByFlow.Value = alreadyHeld;
+            Release(needed);
+        }
+    }
+
+    private async Task AcquireSlotsAsync(int needed, TimeSpan timeout, CancellationToken ct)
+    {
+        Waiter? waiter = null;
+        lock (_gate)
+        {
+            if (_queue.Count == 0 && _used + needed <= _capacity)
+            {
+                _used += needed;
+                return;
+            }
+            waiter = new Waiter(needed);
+            _queue.Enqueue(waiter);
+        }
+
+        using var timeoutCts = timeout == Timeout.InfiniteTimeSpan
+            ? null
+            : CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (timeoutCts is not null)
+            timeoutCts.CancelAfter(timeout < TimeSpan.Zero ? TimeSpan.Zero : timeout);
+        var waitCt = timeoutCts?.Token ?? ct;
+
+        using var reg = waitCt.Register(() =>
+        {
+            lock (_gate)
+            {
+                if (!waiter.Tcs.Task.IsCompleted)
+                {
+                    waiter.Cancelled = true;
+                    waiter.Tcs.TrySetResult(false);
+                    DrainLocked();
+                }
+            }
+        });
+
+        var granted = await waiter.Tcs.Task.ConfigureAwait(false);
+        if (!granted)
+        {
+            ct.ThrowIfCancellationRequested();
+            throw new TimeoutException($"Timed out after {timeout} waiting for {needed} lock pool admission slot(s).");
+        }
+    }
+
+    private void Release(int slots)
+    {
+        lock (_gate)
+        {
+            _used -= slots;
+            if (_used < 0) _used = 0;
+            DrainLocked();
+        }
+    }
+
+    private void DrainLocked()
+    {
+        while (_queue.Count > 0)
+        {
+            var head = _queue.Peek();
+            if (head.Cancelled)
+            {
+                _queue.Dequeue();
+                continue;
+            }
+            if (_used + head.Slots > _capacity)
+                break;
+            _queue.Dequeue();
+            _used += head.Slots;
+            if (!head.Tcs.TrySetResult(true))
+                _used -= head.Slots;
+        }
+    }
+}
+
+public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockProvider, ILockPoolAdmissionProvider
 {
     private const int MaxParallelFanOut =
         DesktopCyclePolicy.MaxFanOutWidth > CatalogForEach.MaxFlows
@@ -55,6 +201,7 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
     private readonly string _lockConnectionString;
     private readonly int _maxPoolSize;
     private readonly bool _includeKeyComment;
+    private readonly LockPoolAdmission _lockAdmission;
 
     public PostgresAdvisoryDistributedLockProvider(string connectionString, int? maxPoolSize = null, bool includeKeyComment = false)
     {
@@ -65,7 +212,11 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
             : DefaultMaxLockPoolSize;
         _lockConnectionString = BuildLockConnectionString(connectionString, _maxPoolSize);
         _includeKeyComment = includeKeyComment;
+        _lockAdmission = new LockPoolAdmission(Math.Max(MaxTreeLocks, _maxPoolSize - LockPoolReserve));
     }
+
+    /// <summary>Shared FIFO admission gate reserving <see cref="LockPoolReserve"/> connections for live single-instance requests.</summary>
+    public LockPoolAdmission LockAdmission => _lockAdmission;
 
     /// <summary>
     /// Opt-in setting (<c>Elsa:DistributedLocking:IncludeKeyComment</c> or

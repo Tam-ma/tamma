@@ -88,15 +88,14 @@ public class CatalogBasicRealKillTests
     [Test]
     public async Task DatabaseRestartWhileAnswerIsTaken()
     {
-        // Case 1: PostgreSQL restarts at BEFORE UPDATE on tamma_brain_run_claims before the claim commits.
+        // Case 1: PostgreSQL restarts while taking the answer claim.
         await VerifyDatabaseRestartBeforeClaimCommitAsync();
 
-        // Case 2a: PostgreSQL restarts at BEFORE DELETE on Elsa.Bookmarks after the claim committed
-        // and before WorkflowInstances is saved — recovered by sending the same answer again.
+        // Case 2a: PostgreSQL restarts while persisting the answered state — recovered by resending
+        // the same answer.
         await VerifyDatabaseRestartAfterClaimBeforeSaveAsync(recoverViaSweep: false);
 
-        // Case 2b: Same interruption point — recovered automatically by the background sweep without
-        // resending the answer.
+        // Case 2b: Same interruption — recovered by the background sweep without resending the answer.
         await VerifyDatabaseRestartAfterClaimBeforeSaveAsync(recoverViaSweep: true);
     }
 

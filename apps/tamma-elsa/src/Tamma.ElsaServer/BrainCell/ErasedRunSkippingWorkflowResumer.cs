@@ -162,6 +162,12 @@ public sealed class ErasedRunSkippingWorkflowResumer(
                         "No workflow instance with ID {WorkflowInstanceId} found for bookmark {BookmarkId} at this time.",
                         bookmark.WorkflowInstanceId, bookmark.Id);
                 }
+                catch (MissingWorkflowInstanceStateException)
+                {
+                    logger?.LogDebug(
+                        "No workflow instance with ID {WorkflowInstanceId} found for bookmark {BookmarkId} at this time.",
+                        bookmark.WorkflowInstanceId, bookmark.Id);
+                }
                 catch (Exception ex) when (SeatErasureErrors.IsInstanceErased(ex))
                 {
                     RecordSkipped();
