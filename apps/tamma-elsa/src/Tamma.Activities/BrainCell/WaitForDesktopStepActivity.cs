@@ -556,7 +556,7 @@ public class WaitForDesktopStepActivity : Activity
     }
 
     /// <summary>
-    /// Single unified action attribution function shared by normal step completion and cancel
+    /// Action attribution function used during normal step completion
     /// (including <c>after_calls</c> steps and coded repo-git flows):
     /// <list type="bullet">
     ///   <item>When <c>after_calls</c> is declared on <paramref name="stepJson"/>, ONLY checked

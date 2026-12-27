@@ -110,6 +110,23 @@ public sealed class IdleRulesBaselineRecorderTests
         List<FixtureRow> Instances,
         List<FixtureBookmark> Bookmarks);
 
+    internal sealed record BookmarkRowSnapshot(
+        string Id,
+        string WorkflowInstanceId,
+        string ActivityTypeName,
+        string Hash,
+        string? ActivityInstanceId,
+        string? CorrelationId,
+        string? PayloadJson,
+        string? MetadataJson);
+
+    internal sealed record ClaimRowSnapshot(
+        string InstanceId,
+        long Generation,
+        string? ClaimedBookmarkId,
+        string? ClaimedInputJson,
+        DateTimeOffset UpdatedAt);
+
     internal sealed record OperationOutcome(
         string Operation,
         Dictionary<string, string> Ended,
@@ -120,7 +137,9 @@ public sealed class IdleRulesBaselineRecorderTests
         string? ClientError,
         string? ClientDecision,
         Dictionary<string, string> FinalStates,
-        Dictionary<string, List<string>> EmittedEvents);
+        Dictionary<string, List<string>> EmittedEvents,
+        List<BookmarkRowSnapshot> Bookmarks,
+        List<ClaimRowSnapshot> Claims);
 
     internal sealed record BaselineStateRecord(
         string Name,
@@ -140,6 +159,7 @@ public sealed class IdleRulesBaselineRecorderTests
         return WithEngines(new[]
         {
             File("cmp-single", F("", S("work"), S("after"))),
+            File("cmp-single-push", F("", S("prep"), S("push_step", """ "call": {"type": "git_action", "key": "push"} """, "bookkeeping"), S("after"))),
             File("cmp-single-wait-none", F("", S("prep"), Gate("ask_none", """ "timeout": "none" """), S("after"))),
             File("cmp-single-wait-timed", F("", S("prep"), Gate("ask_timed"), S("after"))),
             File("cmp-single-pr-none", F("",
@@ -196,6 +216,18 @@ public sealed class IdleRulesBaselineRecorderTests
         => ClaimInputCodec.Serialize(new Dictionary<string, object>
         {
             [DesktopStepMailbox.InputReceipt] = BrainCellWire.Serialize(DoneReceipt()),
+            [DesktopStepMailbox.InputReceiptAcceptedAtMs] = at.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture),
+        });
+
+    internal static string PendingActionReceiptInputJson(DateTimeOffset at)
+        => ClaimInputCodec.Serialize(new Dictionary<string, object>
+        {
+            [DesktopStepMailbox.InputReceipt] = BrainCellWire.Serialize(new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded,
+                ExecutedRole = BrainRole.Developer,
+                ActionOutcome = ActionOutcome.Done,
+            }),
             [DesktopStepMailbox.InputReceiptAcceptedAtMs] = at.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture),
         });
 
@@ -427,7 +459,32 @@ public sealed class IdleRulesBaselineRecorderTests
                 emittedEvents[createdId] = FormatEvents(now.WorkflowState);
             }
 
-            return new OperationOutcome(operation, ended, deletedIds, createdIds, errorType, clientStatus, clientError, clientDecision, finalStates, emittedEvents);
+            var bmStore = scope.ServiceProvider.GetRequiredService<IBookmarkStore>();
+            var origBookmarkIds = fixture.Bookmarks.Select(b => b.Id).ToHashSet(StringComparer.Ordinal);
+            var bookmarks = (await bmStore.FindManyAsync(new BookmarkFilter()))
+                .Select(b =>
+                {
+                    var isOrig = origBookmarkIds.Contains(b.Id);
+                    return new BookmarkRowSnapshot(
+                        Id: isOrig ? b.Id : "<new>",
+                        WorkflowInstanceId: b.WorkflowInstanceId,
+                        ActivityTypeName: b.ActivityTypeName,
+                        Hash: b.Hash,
+                        ActivityInstanceId: isOrig ? b.ActivityInstanceId : "<new>",
+                        CorrelationId: b.CorrelationId,
+                        PayloadJson: b.Payload is null ? null : JsonSerializer.Serialize(b.Payload),
+                        MetadataJson: b.Metadata is null ? null : JsonSerializer.Serialize(b.Metadata));
+                })
+                .OrderBy(b => b.WorkflowInstanceId, StringComparer.Ordinal)
+                .ThenBy(b => b.Id, StringComparer.Ordinal)
+                .ThenBy(b => b.ActivityTypeName, StringComparer.Ordinal)
+                .ThenBy(b => b.Hash, StringComparer.Ordinal)
+                .ThenBy(b => b.ActivityInstanceId, StringComparer.Ordinal)
+                .ToList();
+
+            var claims = SnapshotClaims(slot.ClaimFence);
+
+            return new OperationOutcome(operation, ended, deletedIds, createdIds, errorType, clientStatus, clientError, clientDecision, finalStates, emittedEvents, bookmarks, claims);
         }
 
         private static async Task RunRealStartupServiceOnceAsync(PoolSlot slot, CellPool pool, StateFixture fixture)
@@ -547,6 +604,28 @@ public sealed class IdleRulesBaselineRecorderTests
                 if (field.GetValue(fence) is IDictionary dict)
                     dict.Clear();
             }
+        }
+
+        private static List<ClaimRowSnapshot> SnapshotClaims(InMemoryRunClaimFence fence)
+        {
+            var rows = new List<ClaimRowSnapshot>();
+            foreach (var field in typeof(InMemoryRunClaimFence).GetFields(BindingFlags.Instance | BindingFlags.NonPublic))
+            {
+                if (field.GetValue(fence) is not IDictionary dict)
+                    continue;
+                foreach (DictionaryEntry de in dict)
+                {
+                    var id = (string)de.Key;
+                    var entry = de.Value!;
+                    var t = entry.GetType();
+                    var gen = (long)t.GetProperty("Generation")!.GetValue(entry)!;
+                    var bmId = (string?)t.GetProperty("ClaimedBookmarkId")!.GetValue(entry);
+                    var inputJson = (string?)t.GetProperty("ClaimedInputJson")!.GetValue(entry);
+                    var updatedAt = (DateTimeOffset)t.GetProperty("UpdatedAt")!.GetValue(entry)!;
+                    rows.Add(new ClaimRowSnapshot(id, gen, bmId, inputJson, updatedAt));
+                }
+            }
+            return rows.OrderBy(r => r.InstanceId, StringComparer.Ordinal).ToList();
         }
 
         public async ValueTask DisposeAsync()
@@ -746,6 +825,16 @@ public sealed class IdleRulesBaselineRecorderTests
                 var r = await StartFlowAsync(cell, pool, "cmp-single", "tmpl-single");
                 return (r.ElsaInstanceId, "tmpl-single", r.BookmarkToken, (string?)null, (string?)null, (string?)null, (string?)null);
             });
+
+            if (pool == CellPool.Desktop)
+            {
+                result[prefix + "single_push"] = await CaptureOneAsync(cell, pool, "single_push", async () =>
+                {
+                    var r = await StartFlowAsync(cell, pool, "cmp-single-push", "tmpl-spush");
+                    var atPush = await NextStepFlowAsync(cell, pool, "tmpl-spush", r.ElsaInstanceId, r.BookmarkToken, "prep");
+                    return (atPush.ElsaInstanceId, "tmpl-spush", atPush.BookmarkToken, (string?)null, (string?)null, (string?)null, (string?)null);
+                });
+            }
 
             result[prefix + "single_wait_none"] = await CaptureOneAsync(cell, pool, "single_wait_none", async () =>
             {
@@ -1507,14 +1596,14 @@ public sealed class IdleRulesBaselineRecorderTests
             list.Add(MakeFixture("lock_held_elsewhere_child", c, sweepOps, heldLocks: new List<string> { c.ChildId! }));
         }
 
-        // 38. 25-node finished tree exceeding 24-lock pool (both 7b9904a13 and HEAD leave all 25 untouched)
+        // 38. 25-node finished tree on a 24-lock pool
         {
             var c = CloneTemplate(t["desktop:fan25_fin"], "hp38", "run-hp38");
             AgeTree(c, BaseNow.AddDays(-10), BaseNow.AddDays(-4), BaseNow.AddDays(-4));
             list.Add(MakeFixture("finished_tree_25_exceeds_lock_pool_24", c, new List<string> { "retention_sweep" }, lockPoolCapacity: 24));
         }
 
-        // 39. 18-node finished tree with 1 busy leaf (both 7b9904a13 and HEAD delete 0 rows)
+        // 39. 18-node finished tree with one held leaf lock
         {
             var c = CloneTemplate(t["desktop:fan18_fin"], "hp39", "run-hp39");
             AgeTree(c, BaseNow.AddDays(-10), BaseNow.AddDays(-4), BaseNow.AddDays(-4));
@@ -1522,7 +1611,7 @@ public sealed class IdleRulesBaselineRecorderTests
                 heldLocks: new List<string> { c.ChildId! }));
         }
 
-        // 40. 18-node active tree aged 60d (HEAD spares oversized active tree; 7b9904a13 deletes it)
+        // 40. 18-node running tree aged 60d
         {
             var c = CloneTemplate(t["desktop:fan18_active"], "hp40", "run-hp40");
             AgeTree(c, BaseNow.AddDays(-60), BaseNow.AddDays(-60));
@@ -1598,7 +1687,7 @@ public sealed class IdleRulesBaselineRecorderTests
                 new List<string> { "idle_sweep", "startup_recovery" }, idleMaxCandidates: 500, idlePageSize: 500, idleMaxScanned: 20_000));
         }
 
-        // 48. Finished root with live subtask -> person cancel reaches subtask without changing root
+        // 48. Finished root with running child, cancel by run_id
         {
             var c = CloneTemplate(t["desktop:tree2"], "hp48", "run-hp48");
             AgeTree(c, BaseNow.AddHours(-4), BaseNow.AddHours(-2));
@@ -1608,7 +1697,7 @@ public sealed class IdleRulesBaselineRecorderTests
             list.Add(MakeFixture("finished_root_with_live_subtask_person_cancel", c, new List<string> { "person_cancel" }, includePersonCancel: true));
         }
 
-        // 49. Unreadable middle subtask -> person cancel
+        // 49. Unreadable middle subtask, cancel
         {
             var c = CloneTemplate(t["desktop:tree3"], "hp49", "run-hp49");
             AgeTree(c, BaseNow.AddHours(-4), BaseNow.AddHours(-2));
@@ -1616,7 +1705,7 @@ public sealed class IdleRulesBaselineRecorderTests
                 includePersonCancel: true, unreadableIds: new List<string> { c.ChildId! }));
         }
 
-        // 50. Case (a): storage error while reading descendants of the child being ended, two levels, both 52h old
+        // 50. Storage error while reading descendants of a 52h-old child (two levels)
         {
             var c = CloneTemplate(t["desktop:tree2"], "hp50", "run-hp50");
             AgeTree(c, BaseNow.AddHours(-60), BaseNow.AddHours(-52));
@@ -1624,7 +1713,7 @@ public sealed class IdleRulesBaselineRecorderTests
                 includeClientExpiry: true, failChildrenParentIds: new List<string> { c.ChildId! }));
         }
 
-        // 51. Case (b): four eligible roots with quota of two, one with step JSON "{"
+        // 51. Four eligible roots with pass quota two, one with step JSON "{"
         {
             var trees = Enumerable.Range(0, 4).Select(i =>
             {
@@ -1639,7 +1728,7 @@ public sealed class IdleRulesBaselineRecorderTests
                 idleMaxCandidates: 2));
         }
 
-        // 52. Case (c): one retention deletion slot left, first tree has child needing engine 29 with lock held elsewhere, healthy root follows
+        // 52. Retention pass quota one: first tree has child needing engine 29 with held lock, eligible root follows
         {
             var t1 = CloneTemplate(t["desktop:tree2"], "hp52-a", "run-hp52-a");
             AgeTree(t1, BaseNow.AddHours(-60), BaseNow.AddHours(-52));
@@ -1650,7 +1739,7 @@ public sealed class IdleRulesBaselineRecorderTests
                 new List<string> { "retention_sweep" }, retentionMaxPerSweep: 1, heldLocks: new List<string> { t1.ChildId! }));
         }
 
-        // 53. Case (d): ancestor ended as client_unsupported with a young marked child
+        // 53. Ancestor ended as client_unsupported with a young marked child
         {
             var c = CloneTemplate(t["desktop:tree2"], "hp53", "run-hp53");
             AgeTree(c, BaseNow.AddHours(-3), BaseNow.AddHours(-2));
@@ -1676,7 +1765,7 @@ public sealed class IdleRulesBaselineRecorderTests
             list.Add(MakeFixture("ancestor_ended_client_unsupported_with_young_marked_child", c, cancelOps, includePersonCancel: true));
         }
 
-        // 54. Case (e1): root and child with missing seat and a young cancel mark
+        // 54. Root and child with missing seat and a young cancel marker
         {
             var c = CloneTemplate(t["desktop:tree2"], "hp54", "run-hp54");
             AgeTree(c, BaseNow.AddHours(-3), BaseNow.AddHours(-2));
@@ -1693,7 +1782,7 @@ public sealed class IdleRulesBaselineRecorderTests
             list.Add(MakeFixture("missing_seat_root_and_child_with_young_cancel_mark", c, cancelOps, includePersonCancel: true));
         }
 
-        // 55. Case (e2): child with another RunId and a young cancel mark
+        // 55. Child with another RunId and a young cancel marker
         {
             var c = CloneTemplate(t["desktop:tree2"], "hp55", "run-hp55");
             AgeTree(c, BaseNow.AddHours(-3), BaseNow.AddHours(-2));
@@ -1706,7 +1795,7 @@ public sealed class IdleRulesBaselineRecorderTests
             list.Add(MakeFixture("child_with_other_run_id_and_young_cancel_mark", c, cancelOps, includePersonCancel: true));
         }
 
-        // 56. Case (f1): accepted final child receipt, cancel addressed to the child
+        // 56. Accepted final child receipt, cancel addressed to the child
         {
             var c = CloneTemplate(t["desktop:tree2_one"], "hp56", "run-hp56");
             AgeTree(c, BaseNow.AddHours(-4), BaseNow.AddHours(-2));
@@ -1715,7 +1804,7 @@ public sealed class IdleRulesBaselineRecorderTests
                 pendingClaims: new List<FixtureClaim> { new(c.ChildId!, c.ChildBm!, PendingReceiptInputJson(BaseNow.AddMinutes(-5)), FinalSubtaskReceipt: true) }));
         }
 
-        // 57. Case (f2): accepted final child receipt, cancel addressed to the parent
+        // 57. Accepted final child receipt, cancel addressed to the parent
         {
             var c = CloneTemplate(t["desktop:tree2_one"], "hp57", "run-hp57");
             AgeTree(c, BaseNow.AddHours(-4), BaseNow.AddHours(-2));
@@ -1724,21 +1813,21 @@ public sealed class IdleRulesBaselineRecorderTests
                 pendingClaims: new List<FixtureClaim> { new(c.ChildId!, c.ChildBm!, PendingReceiptInputJson(BaseNow.AddMinutes(-5)), FinalSubtaskReceipt: true) }));
         }
 
-        // 58. Case (g1): just over default 46h retention limit (46h + 1m -> deleted by retention)
+        // 58. Just over default 46h retention limit (46h + 1m)
         {
             var c = CloneTemplate(t["desktop:single"], "hp58", "run-hp58");
             AgeTree(c, BaseNow.AddHours(-60), BaseNow.AddHours(-BrainCellOptions.DefaultRunRetentionHours).AddMinutes(-1));
             list.Add(MakeFixture("just_over_retention_46h", c, sweepOps));
         }
 
-        // 59. Case (g2): just over default 166h max-age limit (166h + 1m, recently updated -> deleted by retention)
+        // 59. Just over default 166h max-age limit (166h + 1m, recently updated)
         {
             var c = CloneTemplate(t["desktop:single"], "hp59", "run-hp59");
             AgeTree(c, BaseNow.AddHours(-BrainCellOptions.DefaultRunMaxAgeHours).AddMinutes(-1), BaseNow.AddHours(-1));
             list.Add(MakeFixture("just_over_max_age_166h", c, sweepOps));
         }
 
-        // 60. Finished root (completed normally) + running subtask: cancel by run_id
+        // 60. Finished root + running subtask: cancel by run_id
         {
             var c = CloneTemplate(t["desktop:tree2"], "hp60", "run-hp60");
             AgeTree(c, BaseNow.AddHours(-4), BaseNow.AddHours(-2));
@@ -1749,7 +1838,7 @@ public sealed class IdleRulesBaselineRecorderTests
                 includePersonCancel: true, personCancelByRunIdOnly: true));
         }
 
-        // 61. Finished root (completed normally) + running subtask: cancel by root token
+        // 61. Finished root + running subtask: cancel by root token
         {
             var c = CloneTemplate(t["desktop:tree2"], "hp61", "run-hp61");
             AgeTree(c, BaseNow.AddHours(-4), BaseNow.AddHours(-2));
@@ -1760,7 +1849,7 @@ public sealed class IdleRulesBaselineRecorderTests
                 includePersonCancel: true, personCancelTargetId: c.RootId));
         }
 
-        // 62. Finished root (completed normally) + running subtask: cancel by subtask's own token
+        // 62. Finished root + running subtask: cancel by subtask token
         {
             var c = CloneTemplate(t["desktop:tree2"], "hp62", "run-hp62");
             AgeTree(c, BaseNow.AddHours(-4), BaseNow.AddHours(-2));
@@ -1771,7 +1860,7 @@ public sealed class IdleRulesBaselineRecorderTests
                 includePersonCancel: true, personCancelTargetId: c.ChildId!));
         }
 
-        // 63. Engine 29 boundary (spared by 7b9904a13 engine 27; handled by engine 29)
+        // 63. Engine 29 boundary
         {
             var c = CloneTemplate(t["desktop:single"], "hp63", "run-hp63");
             AgeTree(c, BaseNow.AddHours(-60), BaseNow.AddHours(-52));
@@ -1779,12 +1868,21 @@ public sealed class IdleRulesBaselineRecorderTests
             list.Add(MakeFixture("engine_29_boundary", c, stdOps, includeClientExpiry: true));
         }
 
-        // 64. Engine 30 boundary (spared by both 7b9904a13 and engine 29)
+        // 64. Engine 30 boundary
         {
             var c = CloneTemplate(t["desktop:single"], "hp64", "run-hp64");
             AgeTree(c, BaseNow.AddHours(-60), BaseNow.AddHours(-52));
             MutateInstance(c, c.RootId, r => MutateRow(r, mutateProps: p => SetProp(p, ElsaBrainCellBridgeService.PropRequiresEngine, "30")));
             list.Add(MakeFixture("engine_30_boundary", c, stdOps, includeClientExpiry: true));
+        }
+
+        // 65. Cancel with an accepted, unprocessed action report stored on the claim
+        {
+            var c = CloneTemplate(t["desktop:single_push"], "hp65", "run-hp65");
+            AgeTree(c, BaseNow.AddHours(-4), BaseNow.AddHours(-2));
+            list.Add(MakeFixture("cancel_with_accepted_unfinished_action_report", c, new List<string> { "person_cancel" },
+                isControl: true, includePersonCancel: true, personCancelByRunIdOnly: true,
+                pendingClaims: new List<FixtureClaim> { new(c.RootId, c.RootBm, PendingActionReceiptInputJson(BaseNow.AddMinutes(-5))) }));
         }
 
         return list;
@@ -2042,7 +2140,7 @@ public sealed class IdleRulesBaselineRecorderTests
             }
             else if (markerRoll < 26 && !hasPendingInput)
             {
-                // Already Finished/Cancelled with known PropEndingReason (Decision 1 end-record completion)
+                // Already Finished/Cancelled with PropEndingReason
                 MutateInstance(tree, tree.RootId, r => MutateRow(r, status: WorkflowStatus.Finished, subStatus: WorkflowSubStatus.Cancelled,
                     finishedAt: updatedAt, clearBookmarks: true,
                     mutateProps: p => SetProp(p, PropEndingReasonName, "run_expired")));
@@ -2056,7 +2154,7 @@ public sealed class IdleRulesBaselineRecorderTests
                 if (hasPendingInput) features.Add("pair_pending_input_with_person_cancel");
                 if (features.Contains("finished_middle_with_live_grandchild"))
                     features.Add("pair_finished_middle_with_person_cancel");
-                // Optionally pair with unreadable row on a second run in the same store!
+                // Optionally pair with unreadable row on a second run in the same store
                 if (rng.Next(100) < 30)
                 {
                     var other = CloneTemplate(t[pfx + "single"], $"rnd{seed:D4}-bad", $"run-rnd{seed:D4}-bad");
@@ -2069,7 +2167,7 @@ public sealed class IdleRulesBaselineRecorderTests
             }
             else if (markerRoll < 56)
             {
-                // Unknown marker OR standalone parent_cancelled (Change b)
+                // Unknown marker or standalone parent_cancelled
                 if (tree.ChildId is not null && rng.Next(2) == 0)
                     MutateInstance(tree, tree.ChildId, r => MutateRow(r, mutateProps: p => SetProp(p, PropCancelRequestedName, "parent_cancelled")));
                 else
@@ -2118,9 +2216,13 @@ public sealed class IdleRulesBaselineRecorderTests
                 ops.Add("client_expiry");
             }
 
-            // Include person_cancel when there is a pending subtask receipt or finished middle (or ~20% random)
+            // Include person_cancel when there is a pending subtask receipt, finished middle, or cancel pair (or ~20% random)
             if (!features.Contains("owner_missing_or_foreign_or_wrong_pool")
-                && (hasFinalSubtaskReceipt || features.Contains("finished_middle_with_live_grandchild") || rng.Next(100) < 20))
+                && (hasFinalSubtaskReceipt
+                    || features.Contains("finished_middle_with_live_grandchild")
+                    || features.Contains("pair_pending_input_with_person_cancel")
+                    || features.Contains("pair_unreadable_row_with_person_cancel")
+                    || rng.Next(100) < 20))
             {
                 includePersonCancel = true;
                 ops.Add("person_cancel");

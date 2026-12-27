@@ -2333,7 +2333,7 @@ public class BrainCellResumeAfterKillTests
         events.Should().NotContain(e => e.Kind == DesktopRunEventKinds.HumanWaitExpired);
     }
 
-    // ── Parent projection and cancel with stored accepted receipts ──────
+    // ── Delivery step replay and /open with stored accepted receipts ──
 
     [TestCase("push")]
     [TestCase("open_pull_request")]
@@ -2448,7 +2448,7 @@ public class BrainCellResumeAfterKillTests
         }
     }
 
-    // ── Read-only active/open listing with pending claims, barriers, newer engine, damaged rows, and busy runs ──
+    // ── Concurrent /active listing with stored claim barrier ──────────
 
     [TestCase(false)]
     [TestCase(true)]
@@ -2559,9 +2559,7 @@ public class BrainCellResumeAfterKillTests
         }
     }
 
-    // ── Parent /continue and /respond(resume_state) child reconciliation guards ──
-
-    // ── Cancel records accepted action without advancing to the next step ──
+    // ── Cancel with unreadable stored claim ───────────────────────────
 
     [TestCase(false)]
     [TestCase(true)]
@@ -2624,40 +2622,6 @@ public class BrainCellResumeAfterKillTests
         repeat.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>()
             .Which.Reason.Code.Should().Be(HaltCode.Cancelled);
     }
-
-    // ── Interrupted cancel between action-record save and terminal end save (all endpoints) ──
-
-    // ── Consistent single-snapshot listings when a claim starts and finishes mid-list ──
-
-    // ── Unified child ownership, engine checks, and newer-engine child cancel refusal ──
-
-    // ── Cancel action recording for multi-call after_calls and coded git-commit-push ──
-
-    // ── /open paging keeps a pending child question's sort time stable across pages ──
-
-    // ── A. Unified root cancel mark: 3-level tree with finished leaf, half-cancelled, direct child, sweep, erasure ──
-
-    // ── B. Lists: unreadable/mismatched-id rows never silently dropped, unready fence returns 503 ──
-
-    // ── C. Parent /continue reads child state and claim from ONE snapshot AFTER last reconcile ──
-
-    // ── D. Child ownership across all tree walks + never delete existing child with unreadable directive ──
-
-    // ── E. Actions: per-occurrence closing, no top-level outcome with after_calls, shared by completion & cancel ──
-
-    // ── Guarded stored-claim entry across nested continue and parent-link mismatch ──
-
-    // ── Half-cancelled child and explicit child /cancel finish through highest marked ancestor ──
-
-    // ── Cancel recovery sweep rotates past waiting runs, recovers direct child, isolates bad rows ──
-
-    // ── Retention protects unfinished cancels, counts from ending, locks parent before child ──
-
-    // ── Unreadable rows never trust raw payload, deduplicate ids, and map storage errors to 503 ──
-
-    // ── Spawn deletes child only if proven unstarted (corrupt history refused) ──
-
-    // ── Cumulative done-action summary survives 256-event rolling ledger eviction ──
 
     private sealed class RecordingDistributedLockProvider(List<string> acquired) : Medallion.Threading.IDistributedLockProvider
     {

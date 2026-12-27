@@ -19,13 +19,12 @@ using static Tamma.Activities.Tests.BrainCell.SampleSubFlows;
 namespace Tamma.Activities.Tests.BrainCell;
 
 /// <summary>
-/// Verifies deterministic child reuse after an interrupted spawn and documents exact behavior
-/// when a root ends by each non-normal route (faulted, halted, escalated, client_unsupported,
-/// or interrupted cancel/expiry) while a child is still running.
+/// Compares parent and child run state transitions across spawn interruption, ended-root
+/// scenarios, interrupted tree endings, and concurrent parent continue calls.
 /// </summary>
 [TestFixture]
 [Category(ElsaRuntimeHarness.Category)]
-public sealed class BrainCellRootEndingWithLiveChildTests
+public sealed class BrainCellRootAndChildStateTests
 {
     private static readonly DateTimeOffset Now = new(2026, 7, 1, 12, 0, 0, TimeSpan.Zero);
 
@@ -105,7 +104,7 @@ public sealed class BrainCellRootEndingWithLiveChildTests
     }
 
     [Test]
-    public async Task InterruptedSpawnBetweenChildCreateAndParentSave_ReusesExactChildAndLeavesNoOrphanOnComplete()
+    public async Task InterruptedSpawnBetweenChildCreateAndParentSave_ReusesExistingChildAndCompletes()
     {
         var clock = new FixedClock(Now);
         await using var cell = await BuildCellAsync(CellPool.Desktop, Flows(), clock: clock);
@@ -113,11 +112,11 @@ public sealed class BrainCellRootEndingWithLiveChildTests
         var runId = "run-interrupted-spawn";
         var r = await StartAsync(cell, "re-root-1", runId);
 
-        // Simulate crash right after child is created and saved, BEFORE parent's AwaitChildren directive is saved.
+        // Interrupt after child creation and before parent AwaitChildren save.
         using (var scope = cell.Services.CreateScope())
         {
             var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
-            bridge.BeforeFanOutResumeForTesting = () => throw new InvalidOperationException("simulated crash before parent save");
+            bridge.BeforeFanOutResumeForTesting = () => throw new InvalidOperationException("simulated interruption before parent save");
             var res = await bridge.NextStepAsync(new InternalCellNextStepRequest
             {
                 RunId = runId, Caller = Caller(CellPool.Desktop), ElsaInstanceId = r.ElsaInstanceId,
@@ -129,7 +128,7 @@ public sealed class BrainCellRootEndingWithLiveChildTests
             res.Error.Should().Be("fan_out_failed");
         }
 
-        // Child row exists in store, while parent is still at SpawnRequest (not yet AwaitChildren).
+        // Verify stored child row and parent directive after interruption.
         var childrenAfterCrash = await ChildrenOfAsync(cell, r.ElsaInstanceId);
         childrenAfterCrash.Should().ContainSingle();
         var originalChildId = childrenAfterCrash[0].Id;
@@ -138,7 +137,7 @@ public sealed class BrainCellRootEndingWithLiveChildTests
         DesktopStepMailbox.Read(parentAfterCrash.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty])!.Kind
             .Should().Be(DesktopDirectiveKinds.SpawnRequest);
 
-        // After restart, /continue re-enters SpawnSubFlowAsync and reuses the EXACT deterministic child id.
+        // Resume via /continue and verify the deterministic child instance is reused.
         var resumed = await cell.Bridge(b => b.ContinueAsync(new InternalCellContinueRequest
         {
             RunId = runId, Caller = Caller(CellPool.Desktop), ElsaInstanceId = r.ElsaInstanceId, Capabilities = Caps(),
@@ -149,10 +148,10 @@ public sealed class BrainCellRootEndingWithLiveChildTests
         spawnBody.Children[0].ElsaInstanceId.Should().Be(originalChildId);
 
         var childrenAfterContinue = await ChildrenOfAsync(cell, r.ElsaInstanceId);
-        childrenAfterContinue.Should().ContainSingle("deterministic SubFlowChildId must reuse existing child without creating a second one");
+        childrenAfterContinue.Should().ContainSingle("deterministic SubFlowChildId reuses the existing child");
         childrenAfterContinue[0].CreatedAt.Should().Be(originalCreatedAt);
 
-        // Drive child and parent to completion; verify zero running children remain.
+        // Drive child and parent through completion.
         var ch = spawnBody.Children[0];
         var chEnv = new InternalCellDirectiveResponse
         {
@@ -178,7 +177,7 @@ public sealed class BrainCellRootEndingWithLiveChildTests
     [TestCase("halted_run_expired")]
     [TestCase("escalated")]
     [TestCase("client_unsupported")]
-    public async Task RootEndedNonCancelWay_WithLiveChild_CancelByRunIdOrRootLeavesChildOpen_ChildTokenCancelsAndDirectCallsAdvance(string route)
+    public async Task EndedRootWithRunningChild_MatchesBaselineResponsesAcrossEndpoints(string route)
     {
         var clock = new FixedClock(Now);
         await using var cell = await BuildCellAsync(CellPool.Desktop, Flows(), clock: clock);
@@ -186,7 +185,7 @@ public sealed class BrainCellRootEndingWithLiveChildTests
         var runId = $"run-ended-{route}";
         var (root, child) = await SpawnSingleChildAsync(cell, runId);
 
-        // Put root into the target ended state while leaving child Running.
+        // Prepare stored root state for the scenario while child remains Running.
         using (var scope = cell.Services.CreateScope())
         {
             var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
@@ -244,7 +243,7 @@ public sealed class BrainCellRootEndingWithLiveChildTests
                 .DeleteAsync(new BookmarkFilter { WorkflowInstanceId = root.ElsaInstanceId });
         }
 
-        // 1. /active and /open do not list the finished root or the live child.
+        // 1. Query /active and /open.
         var active = await cell.Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = Caller(CellPool.Desktop), Capabilities = Caps() }, default));
         active.Ok.Should().BeTrue();
         active.Value!.Runs.Should().BeEmpty();
@@ -253,12 +252,12 @@ public sealed class BrainCellRootEndingWithLiveChildTests
         open.Ok.Should().BeTrue();
         open.Value!.Runs.Should().BeEmpty();
 
-        // 2. Child has no Elsa.Delay timer bookmarks (cannot advance by itself).
+        // 2. Check child timer bookmarks.
         (await BookmarksOfAsync(cell, child.ElsaInstanceId))
             .Where(b => b.Name == "Elsa.Delay")
             .Should().BeEmpty();
 
-        // 3. Cancel by run_id returns the root's final decision (or 500 instance_faulted for faulted) and leaves child Running.
+        // 3. Cancel addressed by run_id.
         var cancelByRunId = await cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
         {
             RunId = runId, Caller = Caller(CellPool.Desktop),
@@ -273,10 +272,9 @@ public sealed class BrainCellRootEndingWithLiveChildTests
         {
             cancelByRunId.Ok.Should().BeTrue($"{cancelByRunId.StatusCode} {cancelByRunId.Error}");
         }
-        (await LoadAsync(cell, child.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Running,
-            $"cancel by run_id on {route} root must leave live child Running");
+        (await LoadAsync(cell, child.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Running);
 
-        // 4. Cancel by root token returns the same result and leaves child Running.
+        // 4. Cancel addressed by root instance id.
         var cancelByRoot = await cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
         {
             RunId = runId, Caller = Caller(CellPool.Desktop), ElsaInstanceId = root.ElsaInstanceId,
@@ -291,10 +289,9 @@ public sealed class BrainCellRootEndingWithLiveChildTests
         {
             cancelByRoot.Ok.Should().BeTrue();
         }
-        (await LoadAsync(cell, child.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Running,
-            $"cancel by root token on {route} root must leave live child Running");
+        (await LoadAsync(cell, child.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Running);
 
-        // 5. Direct /continue and /next-step on the child with its own token STILL hand out steps.
+        // 5. Query /continue and /next-step addressed by child instance id.
         var childCont = await cell.Bridge(b => b.ContinueAsync(new InternalCellContinueRequest
         {
             RunId = runId, Caller = Caller(CellPool.Desktop), ElsaInstanceId = child.ElsaInstanceId, Capabilities = Caps(),
@@ -307,7 +304,7 @@ public sealed class BrainCellRootEndingWithLiveChildTests
         childNext.Decision.Should().BeOfType<InternalCellDecision.Execute>()
             .Subject.Step.StageId.Should().Be("leaf_done");
 
-        // 6. Cancel by child's own token stops the child.
+        // 6. Cancel addressed by child instance id.
         var cancelByChild = await cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
         {
             RunId = runId, Caller = Caller(CellPool.Desktop), ElsaInstanceId = child.ElsaInstanceId,
@@ -319,13 +316,13 @@ public sealed class BrainCellRootEndingWithLiveChildTests
 
         var runIdReply = cancelByRunId.Ok ? cancelByRunId.Value!.Decision.GetType().Name : $"{cancelByRunId.StatusCode}:{cancelByRunId.Error}";
         var rootReply = cancelByRoot.Ok ? cancelByRoot.Value!.Decision.GetType().Name : $"{cancelByRoot.StatusCode}:{cancelByRoot.Error}";
-        TestContext.Out.WriteLine($"Route={route}: cancelByRunId={runIdReply}, cancelByRoot={rootReply}, childStillAdvanced=true, cancelByChild=Cancelled");
+        TestContext.Out.WriteLine($"Route={route}: runId={runIdReply}, root={rootReply}, childNext={childNext.Decision.GetType().Name}, childCancel={cancelByChild.Value!.Decision.GetType().Name}");
     }
 
     [TestCase("interrupted_mid_children_cancel")]
     [TestCase("interrupted_mid_children_parked_expiry")]
     [TestCase("interrupted_after_root_cancel_async_before_import")]
-    public async Task RootEndingInterruptedByCrash_PersonCancelReachesRemainingLiveChild(string mode)
+    public async Task InterruptedTreeEnding_CancelByRunIdEndsRemainingChild(string mode)
     {
         var clock = new FixedClock(Now);
         await using var cell = await BuildCellAsync(CellPool.Desktop, Flows(), clock: clock);
@@ -344,7 +341,7 @@ public sealed class BrainCellRootEndingWithLiveChildTests
 
             if (mode is "interrupted_mid_children_cancel" or "interrupted_mid_children_parked_expiry")
             {
-                // Child 0 already ended; child 1 and root are still Running (crash mid-children).
+                // Child 0 ended; child 1 and root remain Running.
                 var c0 = (await store.FindAsync(new WorkflowInstanceFilter { Id = children[0].ElsaInstanceId }))!;
                 c0.Status = WorkflowStatus.Finished;
                 c0.SubStatus = WorkflowSubStatus.Cancelled;
@@ -362,8 +359,7 @@ public sealed class BrainCellRootEndingWithLiveChildTests
             }
             else
             {
-                // Root already had Elsa CancelAsync() (Finished/Cancelled) but crashed BEFORE ImportStateAsync wrote terminal directive
-                // (halfCancelled == true for both interrupted cancel and interrupted parked expiry).
+                // Root is Finished/Cancelled without a terminal directive.
                 var rootInst = (await store.FindAsync(new WorkflowInstanceFilter { Id = sp.ElsaInstanceId }))!;
                 rootInst.Status = WorkflowStatus.Finished;
                 rootInst.SubStatus = WorkflowSubStatus.Cancelled;
@@ -373,7 +369,7 @@ public sealed class BrainCellRootEndingWithLiveChildTests
             }
         }
 
-        // Before cancel retry, direct /continue on live child[1] still returns its step.
+        // Query /continue on child[1] before retry.
         var childBefore = await cell.Bridge(b => b.ContinueAsync(new InternalCellContinueRequest
         {
             RunId = runId, Caller = Caller(CellPool.Desktop), ElsaInstanceId = children[1].ElsaInstanceId, Capabilities = Caps(),
@@ -381,7 +377,7 @@ public sealed class BrainCellRootEndingWithLiveChildTests
         childBefore.Ok.Should().BeTrue();
         childBefore.Value!.Decision.Should().BeOfType<InternalCellDecision.Execute>();
 
-        // Person cancel by run_id reaches and ends BOTH root and remaining live child[1].
+        // Retry cancel by run_id.
         var cancel = await cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
         {
             RunId = runId, Caller = Caller(CellPool.Desktop),
@@ -396,7 +392,7 @@ public sealed class BrainCellRootEndingWithLiveChildTests
     }
 
     [Test]
-    public async Task ParentContinue_WhileChildLockIsHeld_DoesNotAcquireChildLockAndReturnsChildStep()
+    public async Task ParentContinue_WithChildLockHeld_ReturnsSpawnBody()
     {
         var clock = new FixedClock(Now);
         var locks = new RecordingBusyLockProvider();
@@ -416,10 +412,9 @@ public sealed class BrainCellRootEndingWithLiveChildTests
             RunId = runId, Caller = Caller(CellPool.Desktop), ElsaInstanceId = root.ElsaInstanceId, Capabilities = Caps(),
         }, default));
 
-        cont.Ok.Should().BeTrue("parent /continue does not lock children and returns immediately even while child lock is held");
+        cont.Ok.Should().BeTrue();
         locks.ObservedKeys.Should().Contain(WorkflowInstanceLock.KeyForInstance(root.ElsaInstanceId));
-        locks.ObservedKeys.Should().NotContain(WorkflowInstanceLock.KeyForInstance(child.ElsaInstanceId),
-            "parent /continue reads children without acquiring child locks");
+        locks.ObservedKeys.Should().NotContain(WorkflowInstanceLock.KeyForInstance(child.ElsaInstanceId));
         var body = cont.Value!.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body;
         body.Children.Should().ContainSingle(c => c.ElsaInstanceId == child.ElsaInstanceId && c.Step.StageId == "leaf_work");
     }

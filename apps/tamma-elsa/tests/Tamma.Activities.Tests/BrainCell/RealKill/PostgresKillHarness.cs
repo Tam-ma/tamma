@@ -1882,13 +1882,15 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
     }
 
     /// <summary>
-    /// Proves genuine lock overlap in PostgreSQL for <paramref name="targetInstanceId"/>: observes
-    /// <paramref name="holderServer"/> holding <paramref name="targetInstanceId"/>'s advisory lock
-    /// on its own lock connection (<c>application_name</c>), optionally a distinct backend holding
-    /// <paramref name="parentInstanceId"/>'s advisory lock, no other advisory lock granted in the
-    /// test database, and an <c>idle</c> backend on <paramref name="waiterServer"/>'s lock pool
-    /// whose completed <c>pg_try_advisory_lock</c> query (<c>query_start &gt;= sinceUtc</c>) holds
-    /// no granted advisory lock (i.e. returned <c>false</c> against the only held lock).
+    /// Waits until PostgreSQL shows <paramref name="holderServer"/> holding
+    /// <paramref name="targetInstanceId"/>'s advisory lock (and optionally
+    /// <paramref name="parentInstanceId"/>'s advisory lock on a distinct backend), no other 1-arg
+    /// advisory locks granted in the test database, and an <c>idle</c> backend on
+    /// <paramref name="waiterServer"/>'s lock pool whose completed <c>pg_try_advisory_lock</c>
+    /// query (<c>query_start &gt;= sinceUtc</c>) holds no granted advisory lock. Because the lock
+    /// key is a bound parameter (<c>$1</c>), <c>pg_stat_activity.query</c> does not expose the key
+    /// value itself; callers pair this observation with asserting that the competing HTTP request is
+    /// still blocked while the trap holds the lock and resolves cleanly once the trap is released.
     /// </summary>
     public static async Task WaitUntilCompetingLockAttemptObservedAsync(
         string connStr,

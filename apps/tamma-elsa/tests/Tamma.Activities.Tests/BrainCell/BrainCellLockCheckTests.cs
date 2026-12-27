@@ -148,6 +148,82 @@ public sealed class BrainCellLockCheckTests
         (await LoadAsync(cell, r.ElsaInstanceId))!.Status.Should().Be(WorkflowStatus.Running);
         (await LoadAsync(cell, child.ElsaInstanceId))!.Status.Should().Be(WorkflowStatus.Running);
 
+        // Post-lock root pool recheck -> a root carrying a different pool returns false.
+        var wrongPool = await StartAsync(cell, "lk-single", "run-lk-wrong-pool");
+        await AgeAsync(cell, wrongPool.ElsaInstanceId, Now.AddHours(-52));
+        using (var sc = cell.Services.CreateScope())
+        {
+            var store = sc.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var wpInst = (await store.FindAsync(new WorkflowInstanceFilter { Id = wrongPool.ElsaInstanceId }))!;
+            wpInst.WorkflowState.Properties[ElsaBrainCellBridgeService.PropPool] = "saas";
+            await store.SaveAsync(wpInst);
+            var bridge = (ElsaBrainCellBridgeService)sc.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            (await bridge.ExpireParkedRunAsync(wrongPool.ElsaInstanceId, idleBefore, default))
+                .Should().BeFalse("under-lock root pool recheck expects matching cell pool");
+        }
+        (await LoadAsync(cell, wrongPool.ElsaInstanceId))!.Status.Should().Be(WorkflowStatus.Running);
+
+        // Under-child-locks child UpdatedAt equality recheck -> changing child UpdatedAt to another
+        // timestamp still older than idleBefore as its child lock is acquired (after `before` snapshot)
+        // causes ExpireParkedRunAsync to return false.
+        var rTs = await StartAsync(cell, "lk-root-1", "run-lk-child-ts");
+        var spTs = await NextAsync(cell, "run-lk-child-ts", rTs, "r1");
+        var cTs = ((InternalCellDecision.SpawnSubWorkflows)spTs.Decision).Body.Children.Single();
+        await AgeAsync(cell, rTs.ElsaInstanceId, Now.AddHours(-52));
+        await AgeAsync(cell, cTs.ElsaInstanceId, Now.AddHours(-52));
+        var tsFired = 0;
+        locks.OnAcquired = key =>
+        {
+            if (key == WorkflowInstanceLock.KeyForInstance(cTs.ElsaInstanceId) && Interlocked.Exchange(ref tsFired, 1) == 0)
+                AgeAsync(cell, cTs.ElsaInstanceId, Now.AddHours(-50)).GetAwaiter().GetResult();
+        };
+        try
+        {
+            using var sc = cell.Services.CreateScope();
+            var bridge = (ElsaBrainCellBridgeService)sc.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            (await bridge.ExpireParkedRunAsync(rTs.ElsaInstanceId, idleBefore, default))
+                .Should().BeFalse("under-child-locks timestamp equality check expects unchanged child UpdatedAt");
+        }
+        finally
+        {
+            locks.OnAcquired = null;
+        }
+        (await LoadAsync(cell, rTs.ElsaInstanceId))!.Status.Should().Be(WorkflowStatus.Running);
+        (await LoadAsync(cell, cTs.ElsaInstanceId))!.Status.Should().Be(WorkflowStatus.Running);
+
+        // Under-child-locks count / IsIdleChild recheck (with unchanged UpdatedAt) -> if a child
+        // switches to an open-ended AwaitHuman wait without changing UpdatedAt as its lock is
+        // acquired, ExpireParkedRunAsync must still return false.
+        var waitFired = 0;
+        locks.OnAcquired = key =>
+        {
+            if (key == WorkflowInstanceLock.KeyForInstance(cTs.ElsaInstanceId) && Interlocked.Exchange(ref waitFired, 1) == 0)
+            {
+                using var sc = cell.Services.CreateScope();
+                var st = sc.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+                var cInst = st.FindAsync(new WorkflowInstanceFilter { Id = cTs.ElsaInstanceId }).GetAwaiter().GetResult()!;
+                cInst.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty] = DesktopStepMailbox.Serialize(new DesktopStepDirective
+                {
+                    Kind = DesktopDirectiveKinds.AwaitHuman, StageId = "leaf_work", WaitId = "w-lk-child", WaitKind = "decision",
+                    BookmarkId = cTs.BookmarkToken, ExpiresAtMs = null,
+                });
+                st.SaveAsync(cInst).GetAwaiter().GetResult();
+            }
+        };
+        try
+        {
+            using var sc = cell.Services.CreateScope();
+            var bridge = (ElsaBrainCellBridgeService)sc.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            (await bridge.ExpireParkedRunAsync(rTs.ElsaInstanceId, idleBefore, default))
+                .Should().BeFalse("under-child-locks IsIdleChild recheck expects idle child even with unchanged UpdatedAt");
+        }
+        finally
+        {
+            locks.OnAcquired = null;
+        }
+        (await LoadAsync(cell, rTs.ElsaInstanceId))!.Status.Should().Be(WorkflowStatus.Running);
+        (await LoadAsync(cell, cTs.ElsaInstanceId))!.Status.Should().Be(WorkflowStatus.Running);
+
         // Post-lock root UpdatedAt >= idleBefore recheck: calling ExpireParkedRunAsync directly on a fresh root returns false.
         var fresh = await StartAsync(cell, "lk-single", "run-lk-fresh");
         using (var sc = cell.Services.CreateScope())
@@ -416,7 +492,27 @@ public sealed class BrainCellLockCheckTests
         ok.Ok.Should().BeTrue($"{ok.StatusCode} {ok.Error}");
         (await LoadAsync(cell, r.ElsaInstanceId))!.Status.Should().Be(WorkflowStatus.Finished);
         (await LoadAsync(cell, child.ElsaInstanceId))!.Status.Should().Be(WorkflowStatus.Running,
-            "EndChildLockedAsync must verify child tenant/parent/pool ownership under lock before ending it");
+            "EndChildLockedAsync checks child tenant ownership under lock");
+
+        // 4. Child with mismatched pool under parent -> EndChildLockedAsync skips child while cancelling parent.
+        var rPool = await StartAsync(cell, "lk-root-1", "run-lk-can-pool");
+        var spPool = await NextAsync(cell, "run-lk-can-pool", rPool, "r1");
+        var childPool = ((InternalCellDecision.SpawnSubWorkflows)spPool.Decision).Body.Children.Single();
+        using (var scope = cell.Services.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var cInst = (await store.FindAsync(new WorkflowInstanceFilter { Id = childPool.ElsaInstanceId }))!;
+            cInst.WorkflowState.Properties[ElsaBrainCellBridgeService.PropPool] = "saas";
+            await store.SaveAsync(cInst);
+        }
+        var okPool = await cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
+        {
+            RunId = "run-lk-can-pool", Caller = Caller(CellPool.Desktop), ElsaInstanceId = rPool.ElsaInstanceId,
+        }, default));
+        okPool.Ok.Should().BeTrue($"{okPool.StatusCode} {okPool.Error}");
+        (await LoadAsync(cell, rPool.ElsaInstanceId))!.Status.Should().Be(WorkflowStatus.Finished);
+        (await LoadAsync(cell, childPool.ElsaInstanceId))!.Status.Should().Be(WorkflowStatus.Running,
+            "EndChildLockedAsync checks child pool ownership under lock");
     }
 
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
