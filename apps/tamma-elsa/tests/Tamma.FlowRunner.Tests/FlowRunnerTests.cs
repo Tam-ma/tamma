@@ -755,6 +755,140 @@ public class FlowRunnerTests
     }
 
     [Test]
+    public async Task Delivers_changes_baseline_rule_e_blocks_added_version_when_baseline_not_uniform()
+    {
+        var editSpec = new CatalogFlowSpec
+        {
+            Stages = new() { new() { StageId = "e", Title = "E", Role = "developer", Kind = CatalogStageKinds.Work, AllowedTools = new() { "read", "edit" } } },
+        };
+        var cleanSpec = new CatalogFlowSpec
+        {
+            Stages = new() { new() { StageId = "r", Title = "R", Role = "developer", Kind = CatalogStageKinds.Work, AllowedTools = new() { "read" } } },
+        };
+
+        // Example 1: baseline has 1.0.0 (failing, desktop) + 2.0.0 (only_for_flows: true, desktop).
+        // Adding clean 3.0.0 (directly startable, desktop) must block under rule (e).
+        var baseClosed = Path.Combine(_tmp, "e-closed-base");
+        var headClosed = Path.Combine(_tmp, "e-closed-head");
+        foreach (var root in new[] { baseClosed, headClosed })
+        {
+            var b = Path.Combine(root, "brain");
+            PutFlow(b, "reopen-subflow", "1.0.0", MakeCatalogDefinition("reopen-subflow", "1.0.0", editSpec, pools: new[] { "desktop" }));
+            PutFlow(b, "reopen-subflow", "2.0.0", MakeCatalogDefinition("reopen-subflow", "2.0.0", cleanSpec, asSubflow: true, pools: new[] { "desktop" }));
+            File.WriteAllText(Path.Combine(root, "enabled.json"), """{"brain":{"reopen-subflow":true}}""");
+        }
+        PutFlow(Path.Combine(headClosed, "brain"), "reopen-subflow", "3.0.0",
+            MakeCatalogDefinition("reopen-subflow", "3.0.0", cleanSpec, pools: new[] { "desktop" }));
+
+        var (cClosed, oClosed, eClosed) = await RunAsync("delivers-changes",
+            "--flows", Path.Combine(headClosed, "brain"),
+            "--enabled", Path.Combine(headClosed, "enabled.json"),
+            "--baseline", baseClosed);
+        cClosed.Should().Be(Program.ExitRefused, eClosed);
+        eClosed.Should().Contain("version 3.0.0 was added, and version 2.0.0 was closed for direct starts, so an older version could start again");
+        JsonNode.Parse(oClosed)!["refused"]![0]!["baseline_changes"]!.AsArray()
+            .Select(x => x!.GetValue<string>())
+            .Should().Contain("version 3.0.0 was added, and version 2.0.0 was closed for direct starts, so an older version could start again");
+
+        // Example 2: baseline has 1.0.0 (failing, desktop) + 2.0.0 (saas only).
+        // Adding clean 3.0.0 (desktop) must block under rule (e).
+        var basePools = Path.Combine(_tmp, "e-pools-base");
+        var headPools = Path.Combine(_tmp, "e-pools-head");
+        foreach (var root in new[] { basePools, headPools })
+        {
+            var b = Path.Combine(root, "brain");
+            PutFlow(b, "reopen-pools", "1.0.0", MakeCatalogDefinition("reopen-pools", "1.0.0", editSpec, pools: new[] { "desktop" }));
+            PutFlow(b, "reopen-pools", "2.0.0", MakeCatalogDefinition("reopen-pools", "2.0.0", cleanSpec, pools: new[] { "saas" }));
+            File.WriteAllText(Path.Combine(root, "enabled.json"), """{"brain":{"reopen-pools":true}}""");
+        }
+        PutFlow(Path.Combine(headPools, "brain"), "reopen-pools", "3.0.0",
+            MakeCatalogDefinition("reopen-pools", "3.0.0", cleanSpec, pools: new[] { "desktop" }));
+
+        var (cPools, oPools, ePools) = await RunAsync("delivers-changes",
+            "--flows", Path.Combine(headPools, "brain"),
+            "--enabled", Path.Combine(headPools, "enabled.json"),
+            "--baseline", basePools);
+        cPools.Should().Be(Program.ExitRefused, ePools);
+        ePools.Should().Contain("version 3.0.0 was added, and baseline versions did not share the same pools (1.0.0: desktop, 2.0.0: saas), so an older version could start again");
+        JsonNode.Parse(oPools)!["refused"]![0]!["baseline_changes"]!.AsArray()
+            .Select(x => x!.GetValue<string>())
+            .Should().Contain("version 3.0.0 was added, and baseline versions did not share the same pools (1.0.0: desktop, 2.0.0: saas), so an older version could start again");
+
+        // Transitive (d) + (e): adding a clean version to a started subflow (only_for_flows in baseline) blocks the unchanged parent.
+        var baseTrans = Path.Combine(_tmp, "e-trans-base");
+        var headTrans = Path.Combine(_tmp, "e-trans-head");
+        var parentSpec = new CatalogFlowSpec
+        {
+            Stages = new()
+            {
+                new() { StageId = "prep", Title = "Prep", Role = "developer", Kind = CatalogStageKinds.Work, AllowedTools = new() { "read" } },
+                new() { StageId = "call_sub", Title = "Call", Role = "developer", Kind = CatalogStageKinds.Work, SubFlow = new() { WorkflowId = "child-sub", Version = "1.0.0" }, Routes = SubflowRoutes() },
+            },
+        };
+        foreach (var root in new[] { baseTrans, headTrans })
+        {
+            var b = Path.Combine(root, "brain");
+            PutFlow(b, "child-sub", "1.0.0", MakeCatalogDefinition("child-sub", "1.0.0", editSpec, asSubflow: true));
+            PutFlow(b, "parent-sub", "1.0.0", MakeCatalogDefinition("parent-sub", "1.0.0", parentSpec, new() { ["child-sub"] = "1.0.0" }, minEngine: 10));
+            File.WriteAllText(Path.Combine(root, "enabled.json"), """{"brain":{"parent-sub":true,"child-sub":false}}""");
+        }
+        PutFlow(Path.Combine(headTrans, "brain"), "child-sub", "1.1.0", MakeCatalogDefinition("child-sub", "1.1.0", cleanSpec, asSubflow: true));
+
+        var (cTrans, _, eTrans) = await RunAsync("delivers-changes",
+            "--flows", Path.Combine(headTrans, "brain"),
+            "--enabled", Path.Combine(headTrans, "enabled.json"),
+            "--baseline", baseTrans);
+        cTrans.Should().Be(Program.ExitRefused, eTrans);
+        eTrans.Should().Contain("started flow 'child-sub' version 1.1.0 was added, and version 1.0.0 was closed for direct starts, so an older version could start again");
+
+        // Uniform baseline (all directly startable, identical pool set): adding a clean version stays exit 0.
+        var baseUnif = Path.Combine(_tmp, "e-unif-base");
+        var headUnif = Path.Combine(_tmp, "e-unif-head");
+        foreach (var root in new[] { baseUnif, headUnif })
+        {
+            var b = Path.Combine(root, "brain");
+            PutFlow(b, "uniform-flow", "1.0.0", MakeCatalogDefinition("uniform-flow", "1.0.0", editSpec, pools: new[] { "desktop", "saas" }));
+            PutFlow(b, "uniform-flow", "1.1.0", MakeCatalogDefinition("uniform-flow", "1.1.0", cleanSpec, pools: new[] { "desktop", "saas" }));
+            File.WriteAllText(Path.Combine(root, "enabled.json"), """{"brain":{"uniform-flow":true}}""");
+        }
+        PutFlow(Path.Combine(headUnif, "brain"), "uniform-flow", "1.2.0",
+            MakeCatalogDefinition("uniform-flow", "1.2.0", cleanSpec, pools: new[] { "desktop", "saas" }));
+
+        var (cUnif, _, eUnif) = await RunAsync("delivers-changes",
+            "--flows", Path.Combine(headUnif, "brain"),
+            "--enabled", Path.Combine(headUnif, "enabled.json"),
+            "--baseline", baseUnif);
+        cUnif.Should().Be(Program.ExitOk, eUnif);
+    }
+
+    [Test]
+    public async Task Delivers_changes_prints_both_unknown_and_file_change_reasons_on_stderr()
+    {
+        var root = Path.Combine(_tmp, "both-refused-and-unknown");
+        var brain = Path.Combine(root, "brain");
+        PutFlow(brain, "both-bad", "1.0.0", MakeCatalogDefinition("both-bad", "1.0.0", new CatalogFlowSpec
+        {
+            Stages = new()
+            {
+                new() { StageId = "edit_step", Title = "Edit", Role = "developer", Kind = CatalogStageKinds.Work, AllowedTools = new() { "read", "write", "git_read" } },
+                new() { StageId = "mystery_step", Title = "Mystery", Role = "developer", Kind = CatalogStageKinds.Work, AllowedTools = new() { "read", "cloud_read_nonprod" } },
+            },
+        }));
+        var enPath = Path.Combine(root, "enabled.json");
+        File.WriteAllText(enPath, """{"brain":{"both-bad":true}}""");
+
+        var (code, output, err) = await RunAsync("delivers-changes", "--flows", brain, "--enabled", enPath);
+        code.Should().Be(Program.ExitUnknown);
+        output.Should().NotBeEmpty();
+        err.Should().Contain("FAILING+UNKNOWN both-bad@1.0.0:");
+        err.Should().Contain("unknown: stage mystery_step uses 'cloud_read_nonprod', which is unknown or unsupported");
+        err.Should().Contain("changes files:");
+        err.Should().Contain("stage edit_step uses 'write', which can edit files");
+        err.Should().Contain("stage edit_step uses 'git_read', which allows a shell");
+        err.Should().Contain(BrainFlowDeliveryAudit.MissingCapabilityMessage);
+    }
+
+    [Test]
     public async Task Delivers_changes_reports_distinct_per_pool_results_for_one_dual_pool_version()
     {
         // ONE version (desktop-coding@1.0.0, pools: desktop + saas) with a refusalRoute to requirement-question@^1.0.0:

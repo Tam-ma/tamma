@@ -183,16 +183,30 @@ public static class Program
                         r.Unknown,
                         baselineChanges));
 
-                    var label = hasUnknown
-                        ? (blocking ? "UNKNOWN" : "UNKNOWN (existing in baseline, non-blocking)")
-                        : (blocking ? "FAILING" : "FAILING (existing in baseline, non-blocking)");
+                    var knownFileChanges = r.ChangesFiles
+                        .Where(c => c.Reason != BrainFlowDeliveryAudit.FileChangeReasons.Unknown)
+                        .ToList();
+                    var hasKnownFileChange = knownFileChanges.Count > 0;
+                    var suffix = blocking ? string.Empty : " (existing in baseline, non-blocking)";
+                    var label = hasUnknown && hasKnownFileChange
+                        ? $"FAILING+UNKNOWN{suffix}"
+                        : hasUnknown ? $"UNKNOWN{suffix}" : $"FAILING{suffix}";
 
-                    var causeList = hasUnknown
-                        ? r.Unknown.Select(BrainFlowDeliveryAudit.DescribeUnknown)
-                            .Concat(r.ChangesFiles.Where(c => c.Reason != BrainFlowDeliveryAudit.FileChangeReasons.Unknown)
-                                .Select(BrainFlowDeliveryAudit.DescribeFileChange))
-                        : r.ChangesFiles.Select(BrainFlowDeliveryAudit.DescribeFileChange);
-                    var causes = string.Join("; ", causeList);
+                    string causes;
+                    if (hasUnknown && hasKnownFileChange)
+                    {
+                        var unkText = string.Join("; ", r.Unknown.Select(BrainFlowDeliveryAudit.DescribeUnknown));
+                        var fcText = string.Join("; ", knownFileChanges.Select(BrainFlowDeliveryAudit.DescribeFileChange));
+                        causes = $"unknown: {unkText}; changes files: {fcText}";
+                    }
+                    else if (hasUnknown)
+                    {
+                        causes = string.Join("; ", r.Unknown.Select(BrainFlowDeliveryAudit.DescribeUnknown));
+                    }
+                    else
+                    {
+                        causes = string.Join("; ", knownFileChanges.Select(BrainFlowDeliveryAudit.DescribeFileChange));
+                    }
                     var baselineSuffix = baseline is not null && baselineChanges.Count > 0
                         ? $" Change compared with baseline: {string.Join("; ", baselineChanges)}."
                         : string.Empty;

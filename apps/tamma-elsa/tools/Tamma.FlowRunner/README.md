@@ -79,10 +79,12 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
   strict reader), a refused or unknown version `V` of an enabled flow is non-blocking only when:
   (a) the flow was enabled in the baseline too;
   (b) `V` exists in the baseline, byte-identical, with the same prompts and effective started-child pins;
-  (c) every baseline version of that flow still exists byte-identical with the same prompts and effective pins (adding new versions is allowed; removing or modifying any baseline version blocks);
-  (d) for every flow `V` can start transitively, its enabled state matches the baseline and (c) holds for it as well.
+  (c) every baseline version of that flow still exists byte-identical with the same prompts and effective pins (removing or modifying any baseline version blocks);
+  (d) for every flow `V` can start transitively, its enabled state matches the baseline and (c) and (e) hold for it as well;
+  (e) if versions were added to the flow (or a transitively started flow), every baseline version of that flow is directly startable (none is `only_for_flows`) and all baseline versions share an identical pool set.
   Otherwise it blocks (exit `3` for unknown, exit `4` for refused), naming what changed compared
-  with the baseline on stderr and in `baseline_changes`. Existing baseline findings are still
+  with the baseline on stderr and in `baseline_changes`. When a flow version is both refused for
+  known file changes and contains unknown entries, stderr prints both reasons (`FAILING+UNKNOWN`). Existing baseline findings are still
   printed on stderr and recorded in JSON with `blocking: false`. Without `--baseline`, every
   refused or unknown version of an enabled flow blocks.
   CI must check out `--baseline <dir>` from the repository's `main` branch and pin the
