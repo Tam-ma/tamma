@@ -1,5 +1,8 @@
 using System.Text.Json;
 using Elsa.Workflows;
+using Elsa.Workflows.Management.Entities;
+using Elsa.Workflows.Runtime.Entities;
+using Elsa.Workflows.State;
 using FluentAssertions;
 using NUnit.Framework;
 using Tamma.Activities.BrainCell;
@@ -103,6 +106,9 @@ public sealed class IdleRulesComparisonTests
         foreach (var state in states)
         {
             var baseState = baseline.States.Single(s => s.Name == state.Name);
+            baseState.Operations.Select(o => o.Operation).Should().Equal(
+                state.Operations,
+                $"baseline operations for {state.Name} must match fixture operations");
             foreach (var baseOp in baseState.Operations)
             {
                 var currentOp = await host.RunOperationAsync(state, baseOp.Operation);
@@ -188,46 +194,33 @@ public sealed class IdleRulesComparisonTests
         states.Count.Should().BeGreaterThanOrEqualTo(500, "random comparison covers at least 500 seeded states");
         baseline.States.Should().HaveCount(states.Count);
 
-        var labeledCounts = RequiredRandomFeatures.ToDictionary(f => f, _ => 0, StringComparer.Ordinal);
-        var exercisedCounts = RequiredRandomFeatures.ToDictionary(f => f, _ => 0, StringComparer.Ordinal);
-        foreach (var st in states)
-        {
-            foreach (var f in RequiredRandomFeatures)
-            {
-                if (st.Features.Contains(f, StringComparer.Ordinal))
-                    labeledCounts[f]++;
-                if (IsFeatureExercisedByStateAndOps(st, f))
-                    exercisedCounts[f]++;
-            }
-        }
-
-        TestContext.Out.WriteLine("| Feature / Pair | Labeled | Exercised |");
-        TestContext.Out.WriteLine("| --- | ---: | ---: |");
-        foreach (var feat in RequiredRandomFeatures)
-            TestContext.Out.WriteLine($"| `{feat}` | {labeledCounts[feat]} | {exercisedCounts[feat]} |");
-
-        var missingFeatures = exercisedCounts.Where(kv => kv.Value == 0).Select(kv => kv.Key).ToList();
-        missingFeatures.Should().BeEmpty("every tracked feature and pair must be exercised by its actual state content and operations");
-
         var violations = new List<string>();
         var boundaryDiffs = new List<EngineBoundaryDifference>();
         var totalOps = 0;
         var controlsEndedInBoth = 0;
+        var replayedOpsByState = new Dictionary<string, List<string>>(StringComparer.Ordinal);
 
         await using var host = new ReplayHost();
         foreach (var state in states)
         {
             var baseState = baseline.States.Single(s => s.Name == state.Name);
+            baseState.Operations.Select(o => o.Operation).Should().Equal(
+                state.Operations,
+                $"baseline operations for {state.Name} must match fixture operations");
+
             var stateViolations = new List<string>();
+            var replayedOps = new List<string>(baseState.Operations.Count);
             foreach (var baseOp in baseState.Operations)
             {
                 totalOps++;
                 var currentOp = await host.RunOperationAsync(state, baseOp.Operation);
+                replayedOps.Add(baseOp.Operation);
                 CompareOperationStrict(state, baseOp, currentOp, stateViolations, boundaryDiffs);
 
                 if ((baseOp.Ended.Count > 0 || baseOp.DeletedIds.Count > 0) && stateViolations.Count == 0)
                     controlsEndedInBoth++;
             }
+            replayedOpsByState[state.Name] = replayedOps;
 
             if (stateViolations.Count > 0)
             {
@@ -238,6 +231,16 @@ public sealed class IdleRulesComparisonTests
             }
         }
 
+        var (labeledCounts, exercisedCounts) = CountRandomFeaturesFromReplayedOps(states, replayedOpsByState);
+
+        TestContext.Out.WriteLine("| Feature / Pair | Labeled | Exercised |");
+        TestContext.Out.WriteLine("| --- | ---: | ---: |");
+        foreach (var feat in RequiredRandomFeatures)
+            TestContext.Out.WriteLine($"| `{feat}` | {labeledCounts[feat]} | {exercisedCounts[feat]} |");
+
+        var missingFeatures = exercisedCounts.Where(kv => kv.Value == 0).Select(kv => kv.Key).ToList();
+        missingFeatures.Should().BeEmpty("every tracked feature and pair must be exercised by its replayed operations");
+
         TestContext.Out.WriteLine();
         TestContext.Out.WriteLine($"Evaluated {states.Count} seeded random states ({totalOps} operations); {controlsEndedInBoth} non-empty operations matched identically; {boundaryDiffs.Count} engine-boundary (>27) difference(s).");
 
@@ -247,6 +250,117 @@ public sealed class IdleRulesComparisonTests
         controlsEndedInBoth.Should().BeGreaterThan(50, "random suite exercises closing and deleting paths in both versions");
         boundaryDiffs.Should().BeEmpty("random states use engine <= 27 and match 7b9904a13 with zero differences");
         violations.Should().BeEmpty($"Found {violations.Count} violation(s):{Environment.NewLine}{string.Join(Environment.NewLine, violations.Take(40))}");
+    }
+
+    [Test]
+    public async Task RandomBaselineValidation_RejectsRemovedBaselineOperations()
+    {
+        var dir = Path.Combine(TestContext.CurrentContext.TestDirectory, "BrainCell", "Fixtures", "IdleRules");
+        var states = await ReadGzipJsonAsync<StateFixture>(Path.Combine(dir, "random-states.json.gz"));
+        var baseline = await ReadGzipJsonObjectAsync<BaselineDocument>(Path.Combine(dir, "random-baseline-7b9904a13.json.gz"));
+
+        var withoutPersonCancel = baseline with
+        {
+            States = baseline.States
+                .Select(s => s with
+                {
+                    Operations = s.Operations.Where(o => !string.Equals(o.Operation, "person_cancel", StringComparison.Ordinal)).ToList(),
+                })
+                .ToList(),
+        };
+
+        // 1. Fixture vs baseline operation-list equality catches removed baseline operations.
+        Action checkOpLists = () =>
+        {
+            foreach (var state in states)
+            {
+                var baseState = withoutPersonCancel.States.Single(s => s.Name == state.Name);
+                baseState.Operations.Select(o => o.Operation).Should().Equal(state.Operations);
+            }
+        };
+        checkOpLists.Should().Throw<AssertionException>();
+
+        // 2. Counting features strictly from the baseline's actually replayed operations also reports missing pairs.
+        var replayed = withoutPersonCancel.States.ToDictionary(
+            s => s.Name,
+            s => s.Operations.Select(o => o.Operation).ToList(),
+            StringComparer.Ordinal);
+        var (_, exercised) = CountRandomFeaturesFromReplayedOps(states, replayed);
+        exercised["pair_pending_input_with_person_cancel"].Should().Be(0);
+        exercised["pair_unreadable_row_with_person_cancel"].Should().Be(0);
+        exercised["pair_finished_middle_with_person_cancel"].Should().Be(0);
+    }
+
+    [Test]
+    public async Task BookmarkSnapshot_RejectsMismatchedNewStoredBookmark()
+    {
+        var dir = Path.Combine(TestContext.CurrentContext.TestDirectory, "BrainCell", "Fixtures", "IdleRules");
+        var states = JsonSerializer.Deserialize<List<StateFixture>>(
+            await System.IO.File.ReadAllTextAsync(Path.Combine(dir, "states.json")), FixtureJson)!;
+        var fixture = states.Single(s => s.Name == "control_single_over_limit");
+        var row = fixture.Instances.Single();
+
+        var remaining = new Dictionary<string, WorkflowInstance>(StringComparer.Ordinal)
+        {
+            [row.Id] = new WorkflowInstance
+            {
+                Id = row.Id,
+                DefinitionId = row.DefinitionId,
+                DefinitionVersionId = row.DefinitionVersionId,
+                Version = row.Version,
+                Status = row.Status,
+                SubStatus = row.SubStatus,
+                CreatedAt = row.CreatedAt,
+                UpdatedAt = row.UpdatedAt,
+                WorkflowState = new WorkflowState
+                {
+                    Id = row.Id,
+                    DefinitionId = row.DefinitionId,
+                    DefinitionVersionId = row.DefinitionVersionId,
+                    DefinitionVersion = row.Version,
+                    Status = row.Status,
+                    SubStatus = row.SubStatus,
+                },
+            },
+        };
+
+        var mismatched = new List<StoredBookmark>
+        {
+            new()
+            {
+                Id = "wrong",
+                Name = "tamma-brain-step",
+                Hash = "h",
+                WorkflowInstanceId = row.Id,
+                ActivityInstanceId = null,
+                CorrelationId = row.CorrelationId,
+                CreatedAt = fixture.Now,
+            },
+        };
+
+        Action act = () => ReplayHost.ValidateAndSnapshotBookmarks(fixture, remaining, mismatched);
+        act.Should().Throw<InvalidOperationException>()
+            .WithMessage("*wrong*");
+    }
+
+    private static (Dictionary<string, int> Labeled, Dictionary<string, int> Exercised) CountRandomFeaturesFromReplayedOps(
+        List<StateFixture> states,
+        Dictionary<string, List<string>> replayedOpsByState)
+    {
+        var labeledCounts = RequiredRandomFeatures.ToDictionary(f => f, _ => 0, StringComparer.Ordinal);
+        var exercisedCounts = RequiredRandomFeatures.ToDictionary(f => f, _ => 0, StringComparer.Ordinal);
+        foreach (var st in states)
+        {
+            var ops = replayedOpsByState[st.Name];
+            foreach (var f in RequiredRandomFeatures)
+            {
+                if (st.Features.Contains(f, StringComparer.Ordinal))
+                    labeledCounts[f]++;
+                if (IsFeatureExercisedByStateAndOps(st, ops, f))
+                    exercisedCounts[f]++;
+            }
+        }
+        return (labeledCounts, exercisedCounts);
     }
 
     // ── Exact engine-boundary fixture content & outcome verification ──
@@ -395,7 +509,8 @@ public sealed class IdleRulesComparisonTests
     }
 
     private static bool OutcomesEqual(OperationOutcome a, OperationOutcome b)
-        => string.Equals(a.ErrorType, b.ErrorType, StringComparison.Ordinal)
+        => string.Equals(a.Operation, b.Operation, StringComparison.Ordinal)
+           && string.Equals(a.ErrorType, b.ErrorType, StringComparison.Ordinal)
            && a.ClientStatusCode == b.ClientStatusCode
            && string.Equals(a.ClientError, b.ClientError, StringComparison.Ordinal)
            && string.Equals(a.ClientDecision, b.ClientDecision, StringComparison.Ordinal)
@@ -415,6 +530,9 @@ public sealed class IdleRulesComparisonTests
         OperationOutcome actual,
         List<string> violations)
     {
+        if (!string.Equals(expected.Operation, actual.Operation, StringComparison.Ordinal))
+            violations.Add($"{stateName}/{operation}: Operation {expectedLabel}='{expected.Operation}' != current='{actual.Operation}'");
+
         if (!string.Equals(expected.ErrorType, actual.ErrorType, StringComparison.Ordinal))
             violations.Add($"{stateName}/{operation}: ErrorType {expectedLabel}='{expected.ErrorType ?? "none"}' != current='{actual.ErrorType ?? "none"}'");
 
@@ -465,9 +583,8 @@ public sealed class IdleRulesComparisonTests
 
     // ── Content- and operation-verified feature coverage ──
 
-    private static bool IsFeatureExercisedByStateAndOps(StateFixture st, string feature)
+    private static bool IsFeatureExercisedByStateAndOps(StateFixture st, IReadOnlyList<string> ops, string feature)
     {
-        var ops = st.Operations;
         var hasIdle = ops.Contains("idle_sweep", StringComparer.Ordinal) || ops.Contains("startup_recovery", StringComparer.Ordinal);
         var hasRetention = ops.Contains("retention_sweep", StringComparer.Ordinal);
         var hasCancel = ops.Contains("person_cancel", StringComparer.Ordinal);
@@ -658,7 +775,7 @@ public sealed class IdleRulesComparisonTests
         => "{" + string.Join(", ", map.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{kv.Key}:{kv.Value}")) + "}";
 
     private static string FormatBookmarks(List<BookmarkRowSnapshot> bms)
-        => string.Join("; ", bms.Select(b => $"{b.WorkflowInstanceId}:{b.Id}:{b.ActivityTypeName}:{b.Hash}:{b.ActivityInstanceId}:{b.CorrelationId}:{b.PayloadJson}:{b.MetadataJson}"));
+        => string.Join("; ", bms.Select(b => $"{b.WorkflowInstanceId}:{b.Id}:{b.Name}:{b.ActivityTypeName}:{b.Hash}:{b.ActivityInstanceId}:{b.CorrelationId}:{b.PayloadJson}:{b.MetadataJson}:{b.CreatedAt:O}"));
 
     private static string FormatClaims(List<ClaimRowSnapshot> claims)
         => string.Join("; ", claims.Select(c => $"{c.InstanceId}:g={c.Generation}:bm={c.ClaimedBookmarkId}:in={(c.ClaimedInputJson is null ? "null" : c.ClaimedInputJson.Length.ToString())}:at={c.UpdatedAt:O}"));

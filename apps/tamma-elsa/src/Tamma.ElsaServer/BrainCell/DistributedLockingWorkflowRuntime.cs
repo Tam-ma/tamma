@@ -71,8 +71,8 @@ public static class WorkflowInstanceLock
 
     /// <summary>
     /// True when <paramref name="provider"/> provides real locking. Elsa's
-    /// <see cref="NoopDistributedSynchronizationProvider"/> hands out handles that lock nothing, so treating
-    /// it as present would silently bypass <see cref="BrainCellInstanceLocks"/>.
+    /// <see cref="NoopDistributedSynchronizationProvider"/> hands out no-op handles, so
+    /// <see cref="RunAsync"/> uses the local instance-lock fallback for this provider.
     /// </summary>
     public static bool IsEffectiveDistributedLock(IDistributedLockProvider? provider)
         => provider is not null and not NoopDistributedSynchronizationProvider;

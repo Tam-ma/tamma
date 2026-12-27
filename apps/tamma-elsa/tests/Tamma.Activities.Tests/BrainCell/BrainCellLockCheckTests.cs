@@ -333,7 +333,7 @@ public sealed class BrainCellLockCheckTests
         (await LoadAsync(cell, child.ElsaInstanceId))!.Status.Should().Be(WorkflowStatus.Running,
             "CanClaimOrReplayBookmarkAsync pre-check must prevent closing children when parent bookmark cannot be claimed");
 
-        // 3. Two children where second's bookmark is gone -> checkOnly pre-check leaves FIRST child Running!
+        // 3. Two children where second's bookmark is gone -> checkOnly pre-check keeps first child Running.
         var r2 = await StartAsync(cell, "lk-root-2", "run-lk-ce2");
         var sp2 = await NextAsync(cell, "run-lk-ce2", r2, "prep",
             new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer, Targets = 2 });
@@ -453,7 +453,7 @@ public sealed class BrainCellLockCheckTests
         var sp = await NextAsync(cell, "run-lk-can", r, "r1");
         var child = ((InternalCellDecision.SpawnSubWorkflows)sp.Decision).Body.Children.Single();
 
-        // 1. Root lock held -> CancelAsync returns 503 and leaves root & child Running.
+        // 1. Root lock held -> CancelAsync returns 503 and keeps root and child Running.
         locks.Hold(r.ElsaInstanceId);
         var busyRoot = await cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
         {
@@ -464,7 +464,7 @@ public sealed class BrainCellLockCheckTests
         (await LoadAsync(cell, r.ElsaInstanceId))!.Status.Should().Be(WorkflowStatus.Running);
         (await LoadAsync(cell, child.ElsaInstanceId))!.Status.Should().Be(WorkflowStatus.Running);
 
-        // 2. Child lock held -> CancelAsync returns 503 and leaves child & root Running.
+        // 2. Child lock held -> CancelAsync returns 503 and keeps child and root Running.
         locks.Clear();
         locks.Hold(child.ElsaInstanceId);
         var busyChild = await cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest

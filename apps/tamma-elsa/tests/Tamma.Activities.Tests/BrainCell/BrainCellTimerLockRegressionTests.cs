@@ -305,7 +305,7 @@ public class BrainCellTimerLockRegressionTests
     [TestCase(false)]
     [TestCase(true)]
     [Category(ElsaRuntimeHarness.Category)]
-    public async Task Bridge_and_DelayFor_retry_timer_share_instance_lock_so_ContinueAsync_never_overwrites_timer_wakeup(
+    public async Task Bridge_and_DelayFor_retry_timer_serialize_on_the_same_instance_lock(
         bool useNoopDistributedLock)
     {
         var flow = SampleSubFlows.File("sample-lock-race", """
@@ -398,10 +398,7 @@ public class BrainCellTimerLockRegressionTests
         }
         paused.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>();
 
-        // Hold the exact local instance lock while the 1-second DelayFor timer fires, and ALSO run ContinueAsync
-        // while the lock is held. If ContinueAsync ignores BrainCellInstanceLocks (e.g. via NoopDistributedSynchronizationProvider
-        // or a different lock provider than DistributedLockingWorkflowRuntime), ContinueAsync returns immediately
-        // instead of waiting for the lock — proving the bridge and timer do not share a lock.
+        // Verify that both operations wait for the same instance lock.
         var localLocks = sp.GetRequiredService<BrainCellInstanceLocks>();
         var lockKey = WorkflowInstanceLock.KeyForInstance(start.ElsaInstanceId);
         Task<BrainCellResult<InternalCellDirectiveResponse>> continueTask;

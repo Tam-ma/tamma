@@ -308,7 +308,7 @@ public class CatalogNestedSubFlowRealKillTests
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
-        // Conflicting "decline" cannot overwrite the accepted "approve"; stored "approve" advances leaf to leaf_done!
+        // Compare the conflicting response and the next stage after approval.
         var conflict = await client2.RespondAsync(RespondReq(NestedCaller, runId, stack.LeafAtAsk, stack.LeafWait.WaitId, "decline"));
         (conflict.StatusCode, conflict.ErrorCode).Should().Be((409, "not_awaiting_human"));
 

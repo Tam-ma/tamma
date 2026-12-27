@@ -113,12 +113,14 @@ public sealed class IdleRulesBaselineRecorderTests
     internal sealed record BookmarkRowSnapshot(
         string Id,
         string WorkflowInstanceId,
+        string Name,
         string ActivityTypeName,
         string Hash,
         string? ActivityInstanceId,
         string? CorrelationId,
         string? PayloadJson,
-        string? MetadataJson);
+        string? MetadataJson,
+        DateTimeOffset? CreatedAt);
 
     internal sealed record ClaimRowSnapshot(
         string InstanceId,
@@ -460,31 +462,123 @@ public sealed class IdleRulesBaselineRecorderTests
             }
 
             var bmStore = scope.ServiceProvider.GetRequiredService<IBookmarkStore>();
-            var origBookmarkIds = fixture.Bookmarks.Select(b => b.Id).ToHashSet(StringComparer.Ordinal);
-            var bookmarks = (await bmStore.FindManyAsync(new BookmarkFilter()))
-                .Select(b =>
-                {
-                    var isOrig = origBookmarkIds.Contains(b.Id);
-                    return new BookmarkRowSnapshot(
-                        Id: isOrig ? b.Id : "<new>",
-                        WorkflowInstanceId: b.WorkflowInstanceId,
-                        ActivityTypeName: b.ActivityTypeName,
-                        Hash: b.Hash,
-                        ActivityInstanceId: isOrig ? b.ActivityInstanceId : "<new>",
-                        CorrelationId: b.CorrelationId,
-                        PayloadJson: b.Payload is null ? null : JsonSerializer.Serialize(b.Payload),
-                        MetadataJson: b.Metadata is null ? null : JsonSerializer.Serialize(b.Metadata));
-                })
-                .OrderBy(b => b.WorkflowInstanceId, StringComparer.Ordinal)
-                .ThenBy(b => b.Id, StringComparer.Ordinal)
-                .ThenBy(b => b.ActivityTypeName, StringComparer.Ordinal)
-                .ThenBy(b => b.Hash, StringComparer.Ordinal)
-                .ThenBy(b => b.ActivityInstanceId, StringComparer.Ordinal)
-                .ToList();
+            var storedBookmarks = (await bmStore.FindManyAsync(new BookmarkFilter())).ToList();
+            var bookmarks = ValidateAndSnapshotBookmarks(fixture, remaining, storedBookmarks);
 
             var claims = SnapshotClaims(slot.ClaimFence);
 
             return new OperationOutcome(operation, ended, deletedIds, createdIds, errorType, clientStatus, clientError, clientDecision, finalStates, emittedEvents, bookmarks, claims);
+        }
+
+        internal static List<BookmarkRowSnapshot> ValidateAndSnapshotBookmarks(
+            StateFixture fixture,
+            IReadOnlyDictionary<string, WorkflowInstance> remaining,
+            IReadOnlyList<StoredBookmark> storedBookmarks)
+        {
+            var origBookmarkIds = fixture.Bookmarks.Select(b => b.Id).ToHashSet(StringComparer.Ordinal);
+            var origActivityInstanceIds = fixture.Bookmarks
+                .Where(b => !string.IsNullOrEmpty(b.ActivityInstanceId))
+                .Select(b => b.ActivityInstanceId!)
+                .ToHashSet(StringComparer.Ordinal);
+
+            // Validate every newly created bookmark against its workflow state, directive, and activity
+            // execution context before normalizing generated ids, and preserve the activity-instance relation.
+            var newBookmarkMatches = new Dictionary<StoredBookmark, (string? NodeKey, string RawActivityInstanceId)>();
+            foreach (var b in storedBookmarks)
+            {
+                if (origBookmarkIds.Contains(b.Id))
+                    continue;
+
+                if (!remaining.TryGetValue(b.WorkflowInstanceId, out var inst))
+                    throw new InvalidOperationException(
+                        $"Stored bookmark '{b.Id}' references missing workflow instance '{b.WorkflowInstanceId}'.");
+
+                var wsBm = inst.WorkflowState.Bookmarks.FirstOrDefault(x => string.Equals(x.Id, b.Id, StringComparison.Ordinal));
+                if (wsBm is null)
+                    throw new InvalidOperationException(
+                        $"New stored bookmark '{b.Id}' for instance '{b.WorkflowInstanceId}' does not match any bookmark in WorkflowState.Bookmarks.");
+
+                if (string.IsNullOrEmpty(b.ActivityInstanceId))
+                    throw new InvalidOperationException(
+                        $"New stored bookmark '{b.Id}' for instance '{b.WorkflowInstanceId}' has no ActivityInstanceId.");
+
+                if (!string.Equals(wsBm.ActivityInstanceId, b.ActivityInstanceId, StringComparison.Ordinal))
+                    throw new InvalidOperationException(
+                        $"New stored bookmark '{b.Id}' for instance '{b.WorkflowInstanceId}' ActivityInstanceId '{b.ActivityInstanceId}' does not match WorkflowState bookmark ActivityInstanceId '{wsBm.ActivityInstanceId}'.");
+
+                if (!inst.WorkflowState.ActivityExecutionContexts.Any(aec => string.Equals(aec.Id, b.ActivityInstanceId, StringComparison.Ordinal)))
+                    throw new InvalidOperationException(
+                        $"New stored bookmark '{b.Id}' for instance '{b.WorkflowInstanceId}' ActivityInstanceId '{b.ActivityInstanceId}' does not match any ActivityExecutionContext.");
+
+                if (!string.Equals(wsBm.Name, b.Name, StringComparison.Ordinal)
+                    || !string.Equals(wsBm.Hash, b.Hash, StringComparison.Ordinal))
+                    throw new InvalidOperationException(
+                        $"New stored bookmark '{b.Id}' for instance '{b.WorkflowInstanceId}' Name/Hash ('{b.Name}'/'{b.Hash}') does not match WorkflowState bookmark ('{wsBm.Name}'/'{wsBm.Hash}').");
+
+                if (!string.Equals(b.Name, "Elsa.Delay", StringComparison.Ordinal))
+                {
+                    var dir = inst.WorkflowState.Properties.TryGetValue(DesktopStepMailbox.DirectiveProperty, out var rawDir)
+                        ? DesktopStepMailbox.Read(rawDir)
+                        : null;
+                    if (dir is null || !string.Equals(dir.BookmarkId, b.Id, StringComparison.Ordinal))
+                        throw new InvalidOperationException(
+                            $"New stored bookmark '{b.Id}' for instance '{b.WorkflowInstanceId}' does not match directive BookmarkId '{dir?.BookmarkId ?? "<null>"}'.");
+                }
+
+                var nodeKey = wsBm.ActivityNodeId ?? wsBm.ActivityId ?? b.Name;
+                newBookmarkMatches[b] = (nodeKey, b.ActivityInstanceId);
+            }
+
+            // Build deterministic per-workflow relation tokens for new ActivityInstanceIds so co-reference
+            // and activity-node identity are preserved across runs.
+            var newAecTokens = new Dictionary<(string WorkflowInstanceId, string RawAecId), string>();
+            foreach (var grp in newBookmarkMatches
+                         .GroupBy(kv => kv.Key.WorkflowInstanceId, StringComparer.Ordinal)
+                         .OrderBy(g => g.Key, StringComparer.Ordinal))
+            {
+                var nextIdx = 0;
+                foreach (var kv in grp
+                             .OrderBy(x => x.Value.NodeKey, StringComparer.Ordinal)
+                             .ThenBy(x => x.Key.Name, StringComparer.Ordinal)
+                             .ThenBy(x => x.Key.Hash, StringComparer.Ordinal)
+                             .ThenBy(x => x.Key.CorrelationId, StringComparer.Ordinal))
+                {
+                    var rawAec = kv.Value.RawActivityInstanceId;
+                    var mapKey = (grp.Key, rawAec);
+                    if (newAecTokens.ContainsKey(mapKey))
+                        continue;
+                    newAecTokens[mapKey] = origActivityInstanceIds.Contains(rawAec)
+                        ? rawAec
+                        : $"<new-aec:{kv.Value.NodeKey}#{nextIdx++}>";
+                }
+            }
+
+            return storedBookmarks
+                .Select(b =>
+                {
+                    var isOrig = origBookmarkIds.Contains(b.Id);
+                    var actInstId = isOrig
+                        ? b.ActivityInstanceId
+                        : newAecTokens[(b.WorkflowInstanceId, b.ActivityInstanceId!)];
+                    return new BookmarkRowSnapshot(
+                        Id: isOrig ? b.Id : "<new>",
+                        WorkflowInstanceId: b.WorkflowInstanceId,
+                        Name: b.Name,
+                        ActivityTypeName: b.ActivityTypeName,
+                        Hash: b.Hash,
+                        ActivityInstanceId: actInstId,
+                        CorrelationId: b.CorrelationId,
+                        PayloadJson: b.Payload is null ? null : JsonSerializer.Serialize(b.Payload),
+                        MetadataJson: b.Metadata is null ? null : JsonSerializer.Serialize(b.Metadata),
+                        CreatedAt: isOrig ? b.CreatedAt : null);
+                })
+                .OrderBy(b => b.WorkflowInstanceId, StringComparer.Ordinal)
+                .ThenBy(b => b.Id, StringComparer.Ordinal)
+                .ThenBy(b => b.Name, StringComparer.Ordinal)
+                .ThenBy(b => b.ActivityTypeName, StringComparer.Ordinal)
+                .ThenBy(b => b.Hash, StringComparer.Ordinal)
+                .ThenBy(b => b.ActivityInstanceId, StringComparer.Ordinal)
+                .ToList();
         }
 
         private static async Task RunRealStartupServiceOnceAsync(PoolSlot slot, CellPool pool, StateFixture fixture)
@@ -571,7 +665,7 @@ public sealed class IdleRulesBaselineRecorderTests
                 await bmStore.SaveAsync(new StoredBookmark
                 {
                     Id = bm.Id,
-                    ActivityTypeName = bm.ActivityTypeName,
+                    Name = bm.ActivityTypeName,
                     Hash = bm.Hash,
                     WorkflowInstanceId = bm.WorkflowInstanceId,
                     ActivityInstanceId = bm.ActivityInstanceId,
@@ -754,9 +848,23 @@ public sealed class IdleRulesBaselineRecorderTests
             Assert.Ignore("Set IDLE_RULES_RECORD_DIR to record baselines.");
 
         Directory.CreateDirectory(outDir);
-        var templates = await CaptureTemplatesAsync();
-        var handPicked = BuildHandPickedStates(templates);
-        var randomStates = BuildRandomStates(templates, count: 550);
+        var replayExisting = string.Equals(
+            Environment.GetEnvironmentVariable("IDLE_RULES_REPLAY_EXISTING"), "1", StringComparison.Ordinal);
+
+        List<StateFixture> handPicked;
+        List<StateFixture> randomStates;
+        if (replayExisting)
+        {
+            handPicked = JsonSerializer.Deserialize<List<StateFixture>>(
+                await System.IO.File.ReadAllTextAsync(Path.Combine(outDir, "states.json")), FixtureJson)!;
+            randomStates = await ReadGzipJsonAsync<StateFixture>(Path.Combine(outDir, "random-states.json.gz"));
+        }
+        else
+        {
+            var templates = await CaptureTemplatesAsync();
+            handPicked = BuildHandPickedStates(templates);
+            randomStates = BuildRandomStates(templates, count: 550);
+        }
 
         await using var host = new ReplayHost();
         var handBaseline = new List<BaselineStateRecord>(handPicked.Count);
@@ -777,9 +885,14 @@ public sealed class IdleRulesBaselineRecorderTests
             rndBaseline.Add(new BaselineStateRecord(state.Name, state.Seed, state.IsControl, ops));
         }
 
-        await System.IO.File.WriteAllTextAsync(
-            Path.Combine(outDir, "states.json"),
-            JsonSerializer.Serialize(handPicked, PrettyFixtureJson));
+        if (!replayExisting)
+        {
+            await System.IO.File.WriteAllTextAsync(
+                Path.Combine(outDir, "states.json"),
+                JsonSerializer.Serialize(handPicked, PrettyFixtureJson));
+            await WriteGzipJsonAsync(Path.Combine(outDir, "random-states.json.gz"), randomStates);
+        }
+
         await System.IO.File.WriteAllTextAsync(
             Path.Combine(outDir, "baseline-7b9904a13.json"),
             JsonSerializer.Serialize(new BaselineDocument(
@@ -787,7 +900,6 @@ public sealed class IdleRulesBaselineRecorderTests
                 "Recorded directly from commit 7b9904a13 using IdleRulesBaselineRecorderTests.Record_7b9904a13_Baselines with deterministic (UpdatedAt, Id) tie-breaking.",
                 handBaseline), PrettyFixtureJson));
 
-        await WriteGzipJsonAsync(Path.Combine(outDir, "random-states.json.gz"), randomStates);
         await WriteGzipJsonAsync(Path.Combine(outDir, "random-baseline-7b9904a13.json.gz"), new BaselineDocument(
             "7b9904a13ccd3f97ef3648b87f1e6db6c467d0d9",
             "550 seeded random states (seeds 1..550) recorded directly from commit 7b9904a13 using IdleRulesBaselineRecorderTests.Record_7b9904a13_Baselines.",
@@ -1876,7 +1988,7 @@ public sealed class IdleRulesBaselineRecorderTests
             list.Add(MakeFixture("engine_30_boundary", c, stdOps, includeClientExpiry: true));
         }
 
-        // 65. Cancel with an accepted, unprocessed action report stored on the claim
+        // 65. Cancel with a pending action receipt.
         {
             var c = CloneTemplate(t["desktop:single_push"], "hp65", "run-hp65");
             AgeTree(c, BaseNow.AddHours(-4), BaseNow.AddHours(-2));

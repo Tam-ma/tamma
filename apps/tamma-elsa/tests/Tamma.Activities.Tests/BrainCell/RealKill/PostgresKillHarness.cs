@@ -1813,7 +1813,7 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
             {
                 actualResumes.Should().ContainSingle(
                     x => x.WaitId == exp.WaitId && x.Choice == exp.Choice.ToLowerInvariant() && x.By == exp.By,
-                    "accepted wait_id, choice, and author must be preserved in the ledger");
+                    "ledger records the expected wait_id, choice, and author");
             }
         }
 
