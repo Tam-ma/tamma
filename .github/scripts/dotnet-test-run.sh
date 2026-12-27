@@ -40,6 +40,8 @@ rc=0
 failed=""
 hang_timeout="${BLAME_HANG_TIMEOUT:-5m}"
 
+# Called by the trap below.
+# shellcheck disable=SC2329
 dump_active_on_signal() {
   echo "==== INTERRUPTED / CANCELLED — DIAGNOSTICS ===="
   for f in "$logs"/*.log; do
