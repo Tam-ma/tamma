@@ -303,34 +303,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private static ChecksWait? ChecksWaitOf(DesktopStepDirective directive)
     {
         if (directive is not { Kind: DesktopDirectiveKinds.Execute, StepJson: { } step } || !step.Contains(CatalogCalls.PrChecksWait, StringComparison.Ordinal)) return null;
-        try
+        using var doc = JsonDocument.Parse(step);
+        if (!doc.RootElement.TryGetProperty("exact_calls", out var calls)) return null;
+        foreach (var call in calls.EnumerateArray())
         {
-            using var doc = JsonDocument.Parse(step);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object
-                || !doc.RootElement.TryGetProperty("exact_calls", out var calls)
-                || calls.ValueKind != JsonValueKind.Array)
-                return null;
-            foreach (var call in calls.EnumerateArray())
-            {
-                if (call.ValueKind != JsonValueKind.Object
-                    || !call.TryGetProperty("action", out var action)
-                    || action.ValueKind != JsonValueKind.String
-                    || action.GetString() != CatalogCalls.PrChecksWait)
-                    continue;
-                return new ChecksWait(
-                    call.TryGetProperty("params", out var given)
-                    && given.ValueKind == JsonValueKind.Object
-                    && given.TryGetProperty(CatalogCalls.DeadlineMinutes, out var minutes)
-                    && minutes.TryGetInt32(out var n)
-                        ? n
-                        : null);
-            }
-            return null;
+            if (!call.TryGetProperty("action", out var action) || action.ValueKind != JsonValueKind.String || action.GetString() != CatalogCalls.PrChecksWait) continue;
+            return new ChecksWait(call.TryGetProperty("params", out var given) && given.TryGetProperty(CatalogCalls.DeadlineMinutes, out var minutes) && minutes.TryGetInt32(out var n) ? n : null);
         }
-        catch (JsonException)
-        {
-            return null;
-        }
+        return null;
     }
 
     internal static DateTimeOffset? AnsweredAtOf(WorkflowState state)
@@ -1623,11 +1603,18 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                         new[] { state }, new HashSet<string>(StringComparer.Ordinal) { state.Id },
                         includeHalfCancelled: true, lockCt, async held =>
                     {
+                        // Check the full linked tree before finishing claims or closing any child:
+                        // any unverifiable descendant or open wait refuses the expiry.
+                        if (await CheckLinkedTreeForExpiryAsync(state, held, checkOpenWaits: false, lockCt).ConfigureAwait(false) is { } linkedRefused)
+                            return linkedRefused;
+
                         if (await FinishStoredClaimsBelowAsync(state, held, lockCt).ConfigureAwait(false) is { } childClaimRefused)
                             return childClaimRefused;
 
-                        // Somewhere below, a person has all the time there is. Only a cancel ends that.
-                        if (await HasOpenEndedWaitBelowAsync(state, lockCt).ConfigureAwait(false)) return (409, "awaiting_human");
+                        // Somewhere below, a person or checks wait has all the time there is, or a descendant
+                        // cannot be verified. Only a cancel ends an open wait.
+                        if (await CheckLinkedTreeForExpiryAsync(state, held, checkOpenWaits: true, lockCt).ConfigureAwait(false) is { } afterClaimRefused)
+                            return afterClaimRefused;
 
                         // Check parent's bookmark & claim AND every open child recursively BEFORE closing the first child
                         // so a refusal anywhere in the tree leaves every child untouched.
@@ -2155,6 +2142,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var opaque = pendingClaims.Contains(asking.Id)
                 || NeedsNewerCell(asking.WorkflowState) is not null
                 || IsCancelRequested(asking.WorkflowState)
+                || IsHalfCancelled(asking.WorkflowState)
                 || IsStepOrWaitUnreadable(asking.WorkflowState);
             var cur = asking;
             var validChain = true;
@@ -2169,6 +2157,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 if (pendingClaims.Contains(above.Id)
                     || NeedsNewerCell(above.WorkflowState) is not null
                     || IsCancelRequested(above.WorkflowState)
+                    || IsHalfCancelled(above.WorkflowState)
                     || IsStepOrWaitUnreadable(above.WorkflowState))
                     opaque = true;
                 cur = above;
@@ -2188,6 +2177,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 var rootOpaque = pendingClaims.Contains(i.Id)
                     || NeedsNewerCell(i.WorkflowState) is not null
                     || IsCancelRequested(i.WorkflowState)
+                    || IsHalfCancelled(i.WorkflowState)
                     || IsStepOrWaitUnreadable(i.WorkflowState);
                 return asked.TryGetValue(i.Id, out var q)
                     ? OpenRunOf(i, q.At, rootOpaque || q.Opaque ? null : q.Wait,
@@ -2578,7 +2568,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         bool tempRetryOn = false, bool? approvalChanges = true, IReadOnlySet<string>? pendingClaims = null, bool reconcileChildren = false,
         RunningInstanceSnapshot? snapshot = null, bool ancestorCancelling = false)
     {
-        var cancelRequested = ancestorCancelling || IsCancelRequested(state);
+        var cancelRequested = ancestorCancelling || IsCancelRequested(state) || IsHalfCancelled(state);
         if (state.SubStatus != WorkflowSubStatus.Suspended && !cancelRequested) return null;
 
         var rawDirective = Prop(state, DesktopStepMailbox.DirectiveProperty);
@@ -3618,56 +3608,83 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var directive = DesktopStepMailbox.Read(Prop(root.WorkflowState, DesktopStepMailbox.DirectiveProperty));
             if (!IsAtClientStep(directive) || IsOpenEndedWait(root.WorkflowState, idleBefore)) return false;
 
-            // Every owned level below the root, parents before their children.
-            var allChildren = await ListOwnedDescendantsAsync(root, lockCt).ConfigureAwait(false);
+            // Every level below the root linked by the Elsa parent column (whatever its stored owner,
+            // finished ones included), parents before their children.
+            var (allChildren, treeInvalid) = await ListAllLinkedDescendantsAsync(rootId, lockCt).ConfigureAwait(false);
+            if (treeInvalid || allChildren is null) return false;
+            var parents = new Dictionary<string, WorkflowState>(allChildren.Count + 1, StringComparer.Ordinal)
+            {
+                [root.Id] = root.WorkflowState,
+            };
+            foreach (var c in allChildren)
+            {
+                if (c.WorkflowState is null || c.WorkflowState.Properties is null) return false;
+                if (string.IsNullOrEmpty(c.ParentWorkflowInstanceId)
+                    || !parents.TryGetValue(c.ParentWorkflowInstanceId, out var ownerParent)
+                    || !IsOwnedChildOf(c, ownerParent))
+                    return false;
+                parents[c.Id] = c.WorkflowState;
+            }
             if (allChildren.Any(c => !IsIdleChild(c, idleBefore))) return false;
-            // A run with any unfinished part pinned to a flow version this cell cannot run waits for a newer cell.
-            if (allChildren.Any(c => (c.Status != WorkflowStatus.Finished || IsHalfCancelled(c.WorkflowState))
-                                     && RequiresEngineOf(c.WorkflowState) > BrainEngine.ApiVersion)) return false;
+            // A run with any descendant (finished ones included) pinned to a flow version this cell cannot run waits for a newer cell.
+            if (allChildren.Any(c => RequiresEngineOf(c.WorkflowState) > BrainEngine.ApiVersion)) return false;
+            var knownDescendantIds = allChildren.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+            var before = allChildren.ToDictionary(c => c.Id, c => c.UpdatedAt, StringComparer.Ordinal);
+            var childIds = allChildren.Select(c => c.Id).ToList();
             if (BeforeChildLocksForTesting is { } hook) await hook().ConfigureAwait(false);
 
-            // Lock only unfinished or half-cancelled descendants so completed fan-out history never
-            // exhausts the lock pool. After every lock is held, re-check for newly created descendants
-            // and verify every locked child is readable before writing to any of them.
-            var knownDescendantIds = allChildren.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
-            var activeChildren = allChildren.Where(c => c.Status != WorkflowStatus.Finished || IsHalfCancelled(c.WorkflowState)).ToList();
-            var before = activeChildren.ToDictionary(c => c.Id, c => c.UpdatedAt, StringComparer.Ordinal);
-            var activeChildIds = activeChildren.Select(c => c.Id).ToList();
-            var parents = allChildren.Append(root).ToDictionary(c => c.Id, c => c.WorkflowState, StringComparer.Ordinal);
-            var heldLocks = new HashSet<string>(activeChildIds, StringComparer.Ordinal) { rootId };
-            var childrenEnded = await WithEveryInstanceLockAsync(activeChildIds, lockCt, async () =>
+            // Lock every descendant (finished ones included), then re-read the full linked tree and
+            // confirm none was added, removed, or changed before ending anything.
+            var heldLocks = new HashSet<string>(childIds, StringComparer.Ordinal) { rootId };
+            var childrenEnded = await WithEveryInstanceLockAsync(childIds, lockCt, async () =>
             {
-                var descendantsNow = await ListOwnedDescendantsAsync(root, lockCt).ConfigureAwait(false);
-                if (descendantsNow.Any(c => !knownDescendantIds.Contains(c.Id)))
+                var (descendantsNow, nowInvalid) = await ListAllLinkedDescendantsAsync(rootId, lockCt).ConfigureAwait(false);
+                if (nowInvalid || descendantsNow is null
+                    || descendantsNow.Count != childIds.Count
+                    || descendantsNow.Any(c => !knownDescendantIds.Contains(c.Id)))
                     return false;
-                if (descendantsNow.Any(c => !heldLocks.Contains(c.Id)
-                                            && (c.Status != WorkflowStatus.Finished || IsHalfCancelled(c.WorkflowState))))
-                    return false;
-                if (activeChildIds.Count == 0) return true;
+                if (childIds.Count == 0) return true;
 
-                var now = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Ids = activeChildIds }, lockCt).ConfigureAwait(false)).ToList();
+                var now = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Ids = childIds }, lockCt).ConfigureAwait(false)).ToList();
+                if (now.Count != childIds.Count) return false;
                 var nowById = now.ToDictionary(c => c.Id, StringComparer.Ordinal);
-
-                // Pass 1 (read-only): verify every locked child can be read and its ancestry is valid before any write.
-                var validated = new List<(WorkflowState Parent, IWorkflowClient Client, WorkflowState State, AncestryCheck Ancestry)>(activeChildren.Count);
-                foreach (var orderedChild in activeChildren)
+                var parentsNow = new Dictionary<string, WorkflowState>(allChildren.Count + 1, StringComparer.Ordinal)
                 {
-                    if (!nowById.TryGetValue(orderedChild.Id, out var child))
+                    [root.Id] = root.WorkflowState,
+                };
+
+                // Pass 1 (read-only): verify every locked descendant is owned, readable, idle, unchanged,
+                // within engine version, and has valid ancestry before any write.
+                var validated = new List<(WorkflowState Parent, IWorkflowClient Client, WorkflowState State, AncestryCheck Ancestry)>(allChildren.Count);
+                foreach (var orderedChild in allChildren)
+                {
+                    if (!nowById.TryGetValue(orderedChild.Id, out var child)
+                        || child.WorkflowState is null
+                        || child.WorkflowState.Properties is null)
                         return false;
                     if (string.IsNullOrEmpty(child.ParentWorkflowInstanceId)
-                        || !parents.TryGetValue(child.ParentWorkflowInstanceId, out var ownerParent))
+                        || !parentsNow.TryGetValue(child.ParentWorkflowInstanceId, out var ownerParent)
+                        || !IsOwnedChildOf(child, ownerParent))
                         return false;
-                    var loaded = await LoadOwnedChildLockedAsync(ownerParent, child.Id, "expire", checkReadability: true, lockCt, skipEngineCheckIfFinished: true)
+                    if (!IsIdleChild(child, idleBefore)
+                        || child.UpdatedAt != before[child.Id]
+                        || RequiresEngineOf(child.WorkflowState) > BrainEngine.ApiVersion)
+                        return false;
+                    var loaded = await LoadOwnedChildLockedAsync(ownerParent, child.Id, "expire", checkReadability: true, lockCt, skipEngineCheckIfFinished: false)
                         .ConfigureAwait(false);
                     if (loaded.Outcome != ChildLoadOutcome.Ready)
                         return false;
                     var childAncestry = await InspectAncestryAsync(_instances, loaded.State!, lockCt).ConfigureAwait(false);
-                    if (childAncestry.Outcome is AncestryOutcome.Unresolved or AncestryOutcome.MissingParent or AncestryOutcome.AncestorEnded)
+                    if (childAncestry.Outcome is AncestryOutcome.Unresolved or AncestryOutcome.MissingParent)
                         return false;
+                    if (childAncestry.Outcome == AncestryOutcome.AncestorEnded
+                        && (loaded.State!.Status != WorkflowStatus.Finished || IsCancelRequested(loaded.State)))
+                        return false;
+                    parentsNow[child.Id] = loaded.State!;
                     validated.Add((ownerParent, loaded.Client!, loaded.State!, childAncestry));
                 }
 
-                // Pass 2: settle any pending cancel or stored claim, confirm none moved, then end bottom-up.
+                // Pass 2: settle any pending cancel or stored claim, confirm none moved, then end unfinished children bottom-up.
                 var anyChildMoved = false;
                 foreach (var (_, childClient, childState, childAncestry) in validated)
                 {
@@ -3678,7 +3695,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                         anyChildMoved = true;
                         continue;
                     }
-                    if (StoredClaimFinisher.HasPending(childState.Id))
+                    if (StoredClaimFinisher.HasPending(childState.Id) && childState.Status != WorkflowStatus.Finished)
                     {
                         try
                         {
@@ -3693,13 +3710,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     }
                 }
                 if (anyChildMoved) return false;
-                if (now.Count != activeChildIds.Count
-                    || validated.Count != activeChildIds.Count
-                    || now.Any(c => !IsIdleChild(c, idleBefore) || c.UpdatedAt != before[c.Id]))
-                    return false;
                 for (var i = validated.Count - 1; i >= 0; i--)
                 {
                     var (ownerParent, childClient, childState, _) = validated[i];
+                    if (childState.Status == WorkflowStatus.Finished && !IsHalfCancelled(childState))
+                        continue;
                     try
                     {
                         await EndExpiredChildLockedAsync(ownerParent, childClient, childState, lockCt).ConfigureAwait(false);
@@ -3732,32 +3747,34 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         }, _runClaimFence).ConfigureAwait(false);
     }
 
-    private async Task<List<WorkflowInstance>> ListOwnedDescendantsAsync(WorkflowInstance root, CancellationToken ct)
+    /// <summary>Every descendant linked by the Elsa parent column (whatever its stored owner, finished ones included), parents before children.</summary>
+    private async Task<(List<WorkflowInstance>? Descendants, bool Invalid)> ListAllLinkedDescendantsAsync(string rootId, CancellationToken ct)
     {
+        var seen = new HashSet<string>(StringComparer.Ordinal) { rootId };
         var children = new List<WorkflowInstance>();
-        var ownerParents = new Dictionary<string, WorkflowState>(StringComparer.Ordinal) { [root.Id] = root.WorkflowState };
-        for (var level = (await ChildrenOfAsync(new[] { root.Id }, ct).ConfigureAwait(false))
-                 .Where(c => IsOwnedChildOf(c, root.WorkflowState)).ToList();
+        for (var level = await ChildrenOfAsync(new[] { rootId }, ct).ConfigureAwait(false);
              level.Count > 0;
-             level = (await ChildrenOfAsync(level.Select(c => c.Id), ct).ConfigureAwait(false))
-                 .Where(c => !string.IsNullOrEmpty(c.ParentWorkflowInstanceId)
-                             && ownerParents.TryGetValue(c.ParentWorkflowInstanceId, out var p)
-                             && IsOwnedChildOf(c, p)).ToList())
+             level = await ChildrenOfAsync(level.Select(c => c.Id), ct).ConfigureAwait(false))
         {
-            foreach (var c in level) ownerParents[c.Id] = c.WorkflowState;
-            children.AddRange(level.OrderBy(c => c.Id, StringComparer.Ordinal));
+            var ordered = level.OrderBy(c => c.Id, StringComparer.Ordinal).ToList();
+            foreach (var c in ordered)
+            {
+                if (!seen.Add(c.Id))
+                    return (null, true);
+                children.Add(c);
+            }
         }
-        return children;
+        return (children, false);
     }
 
     /// <summary>A child that has not moved since <paramref name="idleBefore"/> and is not waiting on a person or for checks.</summary>
     private static bool IsIdleChild(WorkflowInstance child, DateTimeOffset idleBefore)
-        => IsParkedExpiredRun(child.WorkflowState)
-           || (child.UpdatedAt < idleBefore
-               && !IsOpenEndedWait(child.WorkflowState, idleBefore)
-               && !(child.Status == WorkflowStatus.Running
-                    && DesktopStepMailbox.Read(Prop(child.WorkflowState, DesktopStepMailbox.DirectiveProperty))
-                        is { Kind: DesktopDirectiveKinds.AwaitHuman }));
+        => child.WorkflowState is not null
+           && child.UpdatedAt < idleBefore
+           && !IsOpenEndedWait(child.WorkflowState, idleBefore)
+           && !(child.Status == WorkflowStatus.Running
+                && DesktopStepMailbox.Read(Prop(child.WorkflowState, DesktopStepMailbox.DirectiveProperty))
+                    is { Kind: DesktopDirectiveKinds.AwaitHuman });
 
     /// <summary>Runs <paramref name="action"/> holding every lock in <paramref name="instanceIds"/>, taken in order.</summary>
     private Task<bool> WithEveryInstanceLockAsync(IReadOnlyList<string> instanceIds, CancellationToken ct, Func<Task<bool>> action, int next = 0)
@@ -4597,32 +4614,42 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     /// <summary>
     /// Runs <paramref name="action"/> holding the lock of every unfinished owned run below
-    /// <paramref name="parents"/>, whose own locks the caller holds. Skips finished descendants and
-    /// skips any lock already in <paramref name="held"/> so no lock is ever taken twice. Parents
-    /// before their children, each level in id order.
+    /// <paramref name="parents"/>, whose own locks the caller holds. Walks through finished
+    /// descendants so live grandchildren below them are reached and locked, without locking
+    /// cleanly finished descendants themselves. Parents before their children, each level in id order.
     /// </summary>
-    private async Task<TResult> WithTreeLockedAsync<TResult>(
+    private Task<TResult> WithTreeLockedAsync<TResult>(
         IReadOnlyList<WorkflowState> parents, HashSet<string> held, bool includeHalfCancelled,
+        CancellationToken ct, Func<IReadOnlySet<string>, Task<TResult>> action)
+        => WithTreeLockedAsync(parents, held, new HashSet<string>(parents.Select(p => p.Id), StringComparer.Ordinal), includeHalfCancelled, ct, action);
+
+    private async Task<TResult> WithTreeLockedAsync<TResult>(
+        IReadOnlyList<WorkflowState> parents, HashSet<string> held, HashSet<string> visited, bool includeHalfCancelled,
         CancellationToken ct, Func<IReadOnlySet<string>, Task<TResult>> action)
     {
         var byParent = parents.ToDictionary(p => p.Id, StringComparer.Ordinal);
-        var children = (await ChildrenOfAsync(byParent.Keys, ct).ConfigureAwait(false))
+        var ownedChildren = (await ChildrenOfAsync(byParent.Keys, ct).ConfigureAwait(false))
             .Where(c => !string.IsNullOrEmpty(c.ParentWorkflowInstanceId)
                         && byParent.TryGetValue(c.ParentWorkflowInstanceId, out var ownerParent)
+                        && c.WorkflowState is not null
                         && IsOwnedChildOf(c, ownerParent)
-                        && (c.Status != WorkflowStatus.Finished || (includeHalfCancelled && IsHalfCancelled(c.WorkflowState))))
+                        && visited.Add(c.Id))
             .OrderBy(c => c.Id, StringComparer.Ordinal)
             .ToList();
-        if (children.Count == 0)
+        if (ownedChildren.Count == 0)
             return await action(held).ConfigureAwait(false);
 
-        var nextParents = children.Select(c => c.WorkflowState).ToList();
-        var toLock = children.Select(c => c.Id).Where(id => !held.Contains(id)).ToList();
+        var nextParents = ownedChildren.Select(c => c.WorkflowState).ToList();
+        var toLock = ownedChildren
+            .Where(c => (c.Status != WorkflowStatus.Finished || (includeHalfCancelled && IsHalfCancelled(c.WorkflowState)))
+                        && !held.Contains(c.Id))
+            .Select(c => c.Id)
+            .ToList();
         return await LockFromAsync(0).ConfigureAwait(false);
 
         Task<TResult> LockFromAsync(int next)
         {
-            if (next == toLock.Count) return WithTreeLockedAsync(nextParents, held, includeHalfCancelled, ct, action);
+            if (next == toLock.Count) return WithTreeLockedAsync(nextParents, held, visited, includeHalfCancelled, ct, action);
             return WithInstanceLockAsync(toLock[next], ct, () =>
             {
                 held.Add(toLock[next]);
@@ -4631,21 +4658,51 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         }
     }
 
-    private async Task<bool> HasOpenEndedWaitBelowAsync(WorkflowState root, CancellationToken ct)
+    /// <summary>
+    /// Verifies the full linked tree below <paramref name="root"/> (by Elsa parent column, walking
+    /// through finished descendants too) before a client-reported expiry: any unverifiable
+    /// descendant, unlocked unfinished descendant, unreadable wait, or open-ended wait refuses the expiry.
+    /// </summary>
+    private async Task<(int Status, string Code)?> CheckLinkedTreeForExpiryAsync(
+        WorkflowState root, IReadOnlySet<string> held, bool checkOpenWaits, CancellationToken ct)
     {
-        var parents = new Dictionary<string, WorkflowState>(StringComparer.Ordinal) { [root.Id] = root };
-        for (var level = (await ChildrenOfAsync(new[] { root.Id }, ct).ConfigureAwait(false))
-                 .Where(c => IsOwnedChildOf(c, root)).ToList();
-             level.Count > 0;
-             level = (await ChildrenOfAsync(level.Select(c => c.Id), ct).ConfigureAwait(false))
-                 .Where(c => !string.IsNullOrEmpty(c.ParentWorkflowInstanceId)
-                             && parents.TryGetValue(c.ParentWorkflowInstanceId, out var p)
-                             && IsOwnedChildOf(c, p)).ToList())
+        var (descendants, invalid) = await ListAllLinkedDescendantsAsync(root.Id, ct).ConfigureAwait(false);
+        if (invalid || descendants is null)
+            return (503, "instance_unavailable");
+
+        var parents = new Dictionary<string, WorkflowState>(descendants.Count + 1, StringComparer.Ordinal)
         {
-            if (level.Any(c => IsOpenEndedWait(c.WorkflowState))) return true;
-            foreach (var c in level) parents[c.Id] = c.WorkflowState;
+            [root.Id] = root,
+        };
+        foreach (var child in descendants)
+        {
+            if (child.WorkflowState is null || child.WorkflowState.Properties is null)
+                return (503, "instance_unavailable");
+
+            if (checkOpenWaits)
+            {
+                try
+                {
+                    if (IsOpenEndedWait(child.WorkflowState))
+                        return (409, "awaiting_human");
+                }
+                catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+                {
+                    return (422, "run_unreadable");
+                }
+            }
+
+            if (string.IsNullOrEmpty(child.ParentWorkflowInstanceId)
+                || !parents.TryGetValue(child.ParentWorkflowInstanceId, out var ownerParent)
+                || !IsOwnedChildOf(child, ownerParent))
+                return (503, "instance_unavailable");
+
+            if (child.Status != WorkflowStatus.Finished && !held.Contains(child.Id))
+                return (503, "instance_unavailable");
+
+            parents[child.Id] = child.WorkflowState;
         }
-        return false;
+        return null;
     }
 
     /// <summary>
@@ -4715,7 +4772,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 if (IsHalfCancelled(childState))
                 {
                     if (checkOnly) return null;
-                    await EndAndMarkAsync(childClient, StageOf(childState), alreadyCancelled: true, Ending.ParentExpired, ct).ConfigureAwait(false);
+                    if (IsCancelRequested(childState) || IsCatalogRun(childState))
+                        await EndAndMarkAsync(childClient, StageOf(childState), alreadyCancelled: true, Ending.ParentExpired, ct).ConfigureAwait(false);
+                    else
+                        await SendEndEventsAsync(childState).ConfigureAwait(false);
                     return null;
                 }
 
@@ -4741,15 +4801,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     closedViaResume = updated.Status == WorkflowStatus.Finished;
                 }
 
-                if (!closedViaResume && IsCatalogRun(childState))
+                if (!closedViaResume)
                 {
-                    await EndAndMarkAsync(childClient, StageOf(childState), alreadyCancelled: false, Ending.ParentExpired, ct).ConfigureAwait(false);
-                }
-                else if (!closedViaResume)
-                {
-                    await childClient.CancelAsync(ct).ConfigureAwait(false);
-                    await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = childId }, ct)
-                        .ConfigureAwait(false);
+                    // Store the expiry reason before cancelling the instance, for children outside the catalog too.
+                    await EndAndMarkAsync(childClient, StageOf(childState), alreadyCancelled: false, Ending.ParentExpired, ct, currentState: childState).ConfigureAwait(false);
                 }
 
                 _logger.LogDebug(
@@ -4779,7 +4834,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     internal static bool IsCancelRequested(WorkflowState state)
         => !IsCancelledRun(state) && !IsParkedExpiredRun(state)
-           && (!string.IsNullOrEmpty(PropString(state, PropCancelRequested)) || IsHalfCancelled(state));
+           && !string.IsNullOrEmpty(PropString(state, PropCancelRequested));
 
     internal enum AncestryOutcome { Clear, CancelRequested, AncestorEnded, MissingParent, Unresolved }
     internal sealed record AncestryCheck(
@@ -4906,7 +4961,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         {
             if (ancestry.HighestMarkedId is null)
             {
-                if (state.Status == WorkflowStatus.Finished && !IsHalfCancelled(state))
+                if (state.Status == WorkflowStatus.Finished && !IsCancelRequested(state))
                     return null;
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
             }
@@ -4957,19 +5012,32 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     ? Ending.ParentExpired
                     : Ending.ParentCancelled;
             var nodes = new List<(IWorkflowClient Client, WorkflowState State, Ending Ending)> { (rootClient, rootState, rootEnding) };
+            var visited = new HashSet<string>(StringComparer.Ordinal) { rootState.Id };
+            var frontier = new Queue<WorkflowState>();
+            frontier.Enqueue(rootState);
 
-            // Check owner, readability, and engine on every unfinished owned descendant before any write (finished skipped).
-            for (var i = 0; i < nodes.Count; i++)
+            // Walk through every owned descendant (including cleanly finished ones, which are only
+            // walked through and never changed) so live grandchildren below finished children are reached.
+            while (frontier.Count > 0)
             {
-                var parentState = nodes[i].State;
+                var parentState = frontier.Dequeue();
                 foreach (var child in (await ChildrenOfAsync(new[] { parentState.Id }, ct).ConfigureAwait(false)).OrderBy(c => c.Id, StringComparer.Ordinal))
                 {
-                    if (!IsOwnedChildOf(child, parentState) || (child.Status == WorkflowStatus.Finished && !IsHalfCancelled(child.WorkflowState))) continue;
+                    if (child.WorkflowState is null || !IsOwnedChildOf(child, parentState) || !visited.Add(child.Id)) continue;
+                    if (child.Status == WorkflowStatus.Finished && !IsHalfCancelled(child.WorkflowState))
+                    {
+                        frontier.Enqueue(child.WorkflowState);
+                        continue;
+                    }
                     var loaded = await LoadOwnedChildLockedAsync(parentState, child.Id, "cancel", checkReadability: false, ct, skipEngineCheckIfFinished: true).ConfigureAwait(false);
                     if (loaded.Outcome == ChildLoadOutcome.NeedsNewerCell) return BrainCellResult<WorkflowState>.NeedsNewerCell(loaded.RequiresEngine!.Value);
                     if (loaded.Outcome == ChildLoadOutcome.Unavailable) return BrainCellResult<WorkflowState>.Fail(503, "instance_unavailable");
-                    if (loaded.Outcome == ChildLoadOutcome.Ready && (loaded.State!.Status != WorkflowStatus.Finished || IsHalfCancelled(loaded.State)))
-                        nodes.Add((loaded.Client!, loaded.State, childEnding));
+                    if (loaded.Outcome == ChildLoadOutcome.Ready)
+                    {
+                        frontier.Enqueue(loaded.State!);
+                        if (loaded.State!.Status != WorkflowStatus.Finished || IsHalfCancelled(loaded.State))
+                            nodes.Add((loaded.Client!, loaded.State, childEnding));
+                    }
                 }
             }
 
@@ -5116,16 +5184,29 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (held.Count == 0) return null;
         var parents = new Dictionary<string, WorkflowState>(StringComparer.Ordinal) { [root.Id] = root };
         var frontier = new List<string> { root.Id };
+        var visited = new HashSet<string>(StringComparer.Ordinal) { root.Id };
         while (frontier.Count > 0)
         {
             var children = await ChildrenOfAsync(frontier, ct).ConfigureAwait(false);
             var next = new List<string>();
             foreach (var child in children.OrderBy(c => c.Id, StringComparer.Ordinal))
             {
-                if (!held.Contains(child.Id)
-                    || string.IsNullOrEmpty(child.ParentWorkflowInstanceId)
-                    || !parents.TryGetValue(child.ParentWorkflowInstanceId, out var ownerParent))
+                if (string.IsNullOrEmpty(child.ParentWorkflowInstanceId)
+                    || !parents.TryGetValue(child.ParentWorkflowInstanceId, out var ownerParent)
+                    || child.WorkflowState is null
+                    || !visited.Add(child.Id))
                     continue;
+
+                if (!held.Contains(child.Id))
+                {
+                    // Walk through cleanly finished owned children so locked grandchildren below them are reached.
+                    if (IsOwnedChildOf(child, ownerParent) && child.Status == WorkflowStatus.Finished && !IsHalfCancelled(child.WorkflowState))
+                    {
+                        parents[child.Id] = child.WorkflowState;
+                        next.Add(child.Id);
+                    }
+                    continue;
+                }
 
                 var loaded = await LoadOwnedChildLockedAsync(ownerParent, child.Id, "respond", checkReadability: true, ct, skipEngineCheckIfFinished: true)
                     .ConfigureAwait(false);

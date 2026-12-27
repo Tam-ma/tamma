@@ -78,8 +78,9 @@ public sealed class BrainCellParkedRunService(
         }
     }
 
-    // Keyset (UpdatedAt, Id) cursors for both cancel and idle phases so busy rows never starve later candidates.
-    private readonly SweepCursorState _idleCursor = new();
+    // Where the next idle sweep starts reading: runs that wait for a person stay in front for as long as it takes.
+    private int _scanFrom;
+    // Keyset (UpdatedAt, Id) cursors for the separate cancel recovery phase.
     private readonly SweepCursorState _cancelRunningCursor = new();
     private readonly SweepCursorState _cancelFinishedCursor = new();
     private bool _delayRepairPending = true;
@@ -174,6 +175,47 @@ public sealed class BrainCellParkedRunService(
         => instance.WorkflowState.Properties.TryGetValue(DesktopStepMailbox.DirectiveProperty, out var raw)
            && ElsaBrainCellBridgeService.IsAtClientStep(DesktopStepMailbox.Read(raw))
            && !ElsaBrainCellBridgeService.IsOpenEndedWait(instance.WorkflowState, idleBefore);
+
+    private async Task LogUnreadableIdlePageAsync(
+        IWorkflowInstanceStore store, IReadOnlyList<string> page, Exception pageError, CancellationToken ct)
+    {
+        var logged = false;
+        foreach (var id in page)
+        {
+            try
+            {
+                var one = (await store.FindManyAsync(new WorkflowInstanceFilter { Id = id }, ct).ConfigureAwait(false)).FirstOrDefault();
+                if (one is not null && (one.WorkflowState is null
+                    || one.WorkflowState.Properties is null
+                    || (!string.IsNullOrEmpty(one.WorkflowState.Id)
+                        && !string.Equals(one.WorkflowState.Id, one.Id, StringComparison.Ordinal))))
+                {
+                    var kind = one.WorkflowState is null ? "NullWorkflowState"
+                        : one.WorkflowState.Properties is null ? "NullWorkflowProperties"
+                        : "MismatchedWorkflowStateId";
+                    logger.LogWarning(
+                        "Brain cell parked-run idle sweep stopped on unreadable instance {InstanceId} ({ErrorType}); closing nothing from this idle pass.",
+                        id, kind);
+                    logged = true;
+                    break;
+                }
+            }
+            catch (Exception oneEx) when (oneEx is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                logger.LogWarning(
+                    "Brain cell parked-run idle sweep stopped on unreadable instance {InstanceId} ({ErrorType}); closing nothing from this idle pass.",
+                    id, oneEx.GetType().Name);
+                logged = true;
+                break;
+            }
+        }
+        if (!logged)
+        {
+            logger.LogWarning(
+                "Brain cell parked-run idle sweep stopped on unreadable page ({ErrorType}); closing nothing from this idle pass.",
+                pageError.GetType().Name);
+        }
+    }
 
     private async Task<List<WorkflowInstance>> FindPageResilientAsync(
         IWorkflowInstanceStore store, IReadOnlyList<string> ids, CancellationToken ct)
@@ -486,32 +528,96 @@ public sealed class BrainCellParkedRunService(
             }
         }
 
-        // 2. Idle selection and expiry run independently on their own (UpdatedAt, Id) keyset cursor.
+        // 2. Idle selection and expiry run independently: oldest first, offset paging, bounded scan
+        //    and candidate limits with continuation; an unreadable page or candidate stops this idle pass
+        //    and closes nothing from it.
         var roots = new List<string>();
+        var idleSelectionFailed = false;
         try
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
-            var fence = scope.ServiceProvider.GetService<IRunClaimFence>();
-            var seen = new HashSet<string>(cancelSeen, StringComparer.Ordinal);
-            roots.AddRange(await ScanOrderedAsync(
-                store, fence, WorkflowStatus.Running, subStatus: null, beforeUpdated: idleBefore,
-                _idleCursor, MaxCandidatesPerSweep, "idle",
-                instance =>
+            var filter = new WorkflowInstanceFilter
+            {
+                WorkflowStatus = WorkflowStatus.Running,
+                BeforeLastUpdated = idleBefore,
+            };
+            var order = new WorkflowInstanceOrder<DateTimeOffset>(x => x.UpdatedAt, OrderDirection.Ascending);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            int offset = _scanFrom, end = _scanFrom + MaxScannedPerSweep;
+            _scanFrom = 0;
+            for (; offset < end && roots.Count < MaxCandidatesPerSweep; offset += PageSize)
+            {
+                var page = (await store.SummarizeManyAsync(filter, PageArgs.FromRange(offset, Math.Min(PageSize, end - offset)), order, ct)
+                    .ConfigureAwait(false)).Items.Select(s => s.Id).ToList();
+                if (page.Count == 0) break;
+
+                List<WorkflowInstance> found;
+                try
+                {
+                    found = (await store.FindManyAsync(new WorkflowInstanceFilter { Ids = page }, ct).ConfigureAwait(false)).ToList();
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                {
+                    await LogUnreadableIdlePageAsync(store, page, ex, ct).ConfigureAwait(false);
+                    idleSelectionFailed = true;
+                    break;
+                }
+
+                // Only an instance parked at a client step can make its run closeable; a child
+                // groups under its root, which decides for the whole run.
+                foreach (var instance in found.OrderBy(i => i.UpdatedAt))
                 {
                     if (instance.WorkflowState is null
-                        || !ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool)
-                        || !IsParkedAtClientStep(instance, idleBefore)
-                        || ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) > BrainFlows.BrainEngine.ApiVersion)
-                        return null;
-                    return string.IsNullOrEmpty(instance.ParentWorkflowInstanceId) ? instance.Id : instance.ParentWorkflowInstanceId;
-                },
-                seen, ct).ConfigureAwait(false));
+                        || instance.WorkflowState.Properties is null
+                        || (!string.IsNullOrEmpty(instance.WorkflowState.Id)
+                            && !string.Equals(instance.WorkflowState.Id, instance.Id, StringComparison.Ordinal)))
+                    {
+                        var kind = instance.WorkflowState is null ? "NullWorkflowState"
+                            : instance.WorkflowState.Properties is null ? "NullWorkflowProperties"
+                            : "MismatchedWorkflowStateId";
+                        logger.LogWarning(
+                            "Brain cell parked-run idle sweep stopped on unreadable instance {InstanceId} ({ErrorType}); closing nothing from this idle pass.",
+                            instance.Id, kind);
+                        idleSelectionFailed = true;
+                        break;
+                    }
+
+                    bool eligible;
+                    try
+                    {
+                        eligible = ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool)
+                                   && IsParkedAtClientStep(instance, idleBefore)
+                                   && ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) <= BrainFlows.BrainEngine.ApiVersion;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                    {
+                        logger.LogWarning(
+                            "Brain cell parked-run idle sweep stopped on unreadable instance {InstanceId} ({ErrorType}); closing nothing from this idle pass.",
+                            instance.Id, ex.GetType().Name);
+                        idleSelectionFailed = true;
+                        break;
+                    }
+
+                    if (!eligible) continue;
+                    var rootId = string.IsNullOrEmpty(instance.ParentWorkflowInstanceId) ? instance.Id : instance.ParentWorkflowInstanceId;
+                    if (seen.Add(rootId) && roots.Count < MaxCandidatesPerSweep) roots.Add(rootId);
+                }
+                if (idleSelectionFailed) break;
+                if (page.Count < PageSize) break;
+            }
+            if (!idleSelectionFailed && offset >= end && roots.Count < MaxCandidatesPerSweep) _scanFrom = end;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            failed++;
+            idleSelectionFailed = true;
             logger.LogWarning("Brain cell parked-run idle selection failed ({ErrorType}); retrying next sweep.", ex.GetType().Name);
+        }
+
+        if (idleSelectionFailed)
+        {
+            failed++;
+            roots.Clear();
         }
 
         foreach (var rootId in roots)

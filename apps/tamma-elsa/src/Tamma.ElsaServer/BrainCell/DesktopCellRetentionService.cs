@@ -34,9 +34,9 @@ public sealed record RetentionInstance(
             forever,
             // A run at a wait with a deadline is no older than that deadline, or than the end of a person's card at that step.
             forever ? null : new[] { waitEnds, ElsaBrainCellBridgeService.AnsweredAtOf(i.WorkflowState) }.Max(),
-            ElsaBrainCellBridgeService.IsCancelRequested(i.WorkflowState),
+            ElsaBrainCellBridgeService.IsCancelRequested(i.WorkflowState) || ElsaBrainCellBridgeService.IsHalfCancelled(i.WorkflowState),
             i.ParentWorkflowInstanceId,
-            i.Status == WorkflowStatus.Finished && !ElsaBrainCellBridgeService.IsHalfCancelled(i.WorkflowState));
+            i.Status == WorkflowStatus.Finished && !ElsaBrainCellBridgeService.IsCancelRequested(i.WorkflowState) && !ElsaBrainCellBridgeService.IsHalfCancelled(i.WorkflowState));
     }
 }
 
@@ -79,8 +79,12 @@ public static class DesktopRunRetention
 
     /// <summary>Whether one run (all its instances) is past retention.</summary>
     public static bool IsExpired(IReadOnlyCollection<RetentionInstance> run, RetentionCutoffs cutoffs)
+        => !run.Any(i => i.UnfinishedCancel) && IsExpiredIgnoringCancel(run, cutoffs);
+
+    /// <summary>Whether one run is past the time/open-wait retention rules regardless of unfinished cancel intent.</summary>
+    internal static bool IsExpiredIgnoringCancel(IReadOnlyCollection<RetentionInstance> run, RetentionCutoffs cutoffs)
     {
-        if (run.Count == 0 || run.Any(i => i.OpenEndedWait || i.UnfinishedCancel)) return false;
+        if (run.Count == 0 || run.Any(i => i.OpenEndedWait)) return false;
         var answered = run.Max(i => i.AnsweredAt) ?? DateTimeOffset.MinValue;
         return (run.All(i => i.LastUpdated < cutoffs.Idle) && answered < cutoffs.Idle)
                || (run.Min(i => i.CreatedAt) < cutoffs.MaxAge && answered < cutoffs.MaxAge);
@@ -292,7 +296,7 @@ public sealed class DesktopCellRetentionService(
             var expired = await SelectExpiredAsync(batch, judgedRoots, cutoffs, ct).ConfigureAwait(false);
             if (expired is null)
             {
-                expired = new List<ExpiredRun>();
+                expired = new List<SelectedRetentionRun>();
                 var readable = 0;
                 foreach (var id in batch)
                 {
@@ -316,13 +320,18 @@ public sealed class DesktopCellRetentionService(
                 unreadableInARow = 0;
             }
 
-            foreach (var run in expired)
+            foreach (var entry in expired)
             {
                 if (handled + failed >= MaxPerSweep) break;
+                if (entry.SparedForCancel)
+                {
+                    handled++;
+                    continue;
+                }
                 DeleteRunResult result;
                 try
                 {
-                    result = await DeleteRunAsync(run.RootId, cutoffs, ct).ConfigureAwait(false);
+                    result = await DeleteRunAsync(entry.Run.RootId, cutoffs, ct).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
@@ -333,7 +342,7 @@ public sealed class DesktopCellRetentionService(
                 if (result.ExceededLockLimit) skippedLarge++;
                 else if (result.Busy) busy++;
                 else deleted += result.Deleted;
-                if (result.Busy || result.Deleted > 0) handled++;
+                if (result.ExceededLockLimit || result.SparedForCancel || result.Busy || result.Deleted > 0) handled++;
             }
         }
         if (handled + failed >= MaxPerSweep)
@@ -366,11 +375,15 @@ public sealed class DesktopCellRetentionService(
         return deleted;
     }
 
+    private readonly record struct SelectedRetentionRun(ExpiredRun Run, bool SparedForCancel);
+
     /// <summary>
     /// The expired runs among the candidate ids whose root has not been judged yet this sweep, or
-    /// <c>null</c> when they could not be read (the roots are then not marked judged).
+    /// <c>null</c> when they could not be read (the roots are then not marked judged). Runs spared
+    /// solely because of an unfinished cancel are returned in root order with
+    /// <see cref="SelectedRetentionRun.SparedForCancel"/> set so they still consume the sweep quota.
     /// </summary>
-    private async Task<List<ExpiredRun>?> SelectExpiredAsync(
+    private async Task<List<SelectedRetentionRun>?> SelectExpiredAsync(
         IReadOnlyCollection<string> ids, HashSet<string> judgedRoots, RetentionCutoffs cutoffs, CancellationToken ct)
     {
         try
@@ -378,11 +391,21 @@ public sealed class DesktopCellRetentionService(
             await using var scope = scopeFactory.CreateAsyncScope();
             var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
             var roots = (await RootsOfAsync(store, ids, ct).ConfigureAwait(false)).Except(judgedRoots, StringComparer.Ordinal).ToList();
-            if (roots.Count == 0) return new List<ExpiredRun>();
+            if (roots.Count == 0) return new List<SelectedRetentionRun>();
 
-            var expired = DesktopRunRetention.SelectExpired(await LoadRunsAsync(store, roots, ct).ConfigureAwait(false), cutoffs).ToList();
+            var loaded = await LoadRunsAsync(store, roots, ct).ConfigureAwait(false);
+            var selected = loaded
+                .DistinctBy(i => i.Id, StringComparer.Ordinal)
+                .GroupBy(i => i.RootId, StringComparer.Ordinal)
+                .Select(g => g.ToList())
+                .Where(run => DesktopRunRetention.IsExpiredIgnoringCancel(run, cutoffs))
+                .Select(run => new SelectedRetentionRun(
+                    new ExpiredRun(run[0].RootId, run.Select(i => i.Id).Order(StringComparer.Ordinal).ToList()),
+                    SparedForCancel: run.Any(i => i.UnfinishedCancel)))
+                .OrderBy(r => r.Run.RootId, StringComparer.Ordinal)
+                .ToList();
             judgedRoots.UnionWith(roots);
-            return expired;
+            return selected;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -475,7 +498,7 @@ public sealed class DesktopCellRetentionService(
         return run;
     }
 
-    private readonly record struct DeleteRunResult(long Deleted, bool Busy, bool ExceededLockLimit);
+    private readonly record struct DeleteRunResult(long Deleted, bool Busy, bool ExceededLockLimit, bool SparedForCancel = false);
 
     /// <summary>
     /// Deletes one run under its instance locks and durable claims. An active tree (any member not
@@ -518,7 +541,9 @@ public sealed class DesktopCellRetentionService(
             {
                 var run = await LoadRunsAsync(store, new[] { rootId }, effectiveCt).ConfigureAwait(false);
                 if (run.Count == 0) return new DeleteRunResult(totalDeleted, Busy: false, ExceededLockLimit: false);
-                if (!DesktopRunRetention.IsExpired(run, cutoffs)) return new DeleteRunResult(totalDeleted, Busy: false, ExceededLockLimit: false);
+                if (!DesktopRunRetention.IsExpired(run, cutoffs))
+                    return new DeleteRunResult(totalDeleted, Busy: false, ExceededLockLimit: false,
+                        SparedForCancel: totalDeleted == 0 && DesktopRunRetention.IsExpiredIgnoringCancel(run, cutoffs));
                 // A run pinned to a flow version this cell cannot run belongs to a newer cell: leave it whole.
                 if (run.Any(i => i.RequiresEngine > BrainFlows.BrainEngine.ApiVersion)) return new DeleteRunResult(totalDeleted, Busy: false, ExceededLockLimit: false);
 
@@ -540,7 +565,9 @@ public sealed class DesktopCellRetentionService(
                     run = await LoadRunsAsync(store, new[] { rootId }, effectiveCt).ConfigureAwait(false);
                     // A child started a child of its own before its lock was ours: the next sweep takes the run.
                     if (run.Any(i => !locked.Contains(i.Id))) return new DeleteRunResult(totalDeleted, Busy: totalDeleted == 0, ExceededLockLimit: false);
-                    if (!DesktopRunRetention.IsExpired(run, cutoffs)) return new DeleteRunResult(totalDeleted, Busy: false, ExceededLockLimit: false);
+                    if (!DesktopRunRetention.IsExpired(run, cutoffs))
+                        return new DeleteRunResult(totalDeleted, Busy: false, ExceededLockLimit: false,
+                            SparedForCancel: totalDeleted == 0 && DesktopRunRetention.IsExpiredIgnoringCancel(run, cutoffs));
                     if (run.Any(i => i.RequiresEngine > BrainFlows.BrainEngine.ApiVersion)) return new DeleteRunResult(totalDeleted, Busy: false, ExceededLockLimit: false);
 
                     var deleted = await manager.BulkDeleteAsync(

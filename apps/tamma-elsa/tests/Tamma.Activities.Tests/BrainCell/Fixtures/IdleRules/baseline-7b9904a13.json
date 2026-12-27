@@ -1,0 +1,1450 @@
+{
+  "recordedFromCommit": "7b9904a13",
+  "note": "Shared workflow-instance states exported from 7b9904a13 and evaluated through 7b9904a13 for idle sweep, retention sweep, client-reported expiry, explicit person cancel, and startup recovery.",
+  "states": [
+    {
+      "name": "control_single_over_limit",
+      "isControl": true,
+      "personCancelIntent": false,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [
+            "894dc1701b956562"
+          ],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "894dc1701b956562": "Finished/Cancelled(run_expired)"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [
+            "894dc1701b956562"
+          ],
+          "errorType": null,
+          "finalStates": {
+            "894dc1701b956562": "Deleted"
+          }
+        },
+        {
+          "operation": "client_expiry",
+          "endedIds": [
+            "894dc1701b956562"
+          ],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "894dc1701b956562": "Finished/Finished(run_expired)"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "894dc1701b956562": "Running/Suspended"
+          }
+        }
+      ]
+    },
+    {
+      "name": "control_single_under_limit",
+      "isControl": false,
+      "personCancelIntent": false,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "695cf64d6ed19c4a": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "695cf64d6ed19c4a": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "695cf64d6ed19c4a": "Running/Suspended"
+          }
+        }
+      ]
+    },
+    {
+      "name": "control_whole_idle_tree",
+      "isControl": true,
+      "personCancelIntent": false,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [
+            "9681050f8fd7768b",
+            "ad2375273274fb45e9751f9bb8e1d5d9"
+          ],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "9681050f8fd7768b": "Finished/Cancelled(run_expired)",
+            "ad2375273274fb45e9751f9bb8e1d5d9": "Finished/Cancelled(run_expired)"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [
+            "9681050f8fd7768b",
+            "ad2375273274fb45e9751f9bb8e1d5d9"
+          ],
+          "errorType": null,
+          "finalStates": {
+            "9681050f8fd7768b": "Deleted",
+            "ad2375273274fb45e9751f9bb8e1d5d9": "Deleted"
+          }
+        },
+        {
+          "operation": "client_expiry",
+          "endedIds": [
+            "9681050f8fd7768b",
+            "ad2375273274fb45e9751f9bb8e1d5d9"
+          ],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "9681050f8fd7768b": "Finished/Finished(run_expired)",
+            "ad2375273274fb45e9751f9bb8e1d5d9": "Finished/Finished(run_expired)"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "9681050f8fd7768b": "Running/Suspended",
+            "ad2375273274fb45e9751f9bb8e1d5d9": "Running/Suspended"
+          }
+        }
+      ]
+    },
+    {
+      "name": "unreadable_row_with_healthy_idle",
+      "isControl": false,
+      "personCancelIntent": false,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": "InvalidOperationException",
+          "finalStates": {
+            "4c011556da7ce43b": "Running/Suspended",
+            "bd5fb244a951dd25": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [
+            "bd5fb244a951dd25"
+          ],
+          "errorType": null,
+          "finalStates": {
+            "4c011556da7ce43b": "Running/Suspended",
+            "bd5fb244a951dd25": "Deleted"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "4c011556da7ce43b": "Running/Suspended",
+            "bd5fb244a951dd25": "Running/Suspended"
+          }
+        }
+      ]
+    },
+    {
+      "name": "foreign_owner_descendant_recent",
+      "isControl": false,
+      "personCancelIntent": false,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "2c548611a3437abaaa0c36f696f11c98": "Running/Suspended",
+            "3b636d6be0da4b7b": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "2c548611a3437abaaa0c36f696f11c98": "Running/Suspended",
+            "3b636d6be0da4b7b": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "client_expiry",
+          "endedIds": [
+            "3b636d6be0da4b7b"
+          ],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "2c548611a3437abaaa0c36f696f11c98": "Running/Suspended",
+            "3b636d6be0da4b7b": "Finished/Finished(run_expired)"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "2c548611a3437abaaa0c36f696f11c98": "Running/Suspended",
+            "3b636d6be0da4b7b": "Running/Suspended"
+          }
+        }
+      ]
+    },
+    {
+      "name": "missing_owner_descendant_waiting",
+      "isControl": false,
+      "personCancelIntent": false,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "df755f3fe13017c2": "Running/Suspended",
+            "f53939b4829bbda9c0ab045db096eb4c": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "df755f3fe13017c2": "Running/Suspended",
+            "f53939b4829bbda9c0ab045db096eb4c": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "client_expiry",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "df755f3fe13017c2": "Running/Suspended",
+            "f53939b4829bbda9c0ab045db096eb4c": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "df755f3fe13017c2": "Running/Suspended",
+            "f53939b4829bbda9c0ab045db096eb4c": "Running/Suspended"
+          }
+        }
+      ]
+    },
+    {
+      "name": "foreign_owner_descendant_idle",
+      "isControl": false,
+      "personCancelIntent": false,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [
+            "9fd31b2e137dd3c7",
+            "b039a61aa037e5ed0afb7fc8b9df7429"
+          ],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "9fd31b2e137dd3c7": "Finished/Cancelled(run_expired)",
+            "b039a61aa037e5ed0afb7fc8b9df7429": "Finished/Cancelled(run_expired)"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [
+            "9fd31b2e137dd3c7",
+            "b039a61aa037e5ed0afb7fc8b9df7429"
+          ],
+          "errorType": null,
+          "finalStates": {
+            "9fd31b2e137dd3c7": "Deleted",
+            "b039a61aa037e5ed0afb7fc8b9df7429": "Deleted"
+          }
+        },
+        {
+          "operation": "client_expiry",
+          "endedIds": [
+            "9fd31b2e137dd3c7"
+          ],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "9fd31b2e137dd3c7": "Finished/Finished(run_expired)",
+            "b039a61aa037e5ed0afb7fc8b9df7429": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "9fd31b2e137dd3c7": "Running/Suspended",
+            "b039a61aa037e5ed0afb7fc8b9df7429": "Running/Suspended"
+          }
+        }
+      ]
+    },
+    {
+      "name": "crash_mid_closing_root_bare",
+      "isControl": false,
+      "personCancelIntent": false,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "65f20e6c531d1366": "Finished/Cancelled",
+            "aab4bce27b8f9c30965c3feb6dd7fc30": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [
+            "65f20e6c531d1366",
+            "aab4bce27b8f9c30965c3feb6dd7fc30"
+          ],
+          "errorType": null,
+          "finalStates": {
+            "65f20e6c531d1366": "Deleted",
+            "aab4bce27b8f9c30965c3feb6dd7fc30": "Deleted"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "65f20e6c531d1366": "Finished/Cancelled",
+            "aab4bce27b8f9c30965c3feb6dd7fc30": "Running/Suspended"
+          }
+        }
+      ]
+    },
+    {
+      "name": "crash_mid_closing_child_under_ask_parent",
+      "isControl": false,
+      "personCancelIntent": false,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "29f4dbd45507309f": "Running/Suspended",
+            "968185b1b18b86d18c68ffc00463d25a": "Finished/Cancelled"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "29f4dbd45507309f": "Running/Suspended",
+            "968185b1b18b86d18c68ffc00463d25a": "Finished/Cancelled"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "29f4dbd45507309f": "Running/Suspended",
+            "968185b1b18b86d18c68ffc00463d25a": "Finished/Cancelled"
+          }
+        }
+      ]
+    },
+    {
+      "name": "crash_mid_cancel_marked_root",
+      "isControl": false,
+      "personCancelIntent": true,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "7461008e415e1a59": "Running/Suspended",
+            "cf7ece830eca7237ee605d80a12d68df": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "7461008e415e1a59": "Running/Suspended",
+            "cf7ece830eca7237ee605d80a12d68df": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "7461008e415e1a59": "Running/Suspended",
+            "cf7ece830eca7237ee605d80a12d68df": "Running/Suspended"
+          }
+        }
+      ]
+    },
+    {
+      "name": "crash_mid_cancel_marked_finished_root",
+      "isControl": false,
+      "personCancelIntent": true,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "5d91cc02c147aa36e1f5c07432cd5fc3": "Running/Suspended",
+            "d6db7c4836bd1fb5": "Finished/Cancelled"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [
+            "5d91cc02c147aa36e1f5c07432cd5fc3",
+            "d6db7c4836bd1fb5"
+          ],
+          "errorType": null,
+          "finalStates": {
+            "5d91cc02c147aa36e1f5c07432cd5fc3": "Deleted",
+            "d6db7c4836bd1fb5": "Deleted"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "5d91cc02c147aa36e1f5c07432cd5fc3": "Running/Suspended",
+            "d6db7c4836bd1fb5": "Finished/Cancelled"
+          }
+        }
+      ]
+    },
+    {
+      "name": "three_level_all_idle",
+      "isControl": true,
+      "personCancelIntent": false,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [
+            "0e3c337b06482199d30a4919b04e5481",
+            "99383ce1dc25a820",
+            "e8bccff19d642499cfc64469e536785f"
+          ],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "0e3c337b06482199d30a4919b04e5481": "Finished/Cancelled(run_expired)",
+            "99383ce1dc25a820": "Finished/Cancelled(run_expired)",
+            "e8bccff19d642499cfc64469e536785f": "Finished/Cancelled(run_expired)"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [
+            "0e3c337b06482199d30a4919b04e5481",
+            "99383ce1dc25a820",
+            "e8bccff19d642499cfc64469e536785f"
+          ],
+          "errorType": null,
+          "finalStates": {
+            "0e3c337b06482199d30a4919b04e5481": "Deleted",
+            "99383ce1dc25a820": "Deleted",
+            "e8bccff19d642499cfc64469e536785f": "Deleted"
+          }
+        },
+        {
+          "operation": "client_expiry",
+          "endedIds": [
+            "0e3c337b06482199d30a4919b04e5481",
+            "99383ce1dc25a820",
+            "e8bccff19d642499cfc64469e536785f"
+          ],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "0e3c337b06482199d30a4919b04e5481": "Finished/Finished(run_expired)",
+            "99383ce1dc25a820": "Finished/Finished(run_expired)",
+            "e8bccff19d642499cfc64469e536785f": "Finished/Finished(run_expired)"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "0e3c337b06482199d30a4919b04e5481": "Running/Suspended",
+            "99383ce1dc25a820": "Running/Suspended",
+            "e8bccff19d642499cfc64469e536785f": "Running/Suspended"
+          }
+        }
+      ]
+    },
+    {
+      "name": "three_level_recent_grandchild",
+      "isControl": false,
+      "personCancelIntent": false,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "7d8e65eb601437330f0546d21336e0d4": "Running/Suspended",
+            "974a3d1eb0cf3ae2": "Running/Suspended",
+            "cc8b01f167e0ac5443e882789e9e18ab": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "7d8e65eb601437330f0546d21336e0d4": "Running/Suspended",
+            "974a3d1eb0cf3ae2": "Running/Suspended",
+            "cc8b01f167e0ac5443e882789e9e18ab": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "client_expiry",
+          "endedIds": [
+            "7d8e65eb601437330f0546d21336e0d4",
+            "974a3d1eb0cf3ae2",
+            "cc8b01f167e0ac5443e882789e9e18ab"
+          ],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "7d8e65eb601437330f0546d21336e0d4": "Finished/Finished(run_expired)",
+            "974a3d1eb0cf3ae2": "Finished/Finished(run_expired)",
+            "cc8b01f167e0ac5443e882789e9e18ab": "Finished/Finished(run_expired)"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "7d8e65eb601437330f0546d21336e0d4": "Running/Suspended",
+            "974a3d1eb0cf3ae2": "Running/Suspended",
+            "cc8b01f167e0ac5443e882789e9e18ab": "Running/Suspended"
+          }
+        }
+      ]
+    },
+    {
+      "name": "three_level_waiting_grandchild",
+      "isControl": false,
+      "personCancelIntent": false,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "2746473e5f555b947ca0db01eb77e855": "Running/Suspended",
+            "833f17b95c6db3fd": "Running/Suspended",
+            "a3f39e35774610ebf7327398382bb002": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "2746473e5f555b947ca0db01eb77e855": "Running/Suspended",
+            "833f17b95c6db3fd": "Running/Suspended",
+            "a3f39e35774610ebf7327398382bb002": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "client_expiry",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "2746473e5f555b947ca0db01eb77e855": "Running/Suspended",
+            "833f17b95c6db3fd": "Running/Suspended",
+            "a3f39e35774610ebf7327398382bb002": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "2746473e5f555b947ca0db01eb77e855": "Running/Suspended",
+            "833f17b95c6db3fd": "Running/Suspended",
+            "a3f39e35774610ebf7327398382bb002": "Running/Suspended"
+          }
+        }
+      ]
+    },
+    {
+      "name": "three_level_finished_mid_idle_leaf",
+      "isControl": false,
+      "personCancelIntent": false,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [
+            "5960fe6ace8b67cccf50a39523e27d57",
+            "6d3cba8172273244"
+          ],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "5960fe6ace8b67cccf50a39523e27d57": "Finished/Cancelled(run_expired)",
+            "6d3cba8172273244": "Finished/Cancelled(run_expired)",
+            "83b0f9e6c1170db7226b363943e00805": "Finished/Finished"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [
+            "5960fe6ace8b67cccf50a39523e27d57",
+            "6d3cba8172273244",
+            "83b0f9e6c1170db7226b363943e00805"
+          ],
+          "errorType": null,
+          "finalStates": {
+            "5960fe6ace8b67cccf50a39523e27d57": "Deleted",
+            "6d3cba8172273244": "Deleted",
+            "83b0f9e6c1170db7226b363943e00805": "Deleted"
+          }
+        },
+        {
+          "operation": "client_expiry",
+          "endedIds": [
+            "6d3cba8172273244"
+          ],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "5960fe6ace8b67cccf50a39523e27d57": "Running/Suspended",
+            "6d3cba8172273244": "Finished/Finished(run_expired)",
+            "83b0f9e6c1170db7226b363943e00805": "Finished/Finished"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "5960fe6ace8b67cccf50a39523e27d57": "Running/Suspended",
+            "6d3cba8172273244": "Running/Suspended",
+            "83b0f9e6c1170db7226b363943e00805": "Finished/Finished"
+          }
+        }
+      ]
+    },
+    {
+      "name": "three_level_finished_mid_recent_leaf",
+      "isControl": false,
+      "personCancelIntent": false,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "13f4955eeea73bffa6ce265045eb7d75": "Finished/Finished",
+            "3539af910f9f5643aed5703b82e53564": "Running/Suspended",
+            "854c4864725bf5e8": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "13f4955eeea73bffa6ce265045eb7d75": "Finished/Finished",
+            "3539af910f9f5643aed5703b82e53564": "Running/Suspended",
+            "854c4864725bf5e8": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "client_expiry",
+          "endedIds": [
+            "854c4864725bf5e8"
+          ],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "13f4955eeea73bffa6ce265045eb7d75": "Finished/Finished",
+            "3539af910f9f5643aed5703b82e53564": "Running/Suspended",
+            "854c4864725bf5e8": "Finished/Finished(run_expired)"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "13f4955eeea73bffa6ce265045eb7d75": "Finished/Finished",
+            "3539af910f9f5643aed5703b82e53564": "Running/Suspended",
+            "854c4864725bf5e8": "Running/Suspended"
+          }
+        }
+      ]
+    },
+    {
+      "name": "person_cancel_below_finished_subtask",
+      "isControl": true,
+      "personCancelIntent": false,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "2cadc045da926956a6025fcc363bb79e": "Finished/Finished",
+            "a42958c5d175dcaa997ee6705b043466": "Running/Suspended",
+            "f085e83c2c2fe25c": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "2cadc045da926956a6025fcc363bb79e": "Finished/Finished",
+            "a42958c5d175dcaa997ee6705b043466": "Running/Suspended",
+            "f085e83c2c2fe25c": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "person_cancel",
+          "endedIds": [
+            "a42958c5d175dcaa997ee6705b043466",
+            "f085e83c2c2fe25c"
+          ],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "2cadc045da926956a6025fcc363bb79e": "Finished/Finished",
+            "a42958c5d175dcaa997ee6705b043466": "Finished/Cancelled(cancelled)",
+            "f085e83c2c2fe25c": "Finished/Cancelled(cancelled)"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "2cadc045da926956a6025fcc363bb79e": "Finished/Finished",
+            "a42958c5d175dcaa997ee6705b043466": "Running/Suspended",
+            "f085e83c2c2fe25c": "Running/Suspended"
+          }
+        }
+      ]
+    },
+    {
+      "name": "crash_mid_cancel_below_finished_subtask",
+      "isControl": false,
+      "personCancelIntent": true,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "5ef4ebebe24b92f1": "Running/Suspended",
+            "878e1e170b4cb86a78809ed1ddcc0d30": "Finished/Finished",
+            "dfaa543ccd71475fb29052800960efb9": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "5ef4ebebe24b92f1": "Running/Suspended",
+            "878e1e170b4cb86a78809ed1ddcc0d30": "Finished/Finished",
+            "dfaa543ccd71475fb29052800960efb9": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "5ef4ebebe24b92f1": "Running/Suspended",
+            "878e1e170b4cb86a78809ed1ddcc0d30": "Finished/Finished",
+            "dfaa543ccd71475fb29052800960efb9": "Running/Suspended"
+          }
+        }
+      ]
+    },
+    {
+      "name": "recently_expired_child_under_old_root",
+      "isControl": false,
+      "personCancelIntent": false,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "00cb86b25a0a953b2e7c56938e44c46c": "Finished/Cancelled(run_expired)",
+            "13f3ef2a04429e05": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "00cb86b25a0a953b2e7c56938e44c46c": "Finished/Cancelled(run_expired)",
+            "13f3ef2a04429e05": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "00cb86b25a0a953b2e7c56938e44c46c": "Finished/Cancelled(run_expired)",
+            "13f3ef2a04429e05": "Running/Suspended"
+          }
+        }
+      ]
+    },
+    {
+      "name": "more_candidates_than_one_pass",
+      "isControl": false,
+      "personCancelIntent": false,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [
+            "3172c8c81ad52278",
+            "33bae337aae62fd2",
+            "ed022ab2970db61f"
+          ],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "3172c8c81ad52278": "Finished/Cancelled(run_expired)",
+            "33bae337aae62fd2": "Finished/Cancelled(run_expired)",
+            "71bd2010abfb026f": "Running/Suspended",
+            "8decd1c7436483f1": "Running/Suspended",
+            "9d96022e77c11913": "Running/Suspended",
+            "ed022ab2970db61f": "Finished/Cancelled(run_expired)"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [
+            "3172c8c81ad52278",
+            "33bae337aae62fd2",
+            "71bd2010abfb026f"
+          ],
+          "errorType": null,
+          "finalStates": {
+            "3172c8c81ad52278": "Deleted",
+            "33bae337aae62fd2": "Deleted",
+            "71bd2010abfb026f": "Deleted",
+            "8decd1c7436483f1": "Running/Suspended",
+            "9d96022e77c11913": "Running/Suspended",
+            "ed022ab2970db61f": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "3172c8c81ad52278": "Running/Suspended",
+            "33bae337aae62fd2": "Running/Suspended",
+            "71bd2010abfb026f": "Running/Suspended",
+            "8decd1c7436483f1": "Running/Suspended",
+            "9d96022e77c11913": "Running/Suspended",
+            "ed022ab2970db61f": "Running/Suspended"
+          }
+        }
+      ]
+    },
+    {
+      "name": "equal_timestamps",
+      "isControl": false,
+      "personCancelIntent": false,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [
+            "1eaba9a4f6296d1f",
+            "85f0afbadef90dd6"
+          ],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "1eaba9a4f6296d1f": "Finished/Cancelled(run_expired)",
+            "85f0afbadef90dd6": "Finished/Cancelled(run_expired)",
+            "af68d3e2c975fd02": "Running/Suspended",
+            "d3f71c3a2c143ed4": "Running/Suspended",
+            "fa933f9ed12ea186": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [
+            "1eaba9a4f6296d1f",
+            "85f0afbadef90dd6"
+          ],
+          "errorType": null,
+          "finalStates": {
+            "1eaba9a4f6296d1f": "Deleted",
+            "85f0afbadef90dd6": "Deleted",
+            "af68d3e2c975fd02": "Running/Suspended",
+            "d3f71c3a2c143ed4": "Running/Suspended",
+            "fa933f9ed12ea186": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "1eaba9a4f6296d1f": "Running/Suspended",
+            "85f0afbadef90dd6": "Running/Suspended",
+            "af68d3e2c975fd02": "Running/Suspended",
+            "d3f71c3a2c143ed4": "Running/Suspended",
+            "fa933f9ed12ea186": "Running/Suspended"
+          }
+        }
+      ]
+    },
+    {
+      "name": "truncated_checks_step_json_alone",
+      "isControl": false,
+      "personCancelIntent": false,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": "JsonReaderException",
+          "finalStates": {
+            "bfe85761a6d246ab": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "bfe85761a6d246ab": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "client_expiry",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "bfe85761a6d246ab": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "bfe85761a6d246ab": "Running/Suspended"
+          }
+        }
+      ]
+    },
+    {
+      "name": "truncated_checks_step_json_with_healthy",
+      "isControl": false,
+      "personCancelIntent": false,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": "JsonReaderException",
+          "finalStates": {
+            "212a1e8960e080eb": "Running/Suspended",
+            "7aa8381b9553f9da": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [
+            "212a1e8960e080eb"
+          ],
+          "errorType": null,
+          "finalStates": {
+            "212a1e8960e080eb": "Deleted",
+            "7aa8381b9553f9da": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "212a1e8960e080eb": "Running/Suspended",
+            "7aa8381b9553f9da": "Running/Suspended"
+          }
+        }
+      ]
+    },
+    {
+      "name": "truncated_checks_step_json_in_child",
+      "isControl": false,
+      "personCancelIntent": false,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": "JsonReaderException",
+          "finalStates": {
+            "c70631f0906af68e8a5147ee5114c537": "Running/Suspended",
+            "d4ea970b4bc515ff": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "c70631f0906af68e8a5147ee5114c537": "Running/Suspended",
+            "d4ea970b4bc515ff": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "client_expiry",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": "JsonReaderException",
+          "finalStates": {
+            "c70631f0906af68e8a5147ee5114c537": "Running/Suspended",
+            "d4ea970b4bc515ff": "Running/Suspended"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "c70631f0906af68e8a5147ee5114c537": "Running/Suspended",
+            "d4ea970b4bc515ff": "Running/Suspended"
+          }
+        }
+      ]
+    },
+    {
+      "name": "large_finished_tree",
+      "isControl": true,
+      "personCancelIntent": false,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "02c478fb6652b7a37f9a43d50c92a8ef": "Finished/Finished",
+            "27713d4af5c367559763cf49fbf8f75e": "Finished/Finished",
+            "324bf2b150b9719691fb6f0bde25d203": "Finished/Finished",
+            "333b834b3bf53e0e8c8cd9bbb9ba9f8d": "Finished/Finished",
+            "3cc2162e3caf3aed300d2df5f156992e": "Finished/Finished",
+            "65cd2e02e519d30146cb93b78b858661": "Finished/Finished",
+            "6a7b14c81665a0c840fdbaef604807bc": "Finished/Finished",
+            "708f23d495638529b5589049c0790662": "Finished/Finished",
+            "72a50ceaa94c2a977b76e78533414cb8": "Finished/Finished",
+            "731193fdf0250b08c69be1a7d8df924a": "Finished/Finished",
+            "7b1b95774905ecb7cf7c263c2bd8c9e5": "Finished/Finished",
+            "aef7e783e6dc7c02574791c79701264f": "Finished/Finished",
+            "af25b48c2703f257be1203b5f4ed24d4": "Finished/Finished",
+            "bd958f817c475bda9a84c0372ac25a42": "Finished/Finished",
+            "c314011c7eb3fe740f00d944bb4f824e": "Finished/Finished",
+            "c7107360020bcf390f007c632c47681e": "Finished/Finished",
+            "c95868a551db2a7e47e094f7fd533c99": "Finished/Finished",
+            "c9bb83508a015fe0410183ecb28a5e46": "Finished/Finished",
+            "d984deda48da128de734f7369712b357": "Finished/Finished",
+            "dcf0af367e42f32fe59fef39cbf6562b": "Finished/Finished",
+            "e264a1d5a71578280f49e67dc2acfec5": "Finished/Finished",
+            "e6b003561e973c13311870e0c9d58fdd": "Finished/Finished",
+            "ed76415af7b01e17f29277e0ff03d40b": "Finished/Finished",
+            "eea8bafa758d0be401176f962f9dbe9f": "Finished/Finished",
+            "efeae3ceb99e389b": "Finished/Finished"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [
+            "02c478fb6652b7a37f9a43d50c92a8ef",
+            "27713d4af5c367559763cf49fbf8f75e",
+            "324bf2b150b9719691fb6f0bde25d203",
+            "333b834b3bf53e0e8c8cd9bbb9ba9f8d",
+            "3cc2162e3caf3aed300d2df5f156992e",
+            "65cd2e02e519d30146cb93b78b858661",
+            "6a7b14c81665a0c840fdbaef604807bc",
+            "708f23d495638529b5589049c0790662",
+            "72a50ceaa94c2a977b76e78533414cb8",
+            "731193fdf0250b08c69be1a7d8df924a",
+            "7b1b95774905ecb7cf7c263c2bd8c9e5",
+            "aef7e783e6dc7c02574791c79701264f",
+            "af25b48c2703f257be1203b5f4ed24d4",
+            "bd958f817c475bda9a84c0372ac25a42",
+            "c314011c7eb3fe740f00d944bb4f824e",
+            "c7107360020bcf390f007c632c47681e",
+            "c95868a551db2a7e47e094f7fd533c99",
+            "c9bb83508a015fe0410183ecb28a5e46",
+            "d984deda48da128de734f7369712b357",
+            "dcf0af367e42f32fe59fef39cbf6562b",
+            "e264a1d5a71578280f49e67dc2acfec5",
+            "e6b003561e973c13311870e0c9d58fdd",
+            "ed76415af7b01e17f29277e0ff03d40b",
+            "eea8bafa758d0be401176f962f9dbe9f",
+            "efeae3ceb99e389b"
+          ],
+          "errorType": null,
+          "finalStates": {
+            "02c478fb6652b7a37f9a43d50c92a8ef": "Deleted",
+            "27713d4af5c367559763cf49fbf8f75e": "Deleted",
+            "324bf2b150b9719691fb6f0bde25d203": "Deleted",
+            "333b834b3bf53e0e8c8cd9bbb9ba9f8d": "Deleted",
+            "3cc2162e3caf3aed300d2df5f156992e": "Deleted",
+            "65cd2e02e519d30146cb93b78b858661": "Deleted",
+            "6a7b14c81665a0c840fdbaef604807bc": "Deleted",
+            "708f23d495638529b5589049c0790662": "Deleted",
+            "72a50ceaa94c2a977b76e78533414cb8": "Deleted",
+            "731193fdf0250b08c69be1a7d8df924a": "Deleted",
+            "7b1b95774905ecb7cf7c263c2bd8c9e5": "Deleted",
+            "aef7e783e6dc7c02574791c79701264f": "Deleted",
+            "af25b48c2703f257be1203b5f4ed24d4": "Deleted",
+            "bd958f817c475bda9a84c0372ac25a42": "Deleted",
+            "c314011c7eb3fe740f00d944bb4f824e": "Deleted",
+            "c7107360020bcf390f007c632c47681e": "Deleted",
+            "c95868a551db2a7e47e094f7fd533c99": "Deleted",
+            "c9bb83508a015fe0410183ecb28a5e46": "Deleted",
+            "d984deda48da128de734f7369712b357": "Deleted",
+            "dcf0af367e42f32fe59fef39cbf6562b": "Deleted",
+            "e264a1d5a71578280f49e67dc2acfec5": "Deleted",
+            "e6b003561e973c13311870e0c9d58fdd": "Deleted",
+            "ed76415af7b01e17f29277e0ff03d40b": "Deleted",
+            "eea8bafa758d0be401176f962f9dbe9f": "Deleted",
+            "efeae3ceb99e389b": "Deleted"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "02c478fb6652b7a37f9a43d50c92a8ef": "Finished/Finished",
+            "27713d4af5c367559763cf49fbf8f75e": "Finished/Finished",
+            "324bf2b150b9719691fb6f0bde25d203": "Finished/Finished",
+            "333b834b3bf53e0e8c8cd9bbb9ba9f8d": "Finished/Finished",
+            "3cc2162e3caf3aed300d2df5f156992e": "Finished/Finished",
+            "65cd2e02e519d30146cb93b78b858661": "Finished/Finished",
+            "6a7b14c81665a0c840fdbaef604807bc": "Finished/Finished",
+            "708f23d495638529b5589049c0790662": "Finished/Finished",
+            "72a50ceaa94c2a977b76e78533414cb8": "Finished/Finished",
+            "731193fdf0250b08c69be1a7d8df924a": "Finished/Finished",
+            "7b1b95774905ecb7cf7c263c2bd8c9e5": "Finished/Finished",
+            "aef7e783e6dc7c02574791c79701264f": "Finished/Finished",
+            "af25b48c2703f257be1203b5f4ed24d4": "Finished/Finished",
+            "bd958f817c475bda9a84c0372ac25a42": "Finished/Finished",
+            "c314011c7eb3fe740f00d944bb4f824e": "Finished/Finished",
+            "c7107360020bcf390f007c632c47681e": "Finished/Finished",
+            "c95868a551db2a7e47e094f7fd533c99": "Finished/Finished",
+            "c9bb83508a015fe0410183ecb28a5e46": "Finished/Finished",
+            "d984deda48da128de734f7369712b357": "Finished/Finished",
+            "dcf0af367e42f32fe59fef39cbf6562b": "Finished/Finished",
+            "e264a1d5a71578280f49e67dc2acfec5": "Finished/Finished",
+            "e6b003561e973c13311870e0c9d58fdd": "Finished/Finished",
+            "ed76415af7b01e17f29277e0ff03d40b": "Finished/Finished",
+            "eea8bafa758d0be401176f962f9dbe9f": "Finished/Finished",
+            "efeae3ceb99e389b": "Finished/Finished"
+          }
+        }
+      ]
+    },
+    {
+      "name": "large_unfinished_tree_with_trailing_run",
+      "isControl": false,
+      "personCancelIntent": false,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [
+            "9b90806a4973ffc0"
+          ],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "1f27c9adc3fcb8eafa06070d063768a6": "Finished/Finished",
+            "289df07429e733b542c9871ffe18ee72": "Finished/Finished",
+            "32f2e6397c99a393cbab68faecb6b0ca": "Finished/Finished",
+            "357e2333597c31b582312a92f4523525": "Finished/Finished",
+            "3e9afb5545f8213679b1152d7159f369": "Finished/Finished",
+            "5c97a256b5356beb91d8f472ff2dcad0": "Finished/Finished",
+            "62777c10001dc9db2fbd29d3e0f4e01e": "Finished/Finished",
+            "6939d86dad471d78a6ae518a8a9edde0": "Finished/Finished",
+            "883a51189bd67d09c427410631a7299a": "Finished/Finished",
+            "8fa22b53d409cdf48be7307f915222f3": "Finished/Finished",
+            "9b90806a4973ffc0": "Finished/Cancelled(run_expired)",
+            "af5896c2b09f9c2701530591761174d5": "Finished/Finished",
+            "afc7263a446ea00822051f05aa8dec8d": "Finished/Finished",
+            "bb447207aba8b51e1b07c514d4733d94": "Finished/Finished",
+            "bb598ad47c4ddc3bc6e34318e1e5c9f5": "Finished/Finished",
+            "c4537b09aa8b72ac78e2231d76f2f547": "Finished/Finished",
+            "c8760f9fe43c03995a06d614060ddd1d": "Finished/Finished",
+            "cad4aee2e6745e4b42d6b6ab8f5eb0cd": "Finished/Finished",
+            "cd8293209560529f8ebbe32435fbfd76": "Finished/Finished",
+            "df7ee9879902745a999b95b938b7fc01": "Finished/Finished",
+            "e1b4082b852386c148374fb24d97b69c": "Finished/Finished",
+            "e215f140ad58effca5140b5e552eeac1": "Finished/Finished",
+            "e7fefb409aa023f4507f529887e7653c": "Finished/Finished",
+            "f7dd90ee611f3df8bef3f52df404ddd7": "Finished/Finished",
+            "feb5acc3d515021634200b524fe77282": "Finished/Finished",
+            "zzz-trailing-large": "Finished/Finished"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [
+            "1f27c9adc3fcb8eafa06070d063768a6",
+            "289df07429e733b542c9871ffe18ee72",
+            "32f2e6397c99a393cbab68faecb6b0ca",
+            "357e2333597c31b582312a92f4523525",
+            "3e9afb5545f8213679b1152d7159f369",
+            "5c97a256b5356beb91d8f472ff2dcad0",
+            "62777c10001dc9db2fbd29d3e0f4e01e",
+            "6939d86dad471d78a6ae518a8a9edde0",
+            "883a51189bd67d09c427410631a7299a",
+            "8fa22b53d409cdf48be7307f915222f3",
+            "9b90806a4973ffc0",
+            "af5896c2b09f9c2701530591761174d5",
+            "afc7263a446ea00822051f05aa8dec8d",
+            "bb447207aba8b51e1b07c514d4733d94",
+            "bb598ad47c4ddc3bc6e34318e1e5c9f5",
+            "c4537b09aa8b72ac78e2231d76f2f547",
+            "c8760f9fe43c03995a06d614060ddd1d",
+            "cad4aee2e6745e4b42d6b6ab8f5eb0cd",
+            "cd8293209560529f8ebbe32435fbfd76",
+            "df7ee9879902745a999b95b938b7fc01",
+            "e1b4082b852386c148374fb24d97b69c",
+            "e215f140ad58effca5140b5e552eeac1",
+            "e7fefb409aa023f4507f529887e7653c",
+            "f7dd90ee611f3df8bef3f52df404ddd7",
+            "feb5acc3d515021634200b524fe77282"
+          ],
+          "errorType": null,
+          "finalStates": {
+            "1f27c9adc3fcb8eafa06070d063768a6": "Deleted",
+            "289df07429e733b542c9871ffe18ee72": "Deleted",
+            "32f2e6397c99a393cbab68faecb6b0ca": "Deleted",
+            "357e2333597c31b582312a92f4523525": "Deleted",
+            "3e9afb5545f8213679b1152d7159f369": "Deleted",
+            "5c97a256b5356beb91d8f472ff2dcad0": "Deleted",
+            "62777c10001dc9db2fbd29d3e0f4e01e": "Deleted",
+            "6939d86dad471d78a6ae518a8a9edde0": "Deleted",
+            "883a51189bd67d09c427410631a7299a": "Deleted",
+            "8fa22b53d409cdf48be7307f915222f3": "Deleted",
+            "9b90806a4973ffc0": "Deleted",
+            "af5896c2b09f9c2701530591761174d5": "Deleted",
+            "afc7263a446ea00822051f05aa8dec8d": "Deleted",
+            "bb447207aba8b51e1b07c514d4733d94": "Deleted",
+            "bb598ad47c4ddc3bc6e34318e1e5c9f5": "Deleted",
+            "c4537b09aa8b72ac78e2231d76f2f547": "Deleted",
+            "c8760f9fe43c03995a06d614060ddd1d": "Deleted",
+            "cad4aee2e6745e4b42d6b6ab8f5eb0cd": "Deleted",
+            "cd8293209560529f8ebbe32435fbfd76": "Deleted",
+            "df7ee9879902745a999b95b938b7fc01": "Deleted",
+            "e1b4082b852386c148374fb24d97b69c": "Deleted",
+            "e215f140ad58effca5140b5e552eeac1": "Deleted",
+            "e7fefb409aa023f4507f529887e7653c": "Deleted",
+            "f7dd90ee611f3df8bef3f52df404ddd7": "Deleted",
+            "feb5acc3d515021634200b524fe77282": "Deleted",
+            "zzz-trailing-large": "Finished/Finished"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "1f27c9adc3fcb8eafa06070d063768a6": "Finished/Finished",
+            "289df07429e733b542c9871ffe18ee72": "Finished/Finished",
+            "32f2e6397c99a393cbab68faecb6b0ca": "Finished/Finished",
+            "357e2333597c31b582312a92f4523525": "Finished/Finished",
+            "3e9afb5545f8213679b1152d7159f369": "Finished/Finished",
+            "5c97a256b5356beb91d8f472ff2dcad0": "Finished/Finished",
+            "62777c10001dc9db2fbd29d3e0f4e01e": "Finished/Finished",
+            "6939d86dad471d78a6ae518a8a9edde0": "Finished/Finished",
+            "883a51189bd67d09c427410631a7299a": "Finished/Finished",
+            "8fa22b53d409cdf48be7307f915222f3": "Finished/Finished",
+            "9b90806a4973ffc0": "Running/Suspended",
+            "af5896c2b09f9c2701530591761174d5": "Finished/Finished",
+            "afc7263a446ea00822051f05aa8dec8d": "Finished/Finished",
+            "bb447207aba8b51e1b07c514d4733d94": "Finished/Finished",
+            "bb598ad47c4ddc3bc6e34318e1e5c9f5": "Finished/Finished",
+            "c4537b09aa8b72ac78e2231d76f2f547": "Finished/Finished",
+            "c8760f9fe43c03995a06d614060ddd1d": "Finished/Finished",
+            "cad4aee2e6745e4b42d6b6ab8f5eb0cd": "Finished/Finished",
+            "cd8293209560529f8ebbe32435fbfd76": "Finished/Finished",
+            "df7ee9879902745a999b95b938b7fc01": "Finished/Finished",
+            "e1b4082b852386c148374fb24d97b69c": "Finished/Finished",
+            "e215f140ad58effca5140b5e552eeac1": "Finished/Finished",
+            "e7fefb409aa023f4507f529887e7653c": "Finished/Finished",
+            "f7dd90ee611f3df8bef3f52df404ddd7": "Finished/Finished",
+            "feb5acc3d515021634200b524fe77282": "Finished/Finished",
+            "zzz-trailing-large": "Finished/Finished"
+          }
+        }
+      ]
+    },
+    {
+      "name": "unfinished_cancel_with_trailing_run",
+      "isControl": false,
+      "personCancelIntent": true,
+      "operations": [
+        {
+          "operation": "idle_sweep",
+          "endedIds": [
+            "1f14673ca0c913c3"
+          ],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "1f14673ca0c913c3": "Finished/Cancelled(run_expired)",
+            "zzz-trailing-cancel": "Finished/Finished"
+          }
+        },
+        {
+          "operation": "retention_sweep",
+          "endedIds": [],
+          "deletedIds": [
+            "1f14673ca0c913c3"
+          ],
+          "errorType": null,
+          "finalStates": {
+            "1f14673ca0c913c3": "Deleted",
+            "zzz-trailing-cancel": "Finished/Finished"
+          }
+        },
+        {
+          "operation": "startup_recovery",
+          "endedIds": [],
+          "deletedIds": [],
+          "errorType": null,
+          "finalStates": {
+            "1f14673ca0c913c3": "Running/Suspended",
+            "zzz-trailing-cancel": "Finished/Finished"
+          }
+        }
+      ]
+    }
+  ]
+}
