@@ -1,7 +1,6 @@
 using Elsa.Common.DistributedHosting.DistributedLocks;
 using Elsa.Scheduling;
 using Elsa.Workflows;
-using Elsa.Workflows.Management;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
@@ -72,8 +71,8 @@ public static class WorkflowInstanceLock
 
     /// <summary>
     /// True when <paramref name="provider"/> provides real locking. Elsa's
-    /// <see cref="NoopDistributedSynchronizationProvider"/> hands out handles that lock nothing, so treating
-    /// it as present would silently bypass <see cref="BrainCellInstanceLocks"/>.
+    /// <see cref="NoopDistributedSynchronizationProvider"/> hands out no-op handles, so
+    /// <see cref="RunAsync"/> uses the local instance-lock fallback for this provider.
     /// </summary>
     public static bool IsEffectiveDistributedLock(IDistributedLockProvider? provider)
         => provider is not null and not NoopDistributedSynchronizationProvider;
@@ -213,7 +212,6 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
     private readonly TimeSpan _timeoutRescheduleDelay;
     private readonly ILogger<DistributedLockingWorkflowRuntime>? _logger;
     private readonly IRunClaimFence? _claimFence;
-    private readonly IWorkflowInstanceStore? _instances;
 
     public DistributedLockingWorkflowRuntime(
         IWorkflowRuntime inner,
@@ -223,8 +221,7 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
         IWorkflowScheduler? workflowScheduler = null,
         TimeSpan? timeoutRescheduleDelay = null,
         ILogger<DistributedLockingWorkflowRuntime>? logger = null,
-        IRunClaimFence? claimFence = null,
-        IWorkflowInstanceStore? instances = null)
+        IRunClaimFence? claimFence = null)
     {
         _inner = inner;
         _distributedLocks = distributedLocks;
@@ -236,7 +233,6 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
             : WorkflowInstanceLock.DefaultTimeoutRescheduleDelay;
         _logger = logger;
         _claimFence = claimFence;
-        _instances = instances;
     }
 
     /// <summary>
@@ -262,7 +258,7 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
     private IWorkflowClient Wrap(IWorkflowClient inner)
         => new DistributedLockingWorkflowClient(
             inner, _distributedLocks, _localLocks, _lockTimeout,
-            _workflowScheduler, _timeoutRescheduleDelay, _logger, _claimFence, _instances);
+            _workflowScheduler, _timeoutRescheduleDelay, _logger, _claimFence);
 
     public Task<CanStartWorkflowResult> CanStartWorkflowAsync(string definitionId, StartWorkflowRuntimeParams? options = null)
         => _inner.CanStartWorkflowAsync(definitionId, options);
@@ -327,7 +323,6 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
     private readonly TimeSpan _timeoutRescheduleDelay;
     private readonly ILogger? _logger;
     private readonly IRunClaimFence? _claimFence;
-    private readonly IWorkflowInstanceStore? _instances;
 
     public DistributedLockingWorkflowClient(
         IWorkflowClient inner,
@@ -337,8 +332,7 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
         IWorkflowScheduler? workflowScheduler = null,
         TimeSpan? timeoutRescheduleDelay = null,
         ILogger? logger = null,
-        IRunClaimFence? claimFence = null,
-        IWorkflowInstanceStore? instances = null)
+        IRunClaimFence? claimFence = null)
     {
         _inner = inner;
         _distributedLocks = distributedLocks;
@@ -348,7 +342,6 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
         _timeoutRescheduleDelay = timeoutRescheduleDelay ?? WorkflowInstanceLock.DefaultTimeoutRescheduleDelay;
         _logger = logger;
         _claimFence = claimFence;
-        _instances = instances;
     }
 
     public string WorkflowInstanceId => _inner.WorkflowInstanceId;
@@ -382,40 +375,8 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
                         // Elsa answers null when it could not read the saved state: that is a failure too.
                         var fresh = await _inner.ExportStateAsync(lockCt).ConfigureAwait(false)
                             ?? throw new InvalidOperationException("The saved workflow state could not be read; the resume must be tried again.");
-                        var ancestry = await ElsaBrainCellBridgeService.InspectAncestryAsync(_instances, fresh, lockCt).ConfigureAwait(false);
-                        if (ancestry.Outcome is ElsaBrainCellBridgeService.AncestryOutcome.CancelRequested
-                            or ElsaBrainCellBridgeService.AncestryOutcome.AncestorEnded)
-                        {
-                            return new RunWorkflowInstanceResponse
-                            {
-                                WorkflowInstanceId = WorkflowInstanceId,
-                                Status = fresh.Status,
-                                SubStatus = fresh.SubStatus,
-                                Incidents = fresh.Incidents,
-                            };
-                        }
-                        if (ancestry.Outcome is ElsaBrainCellBridgeService.AncestryOutcome.Unresolved
-                            or ElsaBrainCellBridgeService.AncestryOutcome.MissingParent)
-                            throw new InvalidOperationException("Workflow ancestry could not be verified; the resume must be tried again.");
-                        try
-                        {
-                            (fresh, _) = await StoredClaimFinisher.FinishIfPendingAsync(_inner, fresh, bookmarks: null, _instances, lockCt)
-                                .ConfigureAwait(false);
-                        }
-                        catch (StoredClaimBlockedByCancelException ex) when (ex.HighestMarkedId is not null)
-                        {
-                            return new RunWorkflowInstanceResponse
-                            {
-                                WorkflowInstanceId = WorkflowInstanceId,
-                                Status = fresh.Status,
-                                SubStatus = fresh.SubStatus,
-                                Incidents = fresh.Incidents,
-                            };
-                        }
-                        catch (StoredClaimBlockedByCancelException)
-                        {
-                            throw new InvalidOperationException("Workflow ancestry could not be verified; the resume must be tried again.");
-                        }
+                        (fresh, _) = await StoredClaimFinisher.FinishIfPendingAsync(_inner, fresh, bookmarks: null, lockCt)
+                            .ConfigureAwait(false);
 
                         if (fresh.Status == WorkflowStatus.Finished
                             || !fresh.Bookmarks.Any(b => string.Equals(b.Id, request.BookmarkId, StringComparison.Ordinal)))

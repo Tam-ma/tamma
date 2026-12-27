@@ -1,6 +1,6 @@
 {
   "catalog_version": 1,
-  "engine_version": 28,
+  "engine_version": 29,
   "engines": [
     {
       "engine": 1,
@@ -447,6 +447,17 @@
       "coded_rules_added": [
         "verify checks_absent"
       ]
+    },
+    {
+      "engine": 29,
+      "protocol_versions": [
+        "v1",
+        "v2",
+        "v3"
+      ],
+      "activities_added": [],
+      "inputs_added": [],
+      "spec_fields_added": []
     }
   ],
   "activities": [

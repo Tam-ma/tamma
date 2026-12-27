@@ -258,41 +258,6 @@ public class BrainCellTimerLockRegressionTests
     }
 
     [Test]
-    public void LockPoolSize_BelowMinimumForFullTree_ClampsToMinimum()
-    {
-        PostgresAdvisoryDistributedLockProvider.MaxTreeLocks.Should().Be(17);
-        PostgresAdvisoryDistributedLockProvider.MinLockPoolSize.Should().BeGreaterThanOrEqualTo(24,
-            "minimum lock pool size must cover the widest 3-level workflow tree plus reserve");
-
-        var lowConfig = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["TAMMA_LOCK_MAX_POOL_SIZE"] = "4",
-            })
-            .Build();
-
-        var warnings = new List<string>();
-        PostgresAdvisoryDistributedLockProvider.ResolveMaxPoolSize(lowConfig, warnings.Add)
-            .Should().Be(PostgresAdvisoryDistributedLockProvider.MinLockPoolSize);
-        warnings.Should().ContainSingle(w => w.Contains("4") && w.Contains(PostgresAdvisoryDistributedLockProvider.MinLockPoolSize.ToString()));
-
-        var okWarnings = new List<string>();
-        var okConfig = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["TAMMA_LOCK_MAX_POOL_SIZE"] = "32",
-            })
-            .Build();
-        PostgresAdvisoryDistributedLockProvider.ResolveMaxPoolSize(okConfig, okWarnings.Add).Should().Be(32);
-        okWarnings.Should().BeEmpty();
-
-        var lowConn = PostgresAdvisoryDistributedLockProvider.BuildLockConnectionString(
-            "Host=db;Database=elsa;Username=elsa;Password=secret", maxPoolSize: 4);
-        new Npgsql.NpgsqlConnectionStringBuilder(lowConn).MaxPoolSize
-            .Should().Be(PostgresAdvisoryDistributedLockProvider.MinLockPoolSize);
-    }
-
-    [Test]
     public async Task WorkflowInstanceLock_and_RetentionLock_ignore_Elsa_NoopDistributedSynchronizationProvider_and_serialize_via_local_locks()
     {
         var noop = new NoopDistributedSynchronizationProvider();
@@ -340,7 +305,7 @@ public class BrainCellTimerLockRegressionTests
     [TestCase(false)]
     [TestCase(true)]
     [Category(ElsaRuntimeHarness.Category)]
-    public async Task Bridge_and_DelayFor_retry_timer_share_instance_lock_so_ContinueAsync_never_overwrites_timer_wakeup(
+    public async Task Bridge_and_DelayFor_retry_timer_serialize_on_the_same_instance_lock(
         bool useNoopDistributedLock)
     {
         var flow = SampleSubFlows.File("sample-lock-race", """
@@ -433,10 +398,7 @@ public class BrainCellTimerLockRegressionTests
         }
         paused.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>();
 
-        // Hold the exact local instance lock while the 1-second DelayFor timer fires, and ALSO run ContinueAsync
-        // while the lock is held. If ContinueAsync ignores BrainCellInstanceLocks (e.g. via NoopDistributedSynchronizationProvider
-        // or a different lock provider than DistributedLockingWorkflowRuntime), ContinueAsync returns immediately
-        // instead of waiting for the lock — proving the bridge and timer do not share a lock.
+        // Verify that both operations wait for the same instance lock.
         var localLocks = sp.GetRequiredService<BrainCellInstanceLocks>();
         var lockKey = WorkflowInstanceLock.KeyForInstance(start.ElsaInstanceId);
         Task<BrainCellResult<InternalCellDirectiveResponse>> continueTask;

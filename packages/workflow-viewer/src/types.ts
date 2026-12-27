@@ -120,7 +120,7 @@ export interface WorkflowEdge {
   to: string;
   /** Branch label (e.g. an outcome name) shown on the edge. */
   label?: string;
-  /** `stop`: a person ends the flow here. `resume`: a lost run goes on here. Left out for all others. */
+  /** `stop`: a person ends the flow here. `resume`: a run resumes here. Left out for all others. */
   kind?: 'stop' | 'resume';
   /** In a flow made of parts: the `entry` of the next part at which this route goes on. */
   enterAt?: string;

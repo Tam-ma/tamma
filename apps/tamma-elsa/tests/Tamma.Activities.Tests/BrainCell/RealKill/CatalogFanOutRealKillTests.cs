@@ -394,7 +394,7 @@ public class CatalogFanOutRealKillTests
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
-        // Conflicting "decline" is rejected with 409 while stored "approve" advances the run to "after"!
+        // Compare the conflicting response and the next stage after approval.
         var conflict = await client2.RespondAsync(RespondReq(FanOutCaller, runId, atApprove, wait.WaitId, "decline"));
         (conflict.StatusCode, conflict.ErrorCode).Should().Be((409, "not_awaiting_human"));
 

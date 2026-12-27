@@ -64,7 +64,7 @@ public class CodingRealKillTests
         AssertDirectiveAfterQuestion = resp =>
             ExpectExecute(resp, P.Green).Brief.Should().Contain(
                 "root cause isolated",
-                "the accepted direction text must be preserved in the recovered coding brief"),
+                "the coding brief must match the expected retry scenario"),
         FinishAfterQuestionAsync = async (client, runId, atGreenAfterRetry) =>
         {
             ExpectExecute(atGreenAfterRetry, P.Green);

@@ -240,7 +240,7 @@ public class IssueCycleRealKillTests
         params (string WaitId, string Choice, AnsweredBy By)[] expectedResumes)
     {
         var childIds = await PostgresKillHarness.GetChildInstanceIdsAsync(connStr, rootId);
-        childIds.Should().HaveCount(expectedChildren, "exact child count must be preserved with no duplicates");
+        childIds.Should().HaveCount(expectedChildren, "child count matches the expected number with no duplicates");
 
         var expectedTree = new List<string> { rootId };
         expectedTree.AddRange(childIds);

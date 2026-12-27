@@ -38,6 +38,25 @@ mkdir -p "$logs"
 
 rc=0
 failed=""
+hang_timeout="${BLAME_HANG_TIMEOUT:-5m}"
+
+# Called by the trap below.
+# shellcheck disable=SC2329
+dump_active_on_signal() {
+  echo "==== INTERRUPTED / CANCELLED — DIAGNOSTICS ===="
+  for f in "$logs"/*.log; do
+    [ -f "$f" ] || continue
+    echo "---- TAIL OF $(basename "$f") ----"
+    tail -100 "$f"
+  done
+  for seq in tests/*/TestResults/*/Sequence_*.xml tests/*/TestResults/Sequence_*.xml; do
+    [ -f "$seq" ] || continue
+    echo "---- BLAME SEQUENCE ($seq) ----"
+    cat "$seq"
+  done
+  exit 143
+}
+trap dump_active_on_signal TERM INT
 
 coverage_args=()
 if [ "${COVERAGE:-0}" = "1" ]; then
@@ -50,7 +69,7 @@ run_project() {
   local name; name="$(basename "$proj")"
   echo "::group::$name"
   if dotnet test "$proj" --no-build -c Release --verbosity minimal --logger trx \
-       --blame-hang --blame-hang-timeout 8m ${coverage_args[@]+"${coverage_args[@]}"} "$@" > "$logs/$name.log" 2>&1; then
+       --blame-hang --blame-hang-timeout "$hang_timeout" ${coverage_args[@]+"${coverage_args[@]}"} "$@" > "$logs/$name.log" 2>&1; then
     tail -4 "$logs/$name.log"
   else
     echo "PROJECT-FAILED: $name"
@@ -114,10 +133,12 @@ case "$mode" in
     done
     ;;
   workflow-exec)
+    hang_timeout="${BLAME_HANG_TIMEOUT:-3m}"
     run_shard Tamma.Activities.Tests "${2:?shard index required}" "${3:?shard total required}" \
       dotnet-test-weights-workflow-exec.json WorkflowExecution
     ;;
   cycle-reentry)
+    hang_timeout="${BLAME_HANG_TIMEOUT:-8m}"
     run_project tests/Tamma.Activities.Tests/ --filter "TestCategory=CycleReEntry"
     ;;
   api)
@@ -146,6 +167,11 @@ if [ "$rc" -ne 0 ]; then
     else
       echo "  (no .trx found)"
     fi
+    for seq in "tests/$n/TestResults"/*/Sequence_*.xml "tests/$n/TestResults"/Sequence_*.xml; do
+      [ -f "$seq" ] || continue
+      echo "---- BLAME HANG SEQUENCE ($seq) ----"
+      cat "$seq"
+    done
     echo "---- OUTPUT OF FAILED PROJECT $n (tail 200) ----"
     tail -200 "$logs/$n.log"
   done

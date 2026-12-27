@@ -556,7 +556,7 @@ public class WaitForDesktopStepActivity : Activity
     }
 
     /// <summary>
-    /// Single unified action attribution function shared by normal step completion and cancel
+    /// Action attribution function used during normal step completion
     /// (including <c>after_calls</c> steps and coded repo-git flows):
     /// <list type="bullet">
     ///   <item>When <c>after_calls</c> is declared on <paramref name="stepJson"/>, ONLY checked
@@ -1240,7 +1240,7 @@ public class WaitForDesktopStepActivity : Activity
     public static IEnumerable<string> ActionKeysOf(string stepJson)
         => DeclaredActionCallsOf(stepJson).Select(c => c.ActionKey).Distinct(StringComparer.Ordinal).ToList();
 
-    public static bool TakesNothingToDo(string stepJson)
+    private static bool TakesNothingToDo(string stepJson)
     {
         using var doc = JsonDocument.Parse(stepJson);
         return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("accepts_action_outcomes", out var taken)

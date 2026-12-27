@@ -1277,30 +1277,6 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
     }
 
     /// <summary>
-    /// Writes <see cref="ElsaBrainCellBridgeService.PropCancelRequested"/> directly onto a stored
-    /// workflow instance's JSON properties (used to plant a canary cancel run before booting an observer cell).
-    /// </summary>
-    public static async Task SetCancelRequestedMarkAsync(string connStr, string instanceId, string reason = "cancelled")
-    {
-        await using var conn = new NpgsqlConnection(connStr);
-        await conn.OpenAsync().ConfigureAwait(false);
-        string? data;
-        await using (var sel = new NpgsqlCommand("""SELECT "Data" FROM "Elsa"."WorkflowInstances" WHERE "Id" = @id;""", conn))
-        {
-            sel.Parameters.AddWithValue("id", instanceId);
-            data = (await sel.ExecuteScalarAsync().ConfigureAwait(false)) as string;
-        }
-        var root = JsonNode.Parse(data ?? throw new InvalidOperationException($"Missing Data for {instanceId}"))!.AsObject();
-        var props = root["properties"]?.AsObject() ?? new JsonObject();
-        root["properties"] = props;
-        props[ElsaBrainCellBridgeService.PropCancelRequested] = reason;
-        await using var upd = new NpgsqlCommand("""UPDATE "Elsa"."WorkflowInstances" SET "Data" = @data, "DataCompressionAlgorithm" = NULL WHERE "Id" = @id;""", conn);
-        upd.Parameters.AddWithValue("id", instanceId);
-        upd.Parameters.AddWithValue("data", root.ToJsonString());
-        await upd.ExecuteNonQueryAsync().ConfigureAwait(false);
-    }
-
-    /// <summary>
     /// Waits deterministically until <paramref name="instanceId"/> reaches the expected Status,
     /// optional SubStatus, and optional Directive ReasonCode in the same persisted snapshot.
     /// </summary>
@@ -1837,7 +1813,7 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
             {
                 actualResumes.Should().ContainSingle(
                     x => x.WaitId == exp.WaitId && x.Choice == exp.Choice.ToLowerInvariant() && x.By == exp.By,
-                    "accepted wait_id, choice, and author must be preserved in the ledger");
+                    "ledger records the expected wait_id, choice, and author");
             }
         }
 
@@ -1906,12 +1882,15 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
     }
 
     /// <summary>
-    /// Proves genuine lock overlap in PostgreSQL for <paramref name="targetInstanceId"/>: observes
-    /// <paramref name="holderServer"/> holding <paramref name="targetInstanceId"/>'s advisory lock
-    /// on its own lock connection (<c>application_name</c>), optionally a distinct backend holding
-    /// <paramref name="parentInstanceId"/>'s advisory lock, and a fresh <c>pg_try_advisory_lock</c>
-    /// attempt by <paramref name="waiterServer"/>'s lock connection for that exact lock key with
-    /// <c>query_start &gt;= sinceUtc</c>.
+    /// Waits until PostgreSQL shows <paramref name="holderServer"/> holding
+    /// <paramref name="targetInstanceId"/>'s advisory lock (and optionally
+    /// <paramref name="parentInstanceId"/>'s advisory lock on a distinct backend), no other 1-arg
+    /// advisory locks granted in the test database, and an <c>idle</c> backend on
+    /// <paramref name="waiterServer"/>'s lock pool whose completed <c>pg_try_advisory_lock</c>
+    /// query (<c>query_start &gt;= sinceUtc</c>) holds no granted advisory lock. Because the lock
+    /// key is a bound parameter (<c>$1</c>), <c>pg_stat_activity.query</c> does not expose the key
+    /// value itself; callers pair this observation with asserting that the competing HTTP request is
+    /// still blocked while the trap holds the lock and resolves cleanly once the trap is released.
     /// </summary>
     public static async Task WaitUntilCompetingLockAttemptObservedAsync(
         string connStr,
@@ -1925,7 +1904,7 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         var targetKey = PostgresAdvisoryDistributedLockProvider.ComputeAdvisoryKey(WorkflowInstanceLock.KeyForInstance(targetInstanceId));
         var targetHi = (long)unchecked((uint)(targetKey >> 32));
         var targetLo = (long)unchecked((uint)targetKey);
-        var keyPattern = $"%pg_try_advisory_lock(% /* key:{targetKey.ToString(System.Globalization.CultureInfo.InvariantCulture)} */";
+        const string keyPattern = "%pg_try_advisory_lock(%";
 
         long? parentHi = null;
         long? parentLo = null;
@@ -1984,6 +1963,7 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
                         AND a.pid <> th.pid
                         AND a.pid <> ph.pid
                         AND a.application_name = @waiterApp
+                        AND a.state = 'idle'
                         AND a.query LIKE @keyPattern
                         AND a.query_start >= @since
                         AND NOT EXISTS (
@@ -1992,6 +1972,15 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
                               AND gl.database = db.oid
                               AND gl.pid = a.pid
                               AND gl.granted = TRUE
+                        )
+                        AND NOT EXISTS (
+                            SELECT 1 FROM pg_locks ol, db
+                            WHERE ol.locktype = 'advisory'
+                              AND ol.database = db.oid
+                              AND ol.objsubid = 1
+                              AND ol.granted = TRUE
+                              AND NOT (ol.classid = @targetHi::bigint::oid AND ol.objid = @targetLo::bigint::oid)
+                              AND NOT (ol.classid = @parentHi::bigint::oid AND ol.objid = @parentLo::bigint::oid)
                         )
                   );
                   """
@@ -2015,6 +2004,7 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
                       WHERE a.datname = current_database()
                         AND a.pid <> th.pid
                         AND a.application_name = @waiterApp
+                        AND a.state = 'idle'
                         AND a.query LIKE @keyPattern
                         AND a.query_start >= @since
                         AND NOT EXISTS (
@@ -2023,6 +2013,14 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
                               AND gl.database = db.oid
                               AND gl.pid = a.pid
                               AND gl.granted = TRUE
+                        )
+                        AND NOT EXISTS (
+                            SELECT 1 FROM pg_locks ol, db
+                            WHERE ol.locktype = 'advisory'
+                              AND ol.database = db.oid
+                              AND ol.objsubid = 1
+                              AND ol.granted = TRUE
+                              AND NOT (ol.classid = @targetHi::bigint::oid AND ol.objid = @targetLo::bigint::oid)
                         )
                   );
                   """;

@@ -29,10 +29,10 @@ internal sealed record RealKillFlowSpec
     public AnsweredBy AcceptedBy { get; init; } = AnsweredBy.User;
     public string? AcceptedAnswerText { get; init; }
 
-    /// <summary>Optional assertion verifying the question prompt/options persisted across restart.</summary>
+    /// <summary>Optional assertion for question comparison after restart.</summary>
     public Action<InternalAwaitHuman>? AssertQuestion { get; init; }
 
-    /// <summary>Optional assertion verifying the directive returned right after answering (e.g. preserved direction text).</summary>
+    /// <summary>Optional assertion for the expected follow-up directive.</summary>
     public Action<InternalCellDirectiveResponse>? AssertDirectiveAfterQuestion { get; init; }
 
     /// <summary>True when the flow binds a RunContext visible via <c>/workflows/active</c>.</summary>
@@ -58,7 +58,7 @@ internal sealed record RealKillFlowSpec
 /// Reusable real-process, real-PostgreSQL implementations of the 7 non-fan-out matrix points.
 /// Every scenario speaks solely through <see cref="SignedBridgeHttpClient"/> and verifies:
 /// exact step continuation with <c>resumeUnclaimed: false</c>, recovery via <c>/continue</c> first,
-/// zero duplicate step hand-outs/approvals/children/events, preserved answers and choices,
+/// zero duplicate step hand-outs/approvals/children/events, answer and choice comparison,
 /// complete terminal DB state, and documented repeat behavior.
 /// </summary>
 internal static class RealKillScenarioRunner
@@ -503,7 +503,7 @@ internal static class RealKillScenarioRunner
         claimedBm.Should().Be(atWait.BookmarkToken);
         hasInput.Should().BeTrue();
 
-        // Recover with resumeUnclaimed OFF and /continue FIRST (proving the stored answer itself is recovered).
+        // Call /continue first with resumeUnclaimed disabled.
         await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
@@ -529,8 +529,8 @@ internal static class RealKillScenarioRunner
             expectedResumes: resumes,
             expectedAllInstancesInDb: flow.ExpectedChildren == 0 ? new[] { atWait.ElsaInstanceId } : null);
 
-        // If the question has a conflicting choice, also prove a conflicting answer after SIGKILL is refused
-        // with 409 while the first accepted answer still advances the run (with resumeUnclaimed OFF).
+        // When the question has a conflicting choice, compare the conflicting response and the
+        // follow-up directive after restart with resumeUnclaimed disabled.
         if (flow.ConflictingChoice is { } conflictChoice)
         {
             var runId2 = $"rk-{flow.ShortName}-ansconf";

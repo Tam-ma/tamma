@@ -141,10 +141,10 @@ public class RealKillFlowValidationTests
     }
 
     [Test]
-    public void Nested_script_active_tree_and_finished_child_helpers_reject_leaked_executable_steps()
+    public void Nested_script_active_tree_and_finished_child_helpers_check_executable_step_visibility()
     {
         var tracker = new CatalogScriptRealKillTests.StepTracker();
-        var leakedStep = new InternalStep
+        var sampleStep = new InternalStep
         {
             StageId = "work",
             Role = BrainRole.Developer,
@@ -188,7 +188,7 @@ public class RealKillFlowValidationTests
                             StageLabel = "Work",
                             WaitingFor = "step",
                             BookmarkToken = "bm-turn",
-                            Decision = new InternalCellDecision.Execute(leakedStep),
+                            Decision = new InternalCellDecision.Execute(sampleStep),
                         },
                     },
                 },
@@ -237,7 +237,7 @@ public class RealKillFlowValidationTests
         CatalogScriptRealKillTests.AssertActiveTreeHasNoExecutableSteps(cleanActiveTree, tracker);
 
         Action checkActive = () => CatalogScriptRealKillTests.AssertActiveTreeHasNoExecutableSteps(activeWithExecutableGrandchild, tracker);
-        checkActive.Should().Throw<AssertionException>("a leaked executable grandchild in /active must fail");
+        checkActive.Should().Throw<AssertionException>("The active-tree fixture expects no executable grandchild.");
         tracker.Count(PostgresKillHarness.SampleTurnFlowId, "work").Should().Be(1);
 
         var activeWithDuplicateChildId = new ActiveRunDto
@@ -312,7 +312,7 @@ public class RealKillFlowValidationTests
                         BookmarkToken = "bm-turn-2",
                         WorkflowId = PostgresKillHarness.SampleTurnFlowId,
                         Role = BrainRole.Orchestrator,
-                        Step = leakedStep,
+                        Step = sampleStep,
                     },
                 },
                 ChildStates = new()
@@ -324,7 +324,7 @@ public class RealKillFlowValidationTests
 
         Action checkFinished = () => CatalogScriptRealKillTests.ExpectWaitingForFinishedChild(
             parentWithFinishedChildStillExecutable, "draft_turn", "bm-part", "turn-1", tracker);
-        checkFinished.Should().Throw<AssertionException>("a finished child handed out as executable must fail");
+        checkFinished.Should().Throw<AssertionException>("The finished-child fixture expects no executable child step.");
     }
 
     [Test]

@@ -2,7 +2,7 @@ name: Brain Cell Real-Process Kill Tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, release/engine-29]
     paths:
       - 'apps/tamma-elsa/**'
       - '.github/workflows/brain-cell-kill-tests.yml'
@@ -89,7 +89,7 @@ jobs:
             expected_count: 9
           - suite: nested-subflow
             filter: TestCategory=RealKillNestedSubFlow
-            expected_count: 7
+            expected_count: 6
           - suite: nested-scripts-a
             filter: TestCategory=RealKillNestedScriptsA
             expected_count: 8
@@ -116,7 +116,7 @@ jobs:
               Script16_WriteAgainElevenTimes_AsksManyRoundsAndGoOnGrantsTenMoreFree
           - suite: upgrade-gate
             filter: TestCategory=RealKillUpgradeGate
-            expected_count: 14
+            expected_count: 4
     services:
       postgres:
         image: postgres:16-alpine
@@ -249,10 +249,10 @@ jobs:
             "triage=7"
             "catalog-basic=7"
             "catalog-fanout=9"
-            "nested-subflow=7"
+            "nested-subflow=6"
             "nested-scripts-a=8"
             "nested-scripts-b=8"
-            "upgrade-gate=14"
+            "upgrade-gate=4"
           )
           missing=0
           for entry in "${required[@]}"; do

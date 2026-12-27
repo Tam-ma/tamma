@@ -156,7 +156,7 @@ public class EarlyDocumentDecisionStoreTests
             });
             await Task.Delay(120);
             secondEntered.Task.IsCompleted.Should().BeFalse(
-                "NoopDistributedSynchronizationProvider must not bypass EarlyDocumentDecisions local locking");
+                "EarlyDocumentDecisions uses the local lock fallback for NoopDistributedSynchronizationProvider");
             _ = second;
         }
 
