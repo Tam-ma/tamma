@@ -50,6 +50,24 @@ jobs:
       - name: Build real-kill test assembly once
         run: dotnet build tests/Tamma.Activities.Tests/Tamma.Activities.Tests.csproj --no-restore -c Release -o out/tests
 
+      - name: Publish test-store Tamma.ElsaServer once
+        run: |
+          set -euo pipefail
+          mkdir -p out/server-test-store
+          python3 - <<'PY'
+          import base64, pathlib, subprocess
+          pem = subprocess.check_output(["openssl", "genpkey", "-algorithm", "ED25519"])
+          der = subprocess.check_output(["openssl", "pkey", "-outform", "DER"], input=pem)
+          pub_der = subprocess.check_output(["openssl", "pkey", "-pubout", "-outform", "DER"], input=pem)
+          b64u = lambda b: base64.urlsafe_b64encode(b).decode().rstrip("=")
+          pathlib.Path("out/server-test-store/test-store-seed.txt").write_text(b64u(der[-32:]) + "\n")
+          pathlib.Path("out/server-test-store/test-store-pub.txt").write_text(b64u(pub_der[-32:]) + "\n")
+          PY
+          pub="$(cat out/server-test-store/test-store-pub.txt)"
+          rm -f out/server-test-store/test-store-pub.txt
+          dotnet build src/Tamma.FlowStore/Tamma.FlowStore.csproj --no-restore --no-incremental -c Release "/p:BrainFlowsTestStoreKey=${pub}"
+          dotnet publish src/Tamma.ElsaServer/Tamma.ElsaServer.csproj --no-restore -c Release -o out/server-test-store "/p:BrainFlowsTestStoreKey=${pub}"
+
       - name: Upload built server and tests
         uses: actions/upload-artifact@v4
         with:
@@ -117,6 +135,15 @@ jobs:
           - suite: upgrade-gate
             filter: TestCategory=RealKillUpgradeGate
             expected_count: 14
+          - suite: nested-flow-list
+            filter: TestCategory=RealKillNestedFlowList
+            expected_count: 5
+            expected_tests: >-
+              Script01_SwitchFlowListBeforeChildStart_KillAndRestart_FinishesWithPinnedChild,
+              Script02_SwitchFlowListAfterChildStart_KillAndRestart_KeepsSingleChildAndFinishes,
+              Script03_DisabledFlowList_RefusesStartsAndMarksCatalogUnavailable,
+              Script04_DisabledFlowList_ReplaysExistingStartAndRefusesNewRun,
+              Script05_ReEnabledFlowList_AllowsNewOuterRunAndFinishes
     services:
       postgres:
         image: postgres:16-alpine
@@ -150,6 +177,7 @@ jobs:
           EXPECTED_COUNT: ${{ matrix.expected_count }}
           EXPECTED_TESTS: ${{ matrix.expected_tests }}
           TAMMA_CELL_SERVER_DLL: ${{ github.workspace }}/out/server/Tamma.ElsaServer.dll
+          TAMMA_CELL_TEST_STORE_SERVER_DLL: ${{ github.workspace }}/out/server-test-store/Tamma.ElsaServer.dll
           TAMMA_PG_TEST_CONN: Host=127.0.0.1;Port=5432;Database=tamma_cell_test;Username=postgres;Password=tamma_cell_pg_test;Pooling=true
           TAMMA_PG_RESTART_CMD: "cid=$(docker ps --filter ancestor=postgres:16-alpine --format '{{.ID}}' | head -n1); test -n \"$cid\" && docker restart \"$cid\" >/dev/null && for i in $(seq 1 60); do docker exec \"$cid\" pg_isready -U postgres -d tamma_cell_test >/dev/null 2>&1 && exit 0; sleep 0.5; done; exit 1"
         run: |
@@ -234,7 +262,7 @@ jobs:
           merge-multiple: true
         continue-on-error: true
 
-      - name: Verify build and all 11 real-kill suites passed
+      - name: Verify build and all 12 real-kill suites passed
         env:
           BUILD_RESULT: ${{ needs.build.result }}
           MATRIX_RESULT: ${{ needs.real-kill.result }}
@@ -253,6 +281,7 @@ jobs:
             "nested-scripts-a=8"
             "nested-scripts-b=8"
             "upgrade-gate=14"
+            "nested-flow-list=5"
           )
           missing=0
           for entry in "${required[@]}"; do
