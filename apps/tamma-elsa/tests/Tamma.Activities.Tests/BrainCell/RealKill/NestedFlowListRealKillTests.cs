@@ -550,6 +550,24 @@ public class NestedFlowListRealKillTests
         var initialIds = new[] { outerStarted.ElsaInstanceId, taskStarted.ElsaInstanceId };
         (await PostgresKillHarness.GetAllInstanceIdsAsync(db.ConnectionString)).Should().BeEquivalentTo(initialIds);
 
+        var outerEventsBefore = await client.EventsAsync(new InternalCellEventsRequest
+        {
+            RunId = outerRunId,
+            Caller = FlowListCaller,
+            ElsaInstanceId = outerStarted.ElsaInstanceId,
+        });
+        outerEventsBefore.Ok.Should().BeTrue(outerEventsBefore.SafeSummary);
+        outerEventsBefore.Value!.HistoryIncomplete.Should().NotBe(true);
+
+        var taskEventsBefore = await client.EventsAsync(new InternalCellEventsRequest
+        {
+            RunId = taskRunId,
+            Caller = FlowListCaller,
+            ElsaInstanceId = taskStarted.ElsaInstanceId,
+        });
+        taskEventsBefore.Ok.Should().BeTrue(taskEventsBefore.SafeSummary);
+        taskEventsBefore.Value!.HistoryIncomplete.Should().NotBe(true);
+
         var manifestB = await SwitchFlowListLiveAsync(client, gate, ListBSeq, _listBAndCFlows, ListBDisabled);
         AssertManifestHasBothInnerVersions(manifestB);
 
@@ -574,6 +592,30 @@ public class NestedFlowListRealKillTests
         (taskNewRefused.StatusCode, taskNewRefused.ErrorCode).Should().Be((409, "WORKFLOW.NOT_AVAILABLE"));
 
         (await PostgresKillHarness.GetAllInstanceIdsAsync(db.ConnectionString)).Should().BeEquivalentTo(initialIds);
+
+        var outerEventsAfter = await client.EventsAsync(new InternalCellEventsRequest
+        {
+            RunId = outerRunId,
+            Caller = FlowListCaller,
+            ElsaInstanceId = outerStarted.ElsaInstanceId,
+        });
+        outerEventsAfter.Ok.Should().BeTrue(outerEventsAfter.SafeSummary);
+        outerEventsAfter.Value!.HistoryIncomplete.Should().NotBe(true);
+        outerEventsAfter.Value.Events.Should().BeEquivalentTo(outerEventsBefore.Value.Events, opt => opt.WithStrictOrdering());
+        outerEventsAfter.Value.Events.Count(e => e.Kind == DesktopRunEventKinds.RunStarted).Should().Be(1);
+        outerEventsAfter.Value.Events.Count(e => e.Kind == DesktopRunEventKinds.StageChanged).Should().Be(1);
+
+        var taskEventsAfter = await client.EventsAsync(new InternalCellEventsRequest
+        {
+            RunId = taskRunId,
+            Caller = FlowListCaller,
+            ElsaInstanceId = taskStarted.ElsaInstanceId,
+        });
+        taskEventsAfter.Ok.Should().BeTrue(taskEventsAfter.SafeSummary);
+        taskEventsAfter.Value!.HistoryIncomplete.Should().NotBe(true);
+        taskEventsAfter.Value.Events.Should().BeEquivalentTo(taskEventsBefore.Value.Events, opt => opt.WithStrictOrdering());
+        taskEventsAfter.Value.Events.Count(e => e.Kind == DesktopRunEventKinds.RunStarted).Should().Be(1);
+        taskEventsAfter.Value.Events.Count(e => e.Kind == DesktopRunEventKinds.StageChanged).Should().Be(1);
 
         TestContext.Progress.WriteLine(
             $"[Script04] seq={ListASeq}->{ListBSeq}; replayedOuter={outerReplayed.ElsaInstanceId} (200); replayedTask={taskReplayed.ElsaInstanceId} (200); newOuter={outerNewRefused.StatusCode}:{outerNewRefused.ErrorCode}; newTask={taskNewRefused.StatusCode}:{taskNewRefused.ErrorCode}; dbRows={initialIds.Length}");
@@ -773,6 +815,23 @@ public class NestedFlowListRealKillTests
         childMeta.FlowVersion.Should().Be("1.0.0");
         childMeta.FlowSha256.Should().Be(_expectedInnerV100Sha256);
 
+        var outerCont = await MustOk(client2.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = runId,
+            Caller = FlowListCaller,
+            ElsaInstanceId = atOuterFirst.ElsaInstanceId,
+        }));
+        outerCont.BookmarkToken.Should().Be(outerWaitingInner.BookmarkToken);
+        var contBody = outerCont.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body;
+        contBody.StageId.Should().Be("run_inner");
+        var contState = contBody.ChildStates.Should().ContainSingle().Subject;
+        contState.ChildRunId.Should().Be(innerSpawn.ElsaInstanceId);
+        contState.State.Should().Be(ChildRunState.Running);
+        var contChild = contBody.Children.Should().ContainSingle().Subject;
+        contChild.ElsaInstanceId.Should().Be(innerSpawn.ElsaInstanceId);
+        contChild.BookmarkToken.Should().Be(atTaskSecond.BookmarkToken);
+        contChild.Step.StageId.Should().Be("task_second");
+
         var childCont = await MustOk(client2.ContinueAsync(new InternalCellContinueRequest
         {
             RunId = runId,
@@ -793,7 +852,7 @@ public class NestedFlowListRealKillTests
         innerComplete.Decision.Should().BeOfType<InternalCellDecision.Complete>();
 
         var atOuterLast = await MustOk(client2.NextStepAsync(NextReq(
-            FlowListCaller, runId, outerWaitingInner, "run_inner", WorkReceipt(),
+            FlowListCaller, runId, outerCont, "run_inner", WorkReceipt(),
             new() { new InternalChildResult { ElsaInstanceId = innerSpawn.ElsaInstanceId, Outcome = ChildOutcome.Completed } })));
         ExpectExecute(atOuterLast, "outer_last");
 
@@ -810,5 +869,172 @@ public class NestedFlowListRealKillTests
 
         TestContext.Progress.WriteLine(
             $"[Script06] seq={ListASeq}->{ListBSeq}->{ListBSeq}; manifestInner=1.0.0+1.1.0; outer={atOuterFirst.ElsaInstanceId}; child={innerSpawn.ElsaInstanceId}; taskSecondBm={atTaskSecond.BookmarkToken}; childVer={childMeta.FlowVersion}; childSha={childMeta.FlowSha256}; childDefVerId={childMeta.DefinitionVersionId}; outerSteps=outer_first->run_inner->outer_last; childSteps=task_first->task_second; freshRefused={freshRefused.StatusCode}:{freshRefused.ErrorCode}; taskFirstReplay={taskFirstReplay.StatusCode}:{taskFirstReplay.ErrorCode}");
+    }
+
+    // ── Script 7: outer open under list A, switch to enabled list C (child 1.1.0 enabled), kill + restart; open run uses 1.0.0, new run uses 1.1.0 ──
+
+    [Test]
+    public async Task Script07_SwitchToEnabledFlowListWithNewerChild_KillAndRestart_OpenRunUsesPinnedChildAndNewRunUsesNewer()
+    {
+        await using var db = await _harness.CreateTestDbAsync("fl_s7");
+        var key = RealCellServerProcess.CreateTestCellKey();
+        const string openRunId = "rk-flowlist-s7-open";
+        const string freshRunId = "rk-flowlist-s7-fresh";
+
+        _relay.PublishList(ListASeq, _listAFlows, disabledFlowIds: null);
+
+        InternalCellDirectiveResponse openAtOuterFirst;
+        PostgresKillHarness.PinnedSubflowSnapshot openPinnedInner;
+
+        using (var gate = _relay.HoldNextIndexFetch())
+        await using (var server1 = RealCellServerProcess.Start(
+            db.ConnectionString, key, resumeUnclaimed: false, cellId: "rk-fl-s7-a", flowStore: StoreConfig()))
+        {
+            await server1.WaitReadyAsync();
+            using var client1 = new SignedBridgeHttpClient(server1);
+            await AssertActiveFlowListSeqAsync(client1, ListASeq);
+
+            openAtOuterFirst = await MustOk(client1.StartAsync(StartReq(openRunId, PostgresKillHarness.SampleOuterFlowId, "t-fl-s7-open")));
+            ExpectExecute(openAtOuterFirst, "outer_first");
+
+            var openOuterMeta = await PostgresKillHarness.GetInstanceFlowMetadataAsync(db.ConnectionString, openAtOuterFirst.ElsaInstanceId);
+            openOuterMeta.Should().NotBeNull();
+            openPinnedInner = openOuterMeta!.PinnedSubflows[PostgresKillHarness.SampleTaskInnerFlowId];
+            openPinnedInner.Version.Should().Be("1.0.0");
+            openPinnedInner.Sha256.Should().Be(_expectedInnerV100Sha256);
+            openPinnedInner.DefinitionVersionId.Should().NotBeNullOrWhiteSpace();
+
+            (await PostgresKillHarness.GetAllInstanceIdsAsync(db.ConnectionString))
+                .Should().Equal(new[] { openAtOuterFirst.ElsaInstanceId });
+
+            // Switch live to list C (seq 3): sample-task-inner@1.1.0 is added and all flows remain enabled.
+            var manifestC1 = await SwitchFlowListLiveAsync(client1, gate, ListCSeq, _listBAndCFlows, disabledFlowIds: null);
+            AssertManifestHasBothInnerVersions(manifestC1);
+
+            var catalogC1 = await client1.CatalogAsync(CatalogReq());
+            catalogC1.Ok.Should().BeTrue(catalogC1.SafeSummary);
+            catalogC1.Value!.Workflows.Single(w => w.Id == PostgresKillHarness.SampleTaskFlowId).Available.Should().BeTrue();
+            catalogC1.Value.Workflows.Single(w => w.Id == PostgresKillHarness.SampleOuterFlowId).Available.Should().BeTrue();
+
+            (await PostgresKillHarness.GetAllInstanceIdsAsync(db.ConnectionString))
+                .Should().Equal(new[] { openAtOuterFirst.ElsaInstanceId });
+
+            await server1.SigKillAsync();
+        }
+
+        await using var server2 = RealCellServerProcess.Start(
+            db.ConnectionString, key, resumeUnclaimed: false, cellId: "rk-fl-s7-b", flowStore: StoreConfig());
+        await server2.WaitReadyAsync();
+        using var client2 = new SignedBridgeHttpClient(server2);
+        var manifestC2 = await AssertActiveFlowListSeqAsync(client2, ListCSeq);
+        AssertManifestHasBothInnerVersions(manifestC2);
+
+        var catalogC2 = await client2.CatalogAsync(CatalogReq());
+        catalogC2.Ok.Should().BeTrue(catalogC2.SafeSummary);
+        catalogC2.Value!.Workflows.Single(w => w.Id == PostgresKillHarness.SampleTaskFlowId).Available.Should().BeTrue();
+        catalogC2.Value.Workflows.Single(w => w.Id == PostgresKillHarness.SampleOuterFlowId).Available.Should().BeTrue();
+
+        (await PostgresKillHarness.GetAllInstanceIdsAsync(db.ConnectionString))
+            .Should().Equal(new[] { openAtOuterFirst.ElsaInstanceId });
+
+        // Open run started under list A must still start and finish its pinned child 1.0.0.
+        var openWaitingInner = await MustOk(client2.NextStepAsync(
+            NextReq(FlowListCaller, openRunId, openAtOuterFirst, "outer_first", WorkReceipt())));
+        var openFirstReplay = await client2.NextStepAsync(
+            NextReq(FlowListCaller, openRunId, openAtOuterFirst, "outer_first", WorkReceipt()));
+        (openFirstReplay.StatusCode, openFirstReplay.ErrorCode).Should().Be((409, "stale_bookmark"));
+
+        var openChildSpawn = openWaitingInner.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>()
+            .Subject.Body.Children.Should().ContainSingle().Subject;
+        openChildSpawn.WorkflowId.Should().Be(PostgresKillHarness.SampleTaskInnerFlowId);
+        var openAtTaskFirst = AsChildEnvelope(openChildSpawn, openWaitingInner);
+        ExpectExecute(openAtTaskFirst, "task_first");
+
+        var openChildMeta = await PostgresKillHarness.GetInstanceFlowMetadataAsync(db.ConnectionString, openChildSpawn.ElsaInstanceId);
+        openChildMeta.Should().NotBeNull();
+        openChildMeta!.DefinitionVersionId.Should().Be(openPinnedInner.DefinitionVersionId);
+        openChildMeta.FlowVersion.Should().Be("1.0.0");
+        openChildMeta.FlowSha256.Should().Be(_expectedInnerV100Sha256);
+
+        var openAtTaskSecond = await MustOk(client2.NextStepAsync(
+            NextReq(FlowListCaller, openRunId, openAtTaskFirst, "task_first", WorkReceipt())));
+        ExpectExecute(openAtTaskSecond, "task_second");
+        var openChildComplete = await MustOk(client2.NextStepAsync(
+            NextReq(FlowListCaller, openRunId, openAtTaskSecond, "task_second", WorkReceipt())));
+        openChildComplete.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+
+        var openAtOuterLast = await MustOk(client2.NextStepAsync(NextReq(
+            FlowListCaller, openRunId, openWaitingInner, "run_inner", WorkReceipt(),
+            new() { new InternalChildResult { ElsaInstanceId = openChildSpawn.ElsaInstanceId, Outcome = ChildOutcome.Completed } })));
+        ExpectExecute(openAtOuterLast, "outer_last");
+        var openOuterComplete = await MustOk(client2.NextStepAsync(
+            NextReq(FlowListCaller, openRunId, openAtOuterLast, "outer_last", WorkReceipt())));
+        openOuterComplete.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+
+        // A fresh outer run started under enabled list C must pin and execute sample-task-inner@1.1.0.
+        var freshAtOuterFirst = await MustOk(client2.StartAsync(StartReq(freshRunId, PostgresKillHarness.SampleOuterFlowId, "t-fl-s7-fresh")));
+        ExpectExecute(freshAtOuterFirst, "outer_first");
+
+        var freshOuterMeta = await PostgresKillHarness.GetInstanceFlowMetadataAsync(db.ConnectionString, freshAtOuterFirst.ElsaInstanceId);
+        freshOuterMeta.Should().NotBeNull();
+        var freshPinnedInner = freshOuterMeta!.PinnedSubflows[PostgresKillHarness.SampleTaskInnerFlowId];
+        freshPinnedInner.Version.Should().Be("1.1.0");
+        freshPinnedInner.Sha256.Should().Be(_expectedInnerV110Sha256);
+        freshPinnedInner.DefinitionVersionId.Should().NotBe(openPinnedInner.DefinitionVersionId);
+
+        var freshWaitingInner = await MustOk(client2.NextStepAsync(
+            NextReq(FlowListCaller, freshRunId, freshAtOuterFirst, "outer_first", WorkReceipt())));
+        var freshChildSpawn = freshWaitingInner.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>()
+            .Subject.Body.Children.Should().ContainSingle().Subject;
+        freshChildSpawn.WorkflowId.Should().Be(PostgresKillHarness.SampleTaskInnerFlowId);
+        var freshAtV2First = AsChildEnvelope(freshChildSpawn, freshWaitingInner);
+        ExpectExecute(freshAtV2First, "task_v2_first");
+
+        var freshChildMeta = await PostgresKillHarness.GetInstanceFlowMetadataAsync(db.ConnectionString, freshChildSpawn.ElsaInstanceId);
+        freshChildMeta.Should().NotBeNull();
+        freshChildMeta!.DefinitionVersionId.Should().Be(freshPinnedInner.DefinitionVersionId);
+        freshChildMeta.FlowVersion.Should().Be("1.1.0");
+        freshChildMeta.FlowSha256.Should().Be(_expectedInnerV110Sha256);
+
+        var freshAtV2Extra = await MustOk(client2.NextStepAsync(
+            NextReq(FlowListCaller, freshRunId, freshAtV2First, "task_v2_first", WorkReceipt())));
+        ExpectExecute(freshAtV2Extra, "task_v2_extra");
+        var freshAtV2Last = await MustOk(client2.NextStepAsync(
+            NextReq(FlowListCaller, freshRunId, freshAtV2Extra, "task_v2_extra", WorkReceipt())));
+        ExpectExecute(freshAtV2Last, "task_v2_last");
+        var freshChildComplete = await MustOk(client2.NextStepAsync(
+            NextReq(FlowListCaller, freshRunId, freshAtV2Last, "task_v2_last", WorkReceipt())));
+        freshChildComplete.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+
+        var freshAtOuterLast = await MustOk(client2.NextStepAsync(NextReq(
+            FlowListCaller, freshRunId, freshWaitingInner, "run_inner", WorkReceipt(),
+            new() { new InternalChildResult { ElsaInstanceId = freshChildSpawn.ElsaInstanceId, Outcome = ChildOutcome.Completed } })));
+        ExpectExecute(freshAtOuterLast, "outer_last");
+        var freshOuterComplete = await MustOk(client2.NextStepAsync(
+            NextReq(FlowListCaller, freshRunId, freshAtOuterLast, "outer_last", WorkReceipt())));
+        freshOuterComplete.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+
+        var allFour = new[]
+        {
+            openAtOuterFirst.ElsaInstanceId,
+            openChildSpawn.ElsaInstanceId,
+            freshAtOuterFirst.ElsaInstanceId,
+            freshChildSpawn.ElsaInstanceId,
+        };
+        await AssertFinishedCleanlyAsync(
+            client2, db.ConnectionString, FlowListCaller, openRunId, openChildSpawn.ElsaInstanceId,
+            InnerV100Stages, expectedHumanResumes: 0, expectedChildren: 0);
+        await AssertFinishedCleanlyAsync(
+            client2, db.ConnectionString, FlowListCaller, openRunId, openAtOuterFirst.ElsaInstanceId,
+            OuterStages, expectedHumanResumes: 0, expectedChildren: 1);
+        await AssertFinishedCleanlyAsync(
+            client2, db.ConnectionString, FlowListCaller, freshRunId, freshChildSpawn.ElsaInstanceId,
+            InnerV110Stages, expectedHumanResumes: 0, expectedChildren: 0);
+        await AssertFinishedCleanlyAsync(
+            client2, db.ConnectionString, FlowListCaller, freshRunId, freshAtOuterFirst.ElsaInstanceId,
+            OuterStages, expectedHumanResumes: 0, expectedChildren: 1, expectedAllInstancesInDb: allFour);
+
+        TestContext.Progress.WriteLine(
+            $"[Script07] seq={ListASeq}->{ListCSeq}->{ListCSeq}; openOuter={openAtOuterFirst.ElsaInstanceId} child={openChildSpawn.ElsaInstanceId} ({openChildMeta.FlowVersion}/{openChildMeta.DefinitionVersionId}/{openChildMeta.FlowSha256}); freshOuter={freshAtOuterFirst.ElsaInstanceId} child={freshChildSpawn.ElsaInstanceId} ({freshChildMeta.FlowVersion}/{freshChildMeta.DefinitionVersionId}/{freshChildMeta.FlowSha256})");
     }
 }

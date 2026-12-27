@@ -137,14 +137,15 @@ jobs:
             expected_count: 14
           - suite: nested-flow-list
             filter: TestCategory=RealKillNestedFlowList
-            expected_count: 6
+            expected_count: 7
             expected_tests: >-
               Script01_SwitchFlowListBeforeChildStart_KillAndRestart_FinishesWithPinnedChild,
               Script02_SwitchFlowListBeforeChildStart_KillAfterChildStart_KeepsSingleChildAndFinishes,
               Script03_DisabledFlowList_RefusesStartsAndMarksCatalogUnavailable,
               Script04_DisabledFlowList_ReplaysExistingStartAndRefusesNewRun,
               Script05_ReEnabledFlowList_AllowsNewOuterRunAndFinishes,
-              Script06_ChildStartedAndFirstStepReported_ThenSwitchFlowList_KillAndRestart_Finishes
+              Script06_ChildStartedAndFirstStepReported_ThenSwitchFlowList_KillAndRestart_Finishes,
+              Script07_SwitchToEnabledFlowListWithNewerChild_KillAndRestart_OpenRunUsesPinnedChildAndNewRunUsesNewer
     services:
       postgres:
         image: postgres:16-alpine
@@ -282,7 +283,7 @@ jobs:
             "nested-scripts-a=8"
             "nested-scripts-b=8"
             "upgrade-gate=14"
-            "nested-flow-list=6"
+            "nested-flow-list=7"
           )
           missing=0
           for entry in "${required[@]}"; do

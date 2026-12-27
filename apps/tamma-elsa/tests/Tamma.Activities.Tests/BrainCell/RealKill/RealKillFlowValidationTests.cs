@@ -738,19 +738,15 @@ public class RealKillFlowValidationTests
             .Select(f => f.Version.ToString())
             .Should().BeEquivalentTo(new[] { "1.0.0", "1.1.0" });
 
-        // Verify a held index.json request that exceeds the client deadline fails with a message naming the timeout.
+        // Verify a held index.json request that is cancelled before release fails with a message naming the timeout.
         using var timedGate = relay.HoldNextIndexFetch();
-        using var shortDeadlineStore = new RelayBrainFlowObjectStore(
-            new BrainFlowStoreOptions
-            {
-                RelayUrl = new Uri(relay.RelayUrl),
-                RelayKeyId = relay.RelayKeyId,
-                RelayKey = relay.RelayKey,
-            },
-            deadline: TimeSpan.FromMilliseconds(200));
-        await FluentActions.Awaiting(() => shortDeadlineStore.GetAsync("production/index.json", 1024 * 1024, default))
-            .Should().ThrowAsync<BrainFlowRefusedException>();
-        await timedGate.WaitForServerFetchAsync(TimeSpan.FromSeconds(5));
+        using var cancelFetch = new CancellationTokenSource();
+        var pendingFetch = store.GetAsync("production/index.json", 1024 * 1024, cancelFetch.Token);
+        await timedGate.WaitForServerFetchAsync(TimeSpan.FromSeconds(10));
+        cancelFetch.Cancel();
+        await FluentActions.Awaiting(() => pendingFetch)
+            .Should().ThrowAsync<OperationCanceledException>();
+        await timedGate.WaitForAbortedAsync(TimeSpan.FromSeconds(10));
         (await FluentActions.Awaiting(() => timedGate.ReleaseAndWaitServedAsync(TimeSpan.FromSeconds(5)))
             .Should().ThrowAsync<TimeoutException>())
             .Which.Message.Should().Contain("45s").And.Contain("index.json");

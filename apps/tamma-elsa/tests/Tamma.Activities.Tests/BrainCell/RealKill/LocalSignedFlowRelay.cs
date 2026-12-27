@@ -297,6 +297,13 @@ internal sealed class LocalSignedFlowRelay : IAsyncDisposable
         public Task WaitForServerFetchAsync(TimeSpan? timeout = null)
             => _arrived.Task.WaitAsync(timeout ?? TimeSpan.FromSeconds(30));
 
+        public async Task WaitForAbortedAsync(TimeSpan? timeout = null)
+        {
+            var served = await _outcome.Task.WaitAsync(timeout ?? TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+            if (served)
+                throw new InvalidOperationException("Expected held index.json request to abort, but it was served.");
+        }
+
         internal Task WaitReleasedAsync(CancellationToken ct)
             => _released.Task.WaitAsync(ct);
 
