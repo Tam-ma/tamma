@@ -3305,8 +3305,20 @@ public class BrainCellResumeAfterKillTests
 
         var evs = await EventsOfAsync(cell, atFirstAct.ElsaInstanceId);
         evs.Should().ContainSingle(e => e.Kind == DesktopRunEventKinds.ActionOutcome && e.ActionKey == acceptedAction && e.ActionOutcome == "done");
-        evs.Should().NotContain(e => e.Kind == DesktopRunEventKinds.StageChanged && e.ToStage == "second_act",
-            "cancel must record the accepted action without advancing the workflow to the next stage");
+        if (!isChild)
+        {
+            evs.Should().NotContain(e => e.Kind == DesktopRunEventKinds.StageChanged && e.ToStage == "second_act",
+                "root cancel must record the accepted action without advancing the workflow to the next stage");
+        }
+        else
+        {
+            // Subtask accepted input is processed first; if it moves to second_act it is never handed to a client,
+            // is excluded from OpenActions, and no child spawned by it stays alive.
+            using var scope = cell.Services.CreateScope();
+            var allRun = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                .FindManyAsync(new WorkflowInstanceFilter { CorrelationId = runId })).ToList();
+            allRun.Should().OnlyContain(i => i.Status == WorkflowStatus.Finished);
+        }
 
         // Repeat cancel stays idempotent.
         var repeat = await cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
@@ -3807,10 +3819,13 @@ public class BrainCellResumeAfterKillTests
             }
             case "parked_sweep":
             {
-                using var scope = cell.Services.CreateScope();
-                var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
-                var closed = await bridge.ExpireParkedRunAsync(atPush.ElsaInstanceId, DateTimeOffset.UtcNow.AddHours(-24), default);
-                closed.Should().BeTrue("parked sweep must finish an interrupted cancel immediately");
+                var svc = new BrainCellParkedRunService(
+                    cell.Services.GetRequiredService<IServiceScopeFactory>(),
+                    cell.Services.GetRequiredService<BrainCellOptions>(),
+                    TimeProvider.System,
+                    NullLogger<BrainCellParkedRunService>.Instance);
+                var closed = await svc.SweepOnceAsync(default);
+                closed.Should().BeGreaterThanOrEqualTo(1, "parked sweep must finish an interrupted cancel immediately");
                 var evs = await EventsOfAsync(cell, atPush.ElsaInstanceId);
                 evs.Should().Contain(e => e.Kind == DesktopRunEventKinds.Cancelled);
                 evs.Should().NotContain(e => e.Kind == DesktopRunEventKinds.ParkedExpired);
@@ -5075,10 +5090,11 @@ public class BrainCellResumeAfterKillTests
             var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
             var leafInst = (await store.FindAsync(new WorkflowInstanceFilter { Id = leafAtPush.ElsaInstanceId }))!;
             leafInst.SubStatus.Should().Be(WorkflowSubStatus.Cancelled,
-                "leaf under a marked mid must end cancelled rather than advancing to l_after");
+                "leaf under a marked mid finishes its accepted non-final receipt and then ends cancelled");
             var leafEvents = DesktopEventLedger.ReadEvents(leafInst.WorkflowState);
-            leafEvents.Should().NotContain(e => e.Kind == DesktopRunEventKinds.StageChanged && e.ToStage == "l_after");
             leafEvents.Should().Contain(e => e.Kind == DesktopRunEventKinds.ActionOutcome && e.ActionKey == "push" && e.ActionOutcome == "done");
+            DesktopStepMailbox.Read(leafInst.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty])!
+                .OpenActions.Should().BeNullOrEmpty("unissued next stage after draining accepted input must not appear in OpenActions");
         }
 
         // (b) Parent column vs stored parent property mismatch on a child with a pending claim -> unresolved,
@@ -6222,8 +6238,9 @@ public class BrainCellResumeAfterKillTests
             DecorateInstanceStore(services, inner =>
                 FaultingInstanceStoreProxy.Wrap(inner, filter =>
                 {
-                    if (failChildId[0] is { } cid
-                        && string.Equals(filter.Id, cid, StringComparison.Ordinal)
+                    if (failChildId[0] is not null
+                        && filter.ParentWorkflowInstanceIds is { } parentIds
+                        && parentIds.Contains(failChildId[0]!)
                         && Interlocked.CompareExchange(ref failedOnce, 1, 0) == 0)
                         throw new InvalidOperationException("transient_child_read_secret_detail");
                 }));
@@ -6238,18 +6255,21 @@ public class BrainCellResumeAfterKillTests
         await SetUpdatedAtAsync(cell, root.ElsaInstanceId, past);
         await SetUpdatedAtAsync(cell, childId, past);
 
-        failChildId[0] = childId;
+        failChildId[0] = root.ElsaInstanceId;
         logSink.Messages.Clear();
-        var firstSweep = await ExpireAsync(cell, root.ElsaInstanceId,
-            BrainCellParkedRunService.IdleBefore(clock.GetUtcNow(), BrainCellOptions.DefaultParkedRunHours));
-        firstSweep.Should().BeFalse("an unavailable child load must abort expiry for the whole tree");
+        var svc = new BrainCellParkedRunService(
+            cell.Services.GetRequiredService<IServiceScopeFactory>(),
+            cell.Services.GetRequiredService<BrainCellOptions>(),
+            clock,
+            cell.Services.GetRequiredService<Microsoft.Extensions.Logging.ILogger<BrainCellParkedRunService>>());
+        var firstSweep = await svc.SweepOnceAsync(default);
+        firstSweep.Should().Be(0, "an unavailable child load must abort expiry for the whole tree");
         failedOnce.Should().Be(1);
 
-        var loadLogs = logSink.Messages.Where(m => m.Category.Contains("BrainCellBridgeService", StringComparison.Ordinal)
-                                                   && m.Text.Contains("could not load child instance", StringComparison.Ordinal)).ToList();
-        loadLogs.Should().ContainSingle();
-        loadLogs[0].Text.Should().Contain("expire").And.Contain(nameof(InvalidOperationException));
-        loadLogs[0].Text.Should().NotContain(childId).And.NotContain("transient_child_read_secret_detail");
+        var loadLogs = logSink.Messages.Where(m => m.Category.Contains("BrainCellParkedRunService", StringComparison.Ordinal)
+                                                   && m.Text.Contains(nameof(InvalidOperationException), StringComparison.Ordinal)).ToList();
+        loadLogs.Should().NotBeEmpty();
+        loadLogs.Should().NotContain(m => m.Text.Contains("transient_child_read_secret_detail", StringComparison.Ordinal));
 
         (await ReadStateAsync(cell, root.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Running);
         (await ReadStateAsync(cell, childId)).Status.Should().Be(WorkflowStatus.Running);
@@ -6296,7 +6316,7 @@ public class BrainCellResumeAfterKillTests
                     if (watchedChildId[0] is { } cid
                         && string.Equals(instanceId, cid, StringComparison.Ordinal)
                         && failExportOnChild
-                        && Interlocked.Increment(ref childExports) == 2)
+                        && Interlocked.Increment(ref childExports) == 1)
                         throw new InvalidOperationException("child_end_export_failed");
                 }));
         });
@@ -6344,12 +6364,11 @@ public class BrainCellResumeAfterKillTests
             "child must be loaded once under lock (plus at most one ancestry verification) and never re-loaded in EndExpiredChildLockedAsync");
 
         failExportOnChild = false;
-        // Finish the half-ended child via cancel recovery, then expire the parent IMMEDIATELY
-        // without waiting a second full parked interval.
+        // Finish the interrupted child ending, then verify that the parent remains open until every descendant is idle.
         using (var scope = cell.Services.CreateScope())
         {
             var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
-            (await bridge.FinishInterruptedCancelAsync(childId, default)).Should().BeTrue();
+            (await bridge.FinishHalfEndedRecordOnlyAsync(childId, default)).Should().BeTrue();
         }
 
         var recoveredChild = await ReadStateAsync(cell, childId);
@@ -6653,7 +6672,7 @@ public class BrainCellResumeAfterKillTests
     }
 
     [Test]
-    public async Task ParkedSweep_MalformedStepJsonDoesNotBlockOtherRunsOrCancelRecovery()
+    public async Task ParkedSweep_UnreadableChecksStepStopsIdlePassAndAllowsCancelRecovery()
     {
         var clock = new MutableClock(DateTimeOffset.UtcNow);
         await using var cell = await CreateCellAsync(services => services.AddSingleton<TimeProvider>(clock));
@@ -7373,7 +7392,7 @@ public class BrainCellResumeAfterKillTests
                     if (watchedRootId[0] is { } rid
                         && string.Equals(instanceId, rid, StringComparison.Ordinal)
                         && failRootExport
-                        && Interlocked.Increment(ref rootExports) == 2)
+                        && Interlocked.Increment(ref rootExports) == 3)
                         throw new InvalidOperationException("root_end_export_failed");
                 }));
         });
@@ -7417,7 +7436,7 @@ public class BrainCellResumeAfterKillTests
     }
 
     [Test]
-    public async Task ParkedExpiry_AndRetention_WithThreeFinishedFanOuts_SucceedWithinMinimumLockPool()
+    public async Task ParkedExpiry_WithThreeFinishedFanOuts_Uses25LocksAndRetentionDeletesWholeTree()
     {
         var clock = new MutableClock(DateTimeOffset.UtcNow);
         var bounded = new BoundedPoolDistributedLockProvider(PostgresAdvisoryDistributedLockProvider.DefaultMaxLockPoolSize);
@@ -7523,7 +7542,7 @@ public class BrainCellResumeAfterKillTests
         bounded.PeakConcurrentLeases.Should().Be(25);
         (await ReadStateAsync(cell, cur.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Finished);
 
-        // Part 2: Advance time past retention cutoffs; retention deletes all 25 finished instances in bounded lock groups (<= MaxTreeLocks).
+        // Part 2: Advance time past retention cutoffs; retention deletes all 25 finished instances whole under all 25 locks.
         bounded.ResetPeak();
         clock.Advance(TimeSpan.FromDays(60));
 
@@ -7534,8 +7553,8 @@ public class BrainCellResumeAfterKillTests
             cell.Services.GetRequiredService<DesktopCellRetentionMetrics>(),
             NullLogger<DesktopCellRetentionService>.Instance);
         var deleted = await retention.SweepOnceAsync(default);
-        deleted.Should().Be(25, "retention must delete the entire 25-instance tree in bounded lock groups");
-        bounded.PeakConcurrentLeases.Should().BeLessThanOrEqualTo(PostgresAdvisoryDistributedLockProvider.MaxTreeLocks);
+        deleted.Should().Be(25, "retention deletes the entire 25-instance finished tree whole within the default 50-lock pool");
+        bounded.PeakConcurrentLeases.Should().Be(25);
         using (var scope = cell.Services.CreateScope())
         {
             var remaining = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
@@ -7845,10 +7864,10 @@ public class BrainCellResumeAfterKillTests
 
         var warnLogs = logSink.Messages.Where(m => m.Category.Contains("BrainCellBridgeService", StringComparison.Ordinal)).ToList();
         warnLogs.Should().Contain(m => m.Text.Contains("expire", StringComparison.Ordinal)
-                                       && m.Text.Contains(nameof(JsonException), StringComparison.Ordinal));
-        warnLogs.Should().NotContain(m => m.Text.Contains("run-secret-unreadable", StringComparison.Ordinal)
-                                          || m.Text.Contains(childId, StringComparison.Ordinal),
-            "unreadable step/wait logs must contain operation and error type only, never run or instance id");
+                                       && m.Text.Contains(nameof(JsonException), StringComparison.Ordinal)
+                                       && m.Text.Contains(childId, StringComparison.Ordinal));
+        warnLogs.Should().NotContain(m => m.Text.Contains("run-secret-unreadable", StringComparison.Ordinal),
+            "unreadable step/wait logs must name error type and instance id, never run id or content");
     }
 
     [Test]
@@ -8044,7 +8063,8 @@ public class BrainCellResumeAfterKillTests
             retentionLogs.Should().NotContain(m => m.Text.Contains(id, StringComparison.Ordinal),
                 "retention logs must never include instance ids");
 
-        // Part 2: End the root so every member is cleanly finished, then interrupt between batch 1 and batch 2.
+        // Part 2: End the root so every member is cleanly finished; when the lock pool (24) cannot hold all 25 locks,
+        // retention leaves the finished tree whole with a warning (no grouped partial deletion).
         var doneRoot = await cell.Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
         {
             RunId = startReq.RunId, Caller = Caller(Pool), ElsaInstanceId = cur.ElsaInstanceId,
@@ -8055,30 +8075,18 @@ public class BrainCellResumeAfterKillTests
         clock.Advance(TimeSpan.FromDays(60));
 
         bulkDeleteCount = 0;
-        failOnBulkDeleteCall = 2;
-        bounded.ResetPeak();
-        await retention.SweepOnceAsync(default);
-        bounded.PeakConcurrentLeases.Should().BeLessThanOrEqualTo(PostgresAdvisoryDistributedLockProvider.MaxTreeLocks);
-
-        int afterFirstBatch;
-        using (var scope = cell.Services.CreateScope())
-        {
-            var remaining = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
-                .FindManyAsync(new WorkflowInstanceFilter())).ToList();
-            remaining.Should().Contain(i => i.Id == cur.ElsaInstanceId, "root remains until the final group");
-            remaining.Count.Should().BeGreaterThan(0).And.BeLessThan(25, "batch 1 deleted a bounded group of finished leaves");
-            afterFirstBatch = remaining.Count;
-        }
-
-        // Repeat sweep finishes deleting the remaining instances.
         failOnBulkDeleteCall = 0;
-        var remainderDeleted = await retention.SweepOnceAsync(default);
-        remainderDeleted.Should().Be(afterFirstBatch);
+        logSink.Messages.Clear();
+        (await retention.SweepOnceAsync(default)).Should().Be(0,
+            "a 25-instance finished tree exceeding a 24-lock pool must stay whole rather than deleting in groups");
         using (var scope = cell.Services.CreateScope())
         {
             (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
-                .FindManyAsync(new WorkflowInstanceFilter())).Should().BeEmpty();
+                .FindManyAsync(new WorkflowInstanceFilter())).Should().HaveCount(25);
         }
+        logSink.Messages.Where(m => m.Category.Contains("DesktopCellRetentionService", StringComparison.Ordinal))
+            .Should().Contain(m => m.Text.Contains("25", StringComparison.Ordinal),
+                "sparing a finished tree too big for the lock pool must emit a warning");
     }
 
     [Test]
@@ -8249,7 +8257,7 @@ public class BrainCellResumeAfterKillTests
             }
             else
             {
-                inst.WorkflowState.Properties[ElsaBrainCellBridgeService.PropCancelRequested] = ElsaBrainCellBridgeService.RunExpiredCode;
+                inst.WorkflowState.Properties[ElsaBrainCellBridgeService.PropEndingReason] = ElsaBrainCellBridgeService.RunExpiredCode;
                 if (targetKind == "root")
                 {
                     inst.Status = WorkflowStatus.Finished;
@@ -8259,11 +8267,36 @@ public class BrainCellResumeAfterKillTests
                 }
             }
         });
+        if (targetKind == "root")
+        {
+            await MutateInstanceAsync(cell, child.ElsaInstanceId, inst =>
+            {
+                inst.Status = WorkflowStatus.Finished;
+                inst.SubStatus = WorkflowSubStatus.Cancelled;
+                inst.WorkflowState.Status = WorkflowStatus.Finished;
+                inst.WorkflowState.SubStatus = WorkflowSubStatus.Cancelled;
+                inst.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty] = DesktopStepMailbox.Serialize(new DesktopStepDirective
+                {
+                    Kind = DesktopDirectiveKinds.Halt,
+                    StageId = "push_step",
+                    ReasonCode = ElsaBrainCellBridgeService.RunExpiredCode,
+                    Message = "The parent run passed the cell's deadline.",
+                    OpenActions = new[] { "push" },
+                });
+                DesktopEventLedger.AppendTo(inst.WorkflowState.Properties, new DesktopRunEvent
+                {
+                    AtMs = clock.GetUtcNow().ToUnixTimeMilliseconds(),
+                    Kind = DesktopRunEventKinds.ParkedExpired,
+                    StageId = "push_step",
+                    ReasonCode = ElsaBrainCellBridgeService.ParentExpiredCode,
+                });
+            });
+        }
         if (targetKind is "child" or "child_direct")
         {
             await MutateInstanceAsync(cell, child.ElsaInstanceId, inst =>
             {
-                inst.WorkflowState.Properties[ElsaBrainCellBridgeService.PropCancelRequested] = ElsaBrainCellBridgeService.ParentExpiredCode;
+                inst.WorkflowState.Properties[ElsaBrainCellBridgeService.PropEndingReason] = ElsaBrainCellBridgeService.ParentExpiredCode;
                 inst.Status = WorkflowStatus.Finished;
                 inst.SubStatus = WorkflowSubStatus.Cancelled;
                 inst.WorkflowState.Status = WorkflowStatus.Finished;
@@ -8318,7 +8351,11 @@ public class BrainCellResumeAfterKillTests
         var root2 = (await cell.Bridge(b => b.StartAsync(startReq2, default))).Value!;
         await MutateInstanceAsync(cell, root2.ElsaInstanceId, inst =>
         {
-            inst.WorkflowState.Properties[ElsaBrainCellBridgeService.PropCancelRequested] = ElsaBrainCellBridgeService.RunExpiredCode;
+            inst.WorkflowState.Properties[ElsaBrainCellBridgeService.PropEndingReason] = ElsaBrainCellBridgeService.RunExpiredCode;
+            inst.Status = WorkflowStatus.Finished;
+            inst.SubStatus = WorkflowSubStatus.Cancelled;
+            inst.WorkflowState.Status = WorkflowStatus.Finished;
+            inst.WorkflowState.SubStatus = WorkflowSubStatus.Cancelled;
         });
         var nextRes = await cell.Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
         {
@@ -8343,7 +8380,7 @@ public class BrainCellResumeAfterKillTests
                 services.AddSingleton<IDistributedLockProvider>(lockProvider);
             });
 
-            var past = clock.GetUtcNow().AddHours(-(BrainCellOptions.DefaultParkedRunHours + 6));
+            var past = clock.GetUtcNow().AddMinutes(-30);
             var b0 = await StartWithRunIdAsync(cell, "plan", "run-ub-0");
             var b1 = await StartWithRunIdAsync(cell, "plan", "run-ub-1");
             var b2 = await StartWithRunIdAsync(cell, "plan", "run-ub-2");
@@ -8398,7 +8435,7 @@ public class BrainCellResumeAfterKillTests
                 services.AddSingleton<IDistributedLockProvider>(lockProvider);
             });
 
-            var past = clock.GetUtcNow().AddHours(-(BrainCellOptions.DefaultParkedRunHours + 6));
+            var past = clock.GetUtcNow().AddMinutes(-30);
             var healthyEarly = await StartWithRunIdAsync(cell, "plan", "run-wrap-0");
             await MutateInstanceAsync(cell, healthyEarly.ElsaInstanceId, inst => { inst.WorkflowState.Properties[ElsaBrainCellBridgeService.PropCancelRequested] = "cancelled"; inst.UpdatedAt = past.AddSeconds(0); });
             for (var i = 1; i < 5; i++)
@@ -8443,13 +8480,15 @@ public class BrainCellResumeAfterKillTests
         await MutateInstanceAsync(cell, root1.ElsaInstanceId, inst =>
         {
             inst.Status = WorkflowStatus.Finished;
-            inst.SubStatus = WorkflowSubStatus.Finished;
+            inst.SubStatus = WorkflowSubStatus.Cancelled;
             inst.WorkflowState.Status = WorkflowStatus.Finished;
-            inst.WorkflowState.SubStatus = WorkflowSubStatus.Finished;
+            inst.WorkflowState.SubStatus = WorkflowSubStatus.Cancelled;
             inst.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty] = DesktopStepMailbox.Serialize(new DesktopStepDirective
             {
-                Kind = DesktopDirectiveKinds.Complete,
+                Kind = DesktopDirectiveKinds.Halt,
                 StageId = "after",
+                ReasonCode = "cancelled",
+                Message = "Cancelled by the user.",
             });
         });
 
@@ -8714,13 +8753,15 @@ public class BrainCellResumeAfterKillTests
         await MutateInstanceAsync(cell, root1.ElsaInstanceId, inst =>
         {
             inst.Status = WorkflowStatus.Finished;
-            inst.SubStatus = WorkflowSubStatus.Finished;
+            inst.SubStatus = WorkflowSubStatus.Cancelled;
             inst.WorkflowState.Status = WorkflowStatus.Finished;
-            inst.WorkflowState.SubStatus = WorkflowSubStatus.Finished;
+            inst.WorkflowState.SubStatus = WorkflowSubStatus.Cancelled;
             inst.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty] = DesktopStepMailbox.Serialize(new DesktopStepDirective
             {
-                Kind = DesktopDirectiveKinds.Complete,
+                Kind = DesktopDirectiveKinds.Halt,
                 StageId = "after",
+                ReasonCode = "cancelled",
+                Message = "Cancelled by the user.",
             });
         });
         await MutateInstanceAsync(cell, child1.ElsaInstanceId, inst =>
@@ -8793,7 +8834,7 @@ public class BrainCellResumeAfterKillTests
 
         await MutateInstanceAsync(cell, root.ElsaInstanceId, inst =>
         {
-            inst.WorkflowState.Properties[ElsaBrainCellBridgeService.PropCancelRequested] = ElsaBrainCellBridgeService.RunExpiredCode;
+            inst.WorkflowState.Properties[ElsaBrainCellBridgeService.PropEndingReason] = ElsaBrainCellBridgeService.RunExpiredCode;
             inst.Status = WorkflowStatus.Finished;
             inst.SubStatus = WorkflowSubStatus.Cancelled;
             inst.WorkflowState.Status = WorkflowStatus.Finished;
@@ -9081,7 +9122,7 @@ public class BrainCellResumeAfterKillTests
             services.AddSingleton<IDistributedLockProvider>(lockProvider);
         });
 
-        var past = clock.GetUtcNow().AddHours(-(BrainCellOptions.DefaultParkedRunHours + 6));
+        var past = clock.GetUtcNow().AddMinutes(-30);
         var b0 = await StartWithRunIdAsync(cell, "plan", $"run-ceil-{ceilingChange}-0");
         var b1 = await StartWithRunIdAsync(cell, "plan", $"run-ceil-{ceilingChange}-1");
         var b2 = await StartWithRunIdAsync(cell, "plan", $"run-ceil-{ceilingChange}-2");

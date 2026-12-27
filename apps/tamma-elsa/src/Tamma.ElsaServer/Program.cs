@@ -118,6 +118,7 @@ builder.Services.AddSingleton(adminAuthConfig);
 // WorkflowSeeder, and BrainCellBridgeService so multiple cells per pool DB never race.
 var lockMaxPoolSize = Tamma.ElsaServer.BrainCell.PostgresAdvisoryDistributedLockProvider
     .ResolveMaxPoolSize(builder.Configuration, warning => Log.Warning("{Message}", warning));
+Log.Information("Brain cell lock pool size: {LockPoolSize}", lockMaxPoolSize);
 var includeLockKeyComment = Tamma.ElsaServer.BrainCell.PostgresAdvisoryDistributedLockProvider
     .ResolveIncludeKeyComment(builder.Configuration);
 Medallion.Threading.IDistributedLockProvider distributedLockProvider =

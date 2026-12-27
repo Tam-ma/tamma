@@ -59,6 +59,9 @@ public sealed class BrainCellParkedRunService(
     /// <summary>Offset picker for the initial randomized start after a restart (defaults to <see cref="Random.Shared"/>).</summary>
     internal Func<int, int>? InitialOffsetPicker { get; init; }
 
+    /// <summary>Optional test hook invoked after the first sweep in <see cref="ExecuteAsync"/> completes.</summary>
+    internal Action? AfterFirstSweepForTesting { get; set; }
+
     private readonly record struct KeysetCursor(DateTimeOffset UpdatedAt, string Id);
 
     private sealed class SweepCursorState
@@ -114,6 +117,7 @@ public sealed class BrainCellParkedRunService(
             await TryRepairMissingDelayBookmarksAsync(stoppingToken).ConfigureAwait(false);
         }
 
+        var firstSweepSignaled = false;
         do
         {
             try
@@ -129,6 +133,14 @@ public sealed class BrainCellParkedRunService(
             catch (Exception ex)
             {
                 logger.LogError("Brain cell parked-run sweep failed ({ErrorType}); retrying next sweep.", ex.GetType().Name);
+            }
+            finally
+            {
+                if (!firstSweepSignaled)
+                {
+                    firstSweepSignaled = true;
+                    AfterFirstSweepForTesting?.Invoke();
+                }
             }
         }
         while (await WaitNextAsync(timer, stoppingToken).ConfigureAwait(false));
@@ -238,8 +250,8 @@ public sealed class BrainCellParkedRunService(
                 }
                 catch (Exception oneEx) when (oneEx is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
-                    logger.LogWarning("Brain cell parked-run sweep skipped an unreadable instance ({ErrorType}).",
-                        oneEx.GetType().Name);
+                    logger.LogWarning("Brain cell parked-run sweep skipped unreadable instance {InstanceId} ({ErrorType}).",
+                        id, oneEx.GetType().Name);
                 }
             }
             return loaded;
@@ -418,7 +430,8 @@ public sealed class BrainCellParkedRunService(
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
-                    logger.LogWarning("Brain cell parked-run sweep skipped unparseable {Phase} candidate ({ErrorType}).", phaseLabel, ex.GetType().Name);
+                    logger.LogWarning("Brain cell parked-run sweep skipped unparseable {Phase} candidate {InstanceId} ({ErrorType}).",
+                        phaseLabel, summary.Id, ex.GetType().Name);
                 }
             }
 
@@ -459,78 +472,12 @@ public sealed class BrainCellParkedRunService(
         if (!AppliesTo(options)) return 0;
         var idleBefore = IdleBefore(time.GetUtcNow(), options.ParkedRunHours);
 
-        var cancelSeen = new HashSet<string>(StringComparer.Ordinal);
-        var cancelIds = new List<string>();
         int closed = 0, failed = 0;
 
-        // 1. Cancel recovery runs independently of idle selection, with separate per-status shares
-        //    and database-ordered (UpdatedAt, Id) keyset cursors.
-        var runningQuota = MaxCandidatesPerSweep <= 1 ? 1 : Math.Max(1, MaxCandidatesPerSweep / 2);
-        var finishedQuota = MaxCandidatesPerSweep <= 1 ? 1 : Math.Max(1, MaxCandidatesPerSweep - runningQuota);
-
-        string? SelectCancelCandidate(WorkflowInstance instance)
-            => instance.WorkflowState is not null
-               && ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool)
-               && ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) <= BrainFlows.BrainEngine.ApiVersion
-               && ElsaBrainCellBridgeService.IsCancelRequested(instance.WorkflowState)
-                ? instance.Id
-                : null;
-
-        try
-        {
-            await using var scope = scopeFactory.CreateAsyncScope();
-            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
-            var fence = scope.ServiceProvider.GetService<IRunClaimFence>();
-            try
-            {
-                cancelIds.AddRange(await ScanOrderedAsync(
-                    store, fence, WorkflowStatus.Running, subStatus: null, beforeUpdated: null,
-                    _cancelRunningCursor, runningQuota, "cancel", SelectCancelCandidate, cancelSeen, ct).ConfigureAwait(false));
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-            {
-                failed++;
-                logger.LogWarning("Brain cell parked-run sweep could not scan running cancels ({ErrorType}); retrying next sweep.", ex.GetType().Name);
-            }
-
-            try
-            {
-                cancelIds.AddRange(await ScanOrderedAsync(
-                    store, fence, WorkflowStatus.Finished, WorkflowSubStatus.Cancelled, beforeUpdated: null,
-                    _cancelFinishedCursor, finishedQuota, "cancel", SelectCancelCandidate, cancelSeen, ct).ConfigureAwait(false));
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-            {
-                failed++;
-                logger.LogWarning("Brain cell parked-run sweep could not scan finished half-cancellations ({ErrorType}); retrying next sweep.", ex.GetType().Name);
-            }
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-        {
-            failed++;
-            logger.LogWarning("Brain cell parked-run cancel scan failed ({ErrorType}); retrying next sweep.", ex.GetType().Name);
-        }
-
-        foreach (var instanceId in cancelIds)
-        {
-            try
-            {
-                await using var scope = scopeFactory.CreateAsyncScope();
-                if (scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>() is not ElsaBrainCellBridgeService bridge)
-                    return closed;
-                if (await bridge.FinishInterruptedCancelAsync(instanceId, ct).ConfigureAwait(false))
-                    closed++;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-            {
-                failed++;
-                logger.LogWarning("Brain cell parked-run sweep could not finish a cancel ({ErrorType}); retrying next sweep.", ex.GetType().Name);
-            }
-        }
-
-        // 2. Idle selection and expiry run independently: oldest first, offset paging, bounded scan
-        //    and candidate limits with continuation; an unreadable page or candidate stops this idle pass
-        //    and closes nothing from it.
+        // 1. Idle selection runs FIRST on the pre-recovery store state, matching 7b9904a13:
+        //    oldest first, offset paging, bounded scan and candidate limits with continuation.
+        //    An unreadable page or candidate stops ONLY this idle pass (closing nothing from it)
+        //    and logs a warning with failure kind and instance id only.
         var roots = new List<string>();
         var idleSelectionFailed = false;
         try
@@ -586,9 +533,24 @@ public sealed class BrainCellParkedRunService(
                     bool eligible;
                     try
                     {
-                        eligible = ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool)
-                                   && IsParkedAtClientStep(instance, idleBefore)
-                                   && ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) <= BrainFlows.BrainEngine.ApiVersion;
+                        if (!ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool))
+                        {
+                            eligible = false;
+                        }
+                        else
+                        {
+                            var (readable, failureKind) = ElsaBrainCellBridgeService.CheckDirectiveAndStepReadability(instance.WorkflowState);
+                            if (!readable)
+                            {
+                                logger.LogWarning(
+                                    "Brain cell parked-run idle sweep stopped on unreadable instance {InstanceId} ({ErrorType}); closing nothing from this idle pass.",
+                                    instance.Id, failureKind ?? "UnreadableDirective");
+                                idleSelectionFailed = true;
+                                break;
+                            }
+                            eligible = IsParkedAtClientStep(instance, idleBefore)
+                                       && ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) <= BrainFlows.BrainEngine.ApiVersion;
+                        }
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                     {
@@ -620,6 +582,112 @@ public sealed class BrainCellParkedRunService(
             roots.Clear();
         }
 
+        // 2. Separate person-cancel recovery (plus completing missing end records of already
+        //    Finished/Cancelled instances with a known PropEndingReason) runs independently
+        //    AFTER idle selection, so it cannot shift idle selection slots and an aborted idle
+        //    pass never stops cancel recovery.
+        var cancelSeen = new HashSet<string>(StringComparer.Ordinal);
+        var cancelIds = new List<string>();
+        var halfEndedIds = new List<string>();
+        var runningQuota = MaxCandidatesPerSweep <= 1 ? 1 : Math.Max(1, MaxCandidatesPerSweep / 2);
+        var finishedQuota = MaxCandidatesPerSweep <= 1 ? 1 : Math.Max(1, MaxCandidatesPerSweep - runningQuota);
+
+        string? SelectPersonCancelOrHalfEnded(WorkflowInstance instance)
+        {
+            if (instance.WorkflowState is null
+                || !ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool)
+                || ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) > BrainFlows.BrainEngine.ApiVersion)
+                return null;
+            if (ElsaBrainCellBridgeService.HasUnknownMarker(instance.WorkflowState, out var unknownKind))
+            {
+                logger.LogWarning(
+                    "Brain cell parked-run recovery skipped instance {InstanceId} with unknown marker ({ErrorType}); leaving untouched.",
+                    instance.Id, unknownKind);
+                return null;
+            }
+            if (ElsaBrainCellBridgeService.IsPersonCancelCandidate(instance.WorkflowState))
+                return instance.Id;
+            if (ElsaBrainCellBridgeService.IsPendingHalfEndedRecord(instance.WorkflowState))
+            {
+                halfEndedIds.Add(instance.Id);
+                return null;
+            }
+            return null;
+        }
+
+        try
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var fence = scope.ServiceProvider.GetService<IRunClaimFence>();
+            try
+            {
+                cancelIds.AddRange(await ScanOrderedAsync(
+                    store, fence, WorkflowStatus.Running, subStatus: null, beforeUpdated: null,
+                    _cancelRunningCursor, runningQuota, "cancel", SelectPersonCancelOrHalfEnded, cancelSeen, ct).ConfigureAwait(false));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                failed++;
+                logger.LogWarning("Brain cell parked-run sweep could not scan running cancels ({ErrorType}); retrying next sweep.", ex.GetType().Name);
+            }
+
+            try
+            {
+                cancelIds.AddRange(await ScanOrderedAsync(
+                    store, fence, WorkflowStatus.Finished, WorkflowSubStatus.Cancelled, beforeUpdated: null,
+                    _cancelFinishedCursor, finishedQuota, "cancel", SelectPersonCancelOrHalfEnded, cancelSeen, ct).ConfigureAwait(false));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                failed++;
+                logger.LogWarning("Brain cell parked-run sweep could not scan finished half-cancellations ({ErrorType}); retrying next sweep.", ex.GetType().Name);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            failed++;
+            logger.LogWarning("Brain cell parked-run cancel scan failed ({ErrorType}); retrying next sweep.", ex.GetType().Name);
+        }
+
+        foreach (var instanceId in cancelIds)
+        {
+            try
+            {
+                await using var scope = scopeFactory.CreateAsyncScope();
+                if (scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>() is not ElsaBrainCellBridgeService bridge)
+                    return closed;
+                if (await bridge.FinishInterruptedCancelAsync(instanceId, ct).ConfigureAwait(false))
+                    closed++;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                failed++;
+                logger.LogWarning("Brain cell parked-run sweep could not finish cancel for {InstanceId} ({ErrorType}); retrying next sweep.",
+                    instanceId, ex.GetType().Name);
+            }
+        }
+
+        foreach (var instanceId in halfEndedIds.Distinct(StringComparer.Ordinal))
+        {
+            try
+            {
+                await using var scope = scopeFactory.CreateAsyncScope();
+                if (scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>() is not ElsaBrainCellBridgeService bridge)
+                    return closed;
+                if (await bridge.FinishHalfEndedRecordOnlyAsync(instanceId, ct).ConfigureAwait(false))
+                    closed++;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                failed++;
+                logger.LogWarning("Brain cell parked-run sweep could not write missing end record for {InstanceId} ({ErrorType}); retrying next sweep.",
+                    instanceId, ex.GetType().Name);
+            }
+        }
+
+        // 3. Expire ONLY the idle roots selected in Phase 1 (a root already finished by Phase 2
+        //    or spared by the guard returns false without freeing a slot for another run).
         foreach (var rootId in roots)
         {
             try
@@ -633,7 +701,8 @@ public sealed class BrainCellParkedRunService(
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 failed++;
-                logger.LogWarning("Brain cell parked-run sweep could not close a run ({ErrorType}); retrying next sweep.", ex.GetType().Name);
+                logger.LogWarning("Brain cell parked-run sweep could not close run {InstanceId} ({ErrorType}); retrying next sweep.",
+                    rootId, ex.GetType().Name);
             }
         }
 

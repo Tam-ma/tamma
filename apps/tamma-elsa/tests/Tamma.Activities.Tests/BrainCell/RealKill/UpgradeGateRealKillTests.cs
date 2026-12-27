@@ -1453,4 +1453,80 @@ public class UpgradeGateRealKillTests
         childEvs.Value.Events.Should().ContainSingle(e => e.Kind == DesktopRunEventKinds.Cancelled && e.ReasonCode == "parent_cancelled");
         childEvs.Value.Events.Should().ContainSingle(e => e.Kind == DesktopRunEventKinds.RunFinished);
     }
+
+    // ── 15. Real SIGKILL after accepted final child receipt -> root cancel preserves child completion ──
+
+    [Test]
+    public async Task Cancel_SigKillAfterAcceptedFinalChildReceipt_PreservesCompletedChildOutcome()
+    {
+        await using var db = await _harness.CreateTestDbAsync("ug_can_acc_fin");
+        var key = RealCellServerProcess.CreateTestCellKey();
+        const string runId = "rk-gate-cancel-child-final-receipt";
+
+        string rootId;
+        string childId;
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
+        {
+            await server1.WaitReadyAsync();
+            using var client1 = new SignedBridgeHttpClient(server1);
+            var r0 = await MustOk(client1.StartAsync(StartCatalogRequest(
+                runId, PostgresKillHarness.CatalogFanOutFlowId, "t-ug-acc-fin", BrainCellCapabilities.ForEachFlows)));
+            rootId = r0.ElsaInstanceId;
+            var spawned = await MustOk(client1.NextStepAsync(NextReq(
+                GateCaller, runId, r0, "list",
+                new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer, Targets = 1 })));
+            var child = spawned.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+            childId = child.ElsaInstanceId;
+            var childRef = new InternalCellDirectiveResponse
+            {
+                ElsaInstanceId = child.ElsaInstanceId, BookmarkToken = child.BookmarkToken,
+                WorkflowVersion = spawned.WorkflowVersion, PackVersion = spawned.PackVersion,
+                Decision = new InternalCellDecision.Execute(child.Step),
+            };
+
+            // Accept the child's final "look" receipt ("fine" -> complete) into the claim fence,
+            // then SIGKILL before Elsa saves the child's Finished state.
+            await using var claimTrap = await PostgresKillHarness.InstallBeforeInstanceUpdateTrapAsync(
+                db.ConnectionString, childId);
+            var inflight = client1.NextStepAsync(NextReq(
+                GateCaller, runId, childRef, "look",
+                new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer, Result = "fine" }));
+            await claimTrap.WaitUntilBlockedAsync(server1);
+            await server1.SigKillAsync();
+            await ExpectInterruptedAsync(inflight);
+            await claimTrap.ReleaseAndDropAsync();
+        }
+
+        (await PostgresKillHarness.GetInstanceStatusAsync(db.ConnectionString, childId)).Should().Be("Running");
+        (await PostgresKillHarness.GetClaimRowAsync(db.ConnectionString, childId)).HasClaimedInput.Should().BeTrue();
+
+        // Boot server2 and issue a person's /cancel on the root: the child's already-accepted final
+        // receipt must be processed first so the child completes cleanly rather than being cancelled.
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false, cellId: "rk-acc-fin-2");
+        await server2.WaitReadyAsync();
+        using var client2 = new SignedBridgeHttpClient(server2);
+
+        var cancelled = await MustOk(client2.CancelAsync(new InternalCellCancelRequest
+        {
+            RunId = runId, Caller = GateCaller, ElsaInstanceId = null,
+        }));
+        cancelled.Decision.Should().BeOfType<InternalCellDecision.Halt>().Subject.Reason.Code.Should().Be(HaltCode.Cancelled);
+
+        var rootSnap = (await PostgresKillHarness.GetInstanceSnapshotAsync(db.ConnectionString, rootId))!;
+        rootSnap.Status.Should().Be("Finished");
+        rootSnap.SubStatus.Should().Be("Cancelled");
+
+        var childSnap = (await PostgresKillHarness.GetInstanceSnapshotAsync(db.ConnectionString, childId))!;
+        childSnap.Status.Should().Be("Finished");
+        childSnap.SubStatus.Should().Be("Finished", "child's accepted final receipt must complete rather than end cancelled");
+        childSnap.Directive?.Kind.Should().Be(DesktopDirectiveKinds.Complete);
+        (await PostgresKillHarness.GetClaimRowAsync(db.ConnectionString, childId)).HasClaimedInput.Should().BeFalse();
+
+        var childEvs = await client2.EventsAsync(new InternalCellEventsRequest
+        {
+            RunId = runId, Caller = GateCaller, ElsaInstanceId = childId,
+        });
+        childEvs.Ok.Should().BeTrue(childEvs.SafeSummary);
+        childEvs.Value!.Events.Should().NotContain(e => e.Kind == DesktopRunEventKinds.Cancelled);
+    }
 }

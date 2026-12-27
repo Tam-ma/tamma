@@ -1811,7 +1811,8 @@ internal static class StoredClaimFinisher
             is { PreviousClaimedBookmarkId.Length: > 0, PreviousClaimedInputJson.Length: > 0 };
 
     public static async Task<(WorkflowState State, FinishedStoredClaim? Finished)> FinishIfPendingAsync(
-        IWorkflowClient client, WorkflowState state, IBookmarkStore? bookmarks, IWorkflowInstanceStore? instances, CancellationToken ct)
+        IWorkflowClient client, WorkflowState state, IBookmarkStore? bookmarks, IWorkflowInstanceStore? instances, CancellationToken ct,
+        bool bypassAncestryCheck = false)
     {
         var lease = WorkflowRunClaimContext.CurrentLeaseFor(state.Id);
         if (lease is not { PreviousClaimedBookmarkId: { Length: > 0 } claimedBm, PreviousClaimedInputJson: { Length: > 0 } storedJson })
@@ -1825,10 +1826,13 @@ internal static class StoredClaimFinisher
             return (state, null);
         }
 
-        var ancestry = await ElsaBrainCellBridgeService.InspectAncestryAsync(instances, state, ct).ConfigureAwait(false);
-        if (ancestry.Outcome != ElsaBrainCellBridgeService.AncestryOutcome.Clear)
-            throw new StoredClaimBlockedByCancelException(
-                ancestry.Outcome == ElsaBrainCellBridgeService.AncestryOutcome.CancelRequested ? ancestry.HighestMarkedId : null);
+        if (!bypassAncestryCheck)
+        {
+            var ancestry = await ElsaBrainCellBridgeService.InspectAncestryAsync(instances, state, ct).ConfigureAwait(false);
+            if (ancestry.Outcome != ElsaBrainCellBridgeService.AncestryOutcome.Clear)
+                throw new StoredClaimBlockedByCancelException(
+                    ancestry.Outcome == ElsaBrainCellBridgeService.AncestryOutcome.CancelRequested ? ancestry.HighestMarkedId : null);
+        }
 
         // Prune orphan bookmark rows left behind by an earlier crash before replaying the stored input.
         var liveIds = state.Bookmarks.Select(b => b.Id).ToArray();
