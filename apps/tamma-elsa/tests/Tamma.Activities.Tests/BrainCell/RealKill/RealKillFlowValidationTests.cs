@@ -76,6 +76,9 @@ public class RealKillFlowValidationTests
             PostgresKillHarness.SampleMainFlowId,
             PostgresKillHarness.SamplePartFlowId,
             PostgresKillHarness.SampleTurnFlowId,
+            PostgresKillHarness.SampleTaskFlowId,
+            PostgresKillHarness.SampleTaskInnerFlowId,
+            PostgresKillHarness.SampleOuterFlowId,
         });
     }
 
@@ -680,5 +683,72 @@ public class RealKillFlowValidationTests
             => CallAsync(b => b.EventsAsync(req, ct));
         public Task<BridgeHttpResponse<InternalCellDirectiveResponse>> CancelAsync(InternalCellCancelRequest req, CancellationToken ct = default)
             => CallAsync(b => b.CancelAsync(req, ct));
+    }
+
+    [Test]
+    public async Task LocalSignedFlowRelay_verifies_hmac_and_serves_signed_flow_lists()
+    {
+        var key1 = new Org.BouncyCastle.Crypto.Parameters.Ed25519PrivateKeyParameters(new Org.BouncyCastle.Security.SecureRandom());
+        var key2 = new Org.BouncyCastle.Crypto.Parameters.Ed25519PrivateKeyParameters(new Org.BouncyCastle.Security.SecureRandom());
+        await using var relay = await LocalSignedFlowRelay.StartAsync(key1);
+        var files = PostgresKillHarness.BuildAllTestFlows();
+        relay.PublishList(2, files, new HashSet<string>(StringComparer.Ordinal)
+        {
+            PostgresKillHarness.SampleTaskFlowId,
+            PostgresKillHarness.SampleTaskInnerFlowId,
+        });
+
+        using var rawHttp = new HttpClient();
+        using var unsignedResp = await rawHttp.GetAsync($"{relay.RelayUrl}/production/index.json");
+        unsignedResp.StatusCode.Should().Be(System.Net.HttpStatusCode.Unauthorized);
+
+        using var store = new RelayBrainFlowObjectStore(new BrainFlowStoreOptions
+        {
+            RelayUrl = new Uri(relay.RelayUrl),
+            RelayKeyId = relay.RelayKeyId,
+            RelayKey = relay.RelayKey,
+        });
+        var indexBytes = await store.GetAsync("production/index.json", 1024 * 1024, default);
+        indexBytes.Should().NotBeNull();
+
+        var opened = BrainFlowIndex.Open(
+            indexBytes!,
+            BrainFlowStoreOptions.DefaultChannel,
+            new Dictionary<string, string>(StringComparer.Ordinal) { [BrainFlowStoreOptions.TestKeyId] = relay.PublicKeyBase64Url });
+        opened.Seq.Should().Be(2);
+        opened.Disabled.Should().BeEquivalentTo(new[]
+        {
+            PostgresKillHarness.SampleTaskFlowId,
+            PostgresKillHarness.SampleTaskInnerFlowId,
+        });
+
+        var wrongPub = RealCellServerProcess.EncodeBase64Url(key2.GeneratePublicKey().GetEncoded());
+        FluentActions.Invoking(() => BrainFlowIndex.Open(
+                indexBytes!,
+                BrainFlowStoreOptions.DefaultChannel,
+                new Dictionary<string, string>(StringComparer.Ordinal) { [BrainFlowStoreOptions.TestKeyId] = wrongPub }))
+            .Should().Throw<BrainFlowRefusedException>()
+            .Which.Reason.Should().Be(BrainFlowReasons.BadSignature);
+
+        // Verify the flow list carrying both sample-task-inner@1.0.0 and @1.1.0 passes subflow checks.
+        var listWithV110 = PostgresKillHarness.BuildFlowListWithInnerV110(files);
+        var (usableV110, refusedV110) = BrainFlowSubflows.Check(listWithV110, CellPool.Desktop);
+        refusedV110.SelectMany(r => r.Problems.Select(p => $"{r.File.Key}: {p.Rule}: {p.Detail}")).Should().BeEmpty();
+        usableV110.Where(f => f.FlowId == PostgresKillHarness.SampleTaskInnerFlowId)
+            .Select(f => f.Version.ToString())
+            .Should().BeEquivalentTo(new[] { "1.0.0", "1.1.0" });
+
+        // Verify a held index.json request that is cancelled before release fails with a message naming the timeout.
+        using var timedGate = relay.HoldNextIndexFetch();
+        using var cancelFetch = new CancellationTokenSource();
+        var pendingFetch = store.GetAsync("production/index.json", 1024 * 1024, cancelFetch.Token);
+        await timedGate.WaitForServerFetchAsync(TimeSpan.FromSeconds(10));
+        cancelFetch.Cancel();
+        await FluentActions.Awaiting(() => pendingFetch)
+            .Should().ThrowAsync<OperationCanceledException>();
+        await timedGate.WaitForAbortedAsync(TimeSpan.FromSeconds(10));
+        (await FluentActions.Awaiting(() => timedGate.ReleaseAndWaitServedAsync(TimeSpan.FromSeconds(5)))
+            .Should().ThrowAsync<TimeoutException>())
+            .Which.Message.Should().Contain("45s").And.Contain("index.json");
     }
 }

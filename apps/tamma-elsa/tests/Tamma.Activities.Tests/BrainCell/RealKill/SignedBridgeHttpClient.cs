@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using Tamma.ElsaServer.BrainCell;
+using Tamma.ElsaServer.BrainFlows;
 
 namespace Tamma.Activities.Tests.BrainCell.RealKill;
 
@@ -76,10 +77,44 @@ internal sealed class SignedBridgeHttpClient : IBridgeClient, IDisposable
     public Task<BridgeHttpResponse<InternalCellDirectiveResponse>> CancelAsync(InternalCellCancelRequest req, CancellationToken ct = default)
         => PostAsync<InternalCellCancelRequest, InternalCellDirectiveResponse>("/internal/brain/v1/workflows/cancel", req.Caller.TenantId, req, ct);
 
+    public Task<BridgeHttpResponse<WorkflowCatalogResponse>> CatalogAsync(InternalCellCatalogRequest req, CancellationToken ct = default)
+        => PostAsync<InternalCellCatalogRequest, WorkflowCatalogResponse>("/internal/brain/v1/workflows/catalog", req.Caller.TenantId, req, ct);
+
     public async Task<HttpStatusCode> HealthStatusAsync(CancellationToken ct = default)
     {
         using var resp = await _http.GetAsync("/internal/brain/v1/health", ct).ConfigureAwait(false);
         return resp.StatusCode;
+    }
+
+    public sealed record CellHealthSnapshot(HttpStatusCode StatusCode, bool Ready, long? FlowsSeq, string? FlowsLastFailure, string? Reason);
+
+    public async Task<CellHealthSnapshot> GetHealthAsync(CancellationToken ct = default)
+    {
+        using var resp = await _http.GetAsync("/internal/brain/v1/health", ct).ConfigureAwait(false);
+        var bytes = await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(bytes);
+        var root = doc.RootElement;
+        var ready = root.TryGetProperty("ready", out var rEl) && rEl.ValueKind == JsonValueKind.True;
+        var reason = root.TryGetProperty("reason", out var reasonEl) && reasonEl.ValueKind == JsonValueKind.String ? reasonEl.GetString() : null;
+        long? seq = null;
+        string? lastFailure = null;
+        if (root.TryGetProperty("flows", out var flowsEl) && flowsEl.ValueKind == JsonValueKind.Object)
+        {
+            if (flowsEl.TryGetProperty("seq", out var seqEl) && seqEl.ValueKind == JsonValueKind.Number && seqEl.TryGetInt64(out var parsed))
+                seq = parsed;
+            if (flowsEl.TryGetProperty("last_failure", out var failEl) && failEl.ValueKind == JsonValueKind.String)
+                lastFailure = failEl.GetString();
+        }
+        return new CellHealthSnapshot(resp.StatusCode, ready, seq, lastFailure, reason);
+    }
+
+    public async Task<BrainReleaseManifest> GetManifestAsync(CancellationToken ct = default)
+    {
+        using var resp = await _http.GetAsync("/internal/brain/v1/manifest", ct).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+        var bytes = await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+        return JsonSerializer.Deserialize<BrainReleaseManifest>(bytes)
+            ?? throw new InvalidOperationException("Failed to deserialize /internal/brain/v1/manifest.");
     }
 
     private async Task<BridgeHttpResponse<TResponse>> PostAsync<TRequest, TResponse>(

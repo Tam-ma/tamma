@@ -47,6 +47,13 @@ internal static class RealCellFailureLogScope
     }
 }
 
+internal sealed record FlowStoreRelayConfig(
+    string ServerDllPath,
+    string RelayUrl,
+    string RelayKeyId,
+    byte[] RelayKey,
+    int RefreshMinutes = 1);
+
 /// <summary>
 /// Manages an actual <c>Tamma.ElsaServer</c> OS process configured as a Brain cell against a real
 /// PostgreSQL database. Never logs secrets, connection strings, or run content.
@@ -54,6 +61,8 @@ internal static class RealCellFailureLogScope
 internal sealed class RealCellServerProcess : IAsyncDisposable
 {
     public const string ServerDllEnvVar = "TAMMA_CELL_SERVER_DLL";
+    public const string TestStoreServerDllEnvVar = "TAMMA_CELL_TEST_STORE_SERVER_DLL";
+    public const string TestStoreKeySeedEnvVar = "TAMMA_CELL_TEST_STORE_KEY_SEED";
 
     private static readonly Regex SerilogHeaderPattern = new(
         @"^\[(?<ts>\d{2}:\d{2}:\d{2})\s+(?<lvl>WRN|ERR|FTL)\]",
@@ -154,6 +163,30 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
             $"Could not find Tamma.ElsaServer.dll. Build src/Tamma.ElsaServer or set {ServerDllEnvVar}.");
     }
 
+    public static string ResolveTestStoreServerDllPath()
+    {
+        var configured = Environment.GetEnvironmentVariable(TestStoreServerDllEnvVar);
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            var full = Path.GetFullPath(configured);
+            if (!File.Exists(full))
+                throw new FileNotFoundException($"{TestStoreServerDllEnvVar} points to a missing file.", full);
+            return full;
+        }
+
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            var candidate = Path.Combine(dir.FullName, "out", "server-test-store", "Tamma.ElsaServer.dll");
+            if (File.Exists(candidate))
+                return candidate;
+            dir = dir.Parent;
+        }
+
+        throw new FileNotFoundException(
+            $"Could not find test-store Tamma.ElsaServer.dll. Publish src/Tamma.ElsaServer with BrainFlowsTestStoreKey or set {TestStoreServerDllEnvVar}.");
+    }
+
     public static RealCellServerProcess Start(
         string connectionString,
         byte[] cellKey,
@@ -161,9 +194,10 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
         string cellId = "real-kill-cell-1",
         CellPool pool = CellPool.Desktop,
         bool enableFullV3 = true,
-        bool captureSweepSummaries = false)
+        bool captureSweepSummaries = false,
+        FlowStoreRelayConfig? flowStore = null)
     {
-        var serverDll = ResolveServerDllPath();
+        var serverDll = flowStore?.ServerDllPath ?? ResolveServerDllPath();
         var workDir = Path.Combine(Path.GetTempPath(), $"tamma-cell-proc-{Guid.NewGuid():N}");
         Directory.CreateDirectory(workDir);
 
@@ -210,6 +244,13 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
         psi.Environment["TAMMA_BRAIN_CELL_ENABLE_FULL_V3"] = enableFullV3 ? "true" : "false";
         psi.Environment["TAMMA_BRAIN_CELL_RESUME_UNCLAIMED"] = resumeUnclaimed ? "true" : "false";
         psi.Environment["TAMMA_BRAIN_PACK_VERSION"] = "tamma-elsa@real-kill";
+        if (flowStore is not null)
+        {
+            psi.Environment["TAMMA_BRAIN_FLOWS_RELAY_URL"] = flowStore.RelayUrl;
+            psi.Environment["TAMMA_BRAIN_FLOWS_RELAY_KEY_ID"] = flowStore.RelayKeyId;
+            psi.Environment["TAMMA_BRAIN_FLOWS_RELAY_KEY"] = EncodeBase64Url(flowStore.RelayKey);
+            psi.Environment["TAMMA_BRAIN_FLOWS_REFRESH_MINUTES"] = flowStore.RefreshMinutes.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
         psi.Environment["TAMMA_LOCK_QUERY_COMMENTS"] = "true";
         // Warning and above only (plus Kestrel lifetime banner to learn the bound port); never prints request/run bodies.
         psi.Environment["Serilog__MinimumLevel__Default"] = "Warning";
