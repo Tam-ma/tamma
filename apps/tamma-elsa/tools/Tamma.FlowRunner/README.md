@@ -16,7 +16,7 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
   replay    --definition <file> --recording <run.jsonl> [--against <file>] [--engine N] [--flows <dir>]
   manifest         --flows <dir>
   delivers-changes --flows <dir> [--enabled <enabled.json>] [--baseline <dir>]
-                   [--format json|markdown] [--flows-commit <sha>]
+                   [--newly-admitted <flow@version,...>] [--format json|markdown] [--flows-commit <sha>]
   batch            --out <dir> [--parallel N]
 ```
 
@@ -45,28 +45,45 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
   bridge starts: `roots` (`workflow_id`, `flow_id`, `desktop_only`) and `children` (`workflow_id`, `flow_id`).
   The roots are the coded flows and every other flow in the folder. A flow with `tamma:subflow` is one of the
   `children` instead: a dry run of it alone ends as `not_a_root`; `desktop_only` is of its newest version.
-- **delivers-changes**: validates input paths (rejecting symlinks inside target or baseline and
-  overlapping target/baseline paths), reads every definition file, required `../subflows/lock.json`
-  (strict structure and exact semver pins), every referenced `../prompts/<name>.md` (validated with
-  `BrainPrompts.BodyOf` and `BrainPrompts` single-prompt and combined-step byte limits), and
-  `--enabled` strictly as UTF-8 (`BrainFlowCatalog.DecodeUtf8`) before running child-flow graph
-  checks, validates every definition (`BrainFlowValidator.Read`) and every pool's child-flow graph
-  in `--flows <dir>`, then prints one deterministic JSON document (or a sorted Markdown table with
-  `--format markdown [--flows-commit <sha>]`; see `flows-audit.md` next to this README).
+- **delivers-changes**: validates input paths (rejecting symlinks inside target or baseline,
+  overlapping target/baseline paths, and any `--enabled` path other than the candidate repository's
+  own `enabled.json` when `--baseline` is set), reads every definition file, required
+  `../subflows/lock.json` (strict structure and exact semver pins), every referenced
+  `../prompts/<name>.md` (validated with `BrainPrompts.BodyOf` and `BrainPrompts` single-prompt and
+  combined-step byte limits), and `--enabled` strictly as UTF-8 (`BrainFlowCatalog.DecodeUtf8`)
+  before running child-flow graph checks, validates every definition (`BrainFlowValidator.Read`)
+  and every pool's child-flow graph in `--flows <dir>` (and in `--baseline <dir>` when supplied),
+  then prints one deterministic JSON document (or a sorted Markdown table with
+  `--format markdown [--flows-commit <sha>]`; see `flows-audit.md` next to this README — note that
+  the report command itself exits `4` without `--baseline` while enabled versions are refused, or
+  `3` if an enabled version has unknowns, which matters under `set -e`).
   Each flow version is inspected from the engine's emitted steps (`CatalogFlowPolicy.StepFor` for
-  catalog flows and `BrainFlowFacts.CodedStepsOf` for verified coded definitions) and across every
-  flow it can start (`sub_flow`, coded fan-out, `refusalRoutes`, never `next_flow`) per pool:
+  catalog flows and `BrainFlowFacts.CodedStepsOf` for pinned coded templates) and across every flow
+  it can start per pool: catalog `sub_flow` stages follow their exact pin only, while every other
+  started child (coded children and `refusalRoutes`) traverses all versions in the pool matching
+  the declared range regardless of `lock.json`. Offered-only `next_flow` edges are excluded:
+  - Definition wiring is checked by normalizing each definition (stripping only top-level flow
+    identity/metadata, known `tamma:*` `customProperties`, and Elsa `designer` positions) and
+    matching the rest against the pinned template list (`Contracts/known-flow-templates.v1.json`).
+    Any unrecognized shape, input binding, variable default, activity type, or connection is
+    reported as `unknown` (exit `3`). Catalog flows must match the catalog template plus have their
+    spec inspected; coded flows are clean only when their whole normalized definition matches a
+    hand-reviewed clean template (`desktop-requirements`, `desktop-triage`).
   - Provider tools (`allowed_tools`) are resolved solely against the pinned Desktop `v0.1.81` tool
-    table (`brain-allowed-tools.v1.json`). Any tool whose Desktop tools include `Bash` counts as
-    able to change files (`reason: "shell"`, `"allows a shell"`), regardless of its name; any tool
-    with `Edit`, `Write`, or `MultiEdit` without `Bash` counts as `reason: "edit"` (`"can edit files"`).
-    Absent or unsupported (`no_tool_yet`) names are unknown (`unknown`, `reason: "unknown"`).
-  - Non-provider calls (`verify_gate`, `git_action`, `hygiene_action/apply`, `local_flow.run`
-    `run.worktrees.prepare`, implicit `sync` turns) count as able to change files; unknown call
-    keys or local flow ids are unknown.
-  - Coded definitions are clean only when every activity in the definition belongs to a known
-    non-file-changing family with recognized literal inputs; unknown activities or unrecognized
-    mode-selecting literals are unknown.
+    table (`Contracts/brain-allowed-tools.v1.json`). Any tool whose Desktop tools include `Bash`
+    counts as able to change files (`reason: "shell"`, `"allows a shell"`), regardless of its name;
+    any tool with `Edit`, `Write`, or `MultiEdit` without `Bash` counts as `reason: "edit"`
+    (`"can edit files"`). Absent or unsupported (`no_tool_yet`) names are unknown (`unknown`,
+    `reason: "unknown"`).
+  - Steps with an empty `exact_calls` list are classified as Desktop's default provider turn
+    (`driver.rs:2068-2076`, empty `allowed_tools`): stage `sync` routes to `sync_branch`
+    (`brain_exec.rs:3891-3893`, refused as `git`), and other stages grant zero tools.
+  - Typed calls (`verify_gate`, `git_action`, `tracker_action`, `file_issue`, `mcp_tool`, and
+    unsupported types such as `project_probe`, `hygiene_action`, `done_facts`, `forge_action`) are
+    judged solely against the pinned Desktop `v0.1.81` executor contract
+    (`Contracts/brain-call-keys.v1.json`), including supported types, keys, and per-workflow
+    overrides. Anything unsupported by that contract is reported as `unknown` (exit `3`), while
+    preserving any known file-changing diagnostic.
   - Any flow version that can change files — directly or through any flow it can start — is refused.
     `delivers_changes` is included in JSON as informational output from `BrainFlowDelivery.InspectOwn`
     and is never used for the refusal verdict.
@@ -76,28 +93,84 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
   `message`, `changes_files`, `unknown`, `baseline_changes`) and printed on stderr in plain words.
   With `--baseline <dir>` (a separate checkout of the flows repository's `main` branch containing
   `brain/`, `enabled.json`, `subflows/lock.json`, and referenced `prompts/`, read with the same
-  strict reader), a refused or unknown version `V` of an enabled flow is non-blocking only when:
+  strict reader; `--enabled` must point to the candidate repository's own `enabled.json`), a refused
+  or unknown version `V` of an enabled flow is non-blocking only when:
   (a) the flow was enabled in the baseline too;
-  (b) `V` exists in the baseline, byte-identical, with the same prompts and effective started-child pins;
-  (c) every baseline version of that flow still exists byte-identical with the same prompts and effective pins (removing or modifying any baseline version blocks);
-  (d) for every flow `V` can start transitively, its enabled state matches the baseline and (c) and (e) hold for it as well;
-  (e) if versions were added to the flow (or a transitively started flow), every baseline version of that flow is directly startable (none is `only_for_flows`) and all baseline versions share an identical pool set.
+  (b) `V` exists in the baseline, byte-identical, with the same prompts and catalog `sub_flow` pins;
+  (c) every baseline version of that flow still exists byte-identical with the same prompts and pins (removing or modifying any baseline version blocks);
+  (d) for every flow `V` can start transitively (exact pins for catalog `sub_flow`, all matching versions in the pool for ranged children), its enabled state matches the baseline and (c) and (e) hold for it as well;
+  (e) if versions were added to the flow (or a transitively started flow), every baseline version of that flow is directly startable (none is `only_for_flows`) and all baseline versions share an identical pool set;
+  and `V` is not passed via `--newly-admitted <flow@version,...>`.
+  Adding a new version to an already-enabled ranged child can allow older clients to start an
+  already-enabled, already-failing parent flow when the added child drops a client capability
+  requirement; baseline comparison accepts that case without blocking.
+  Deployment and feature-release eligibility (such as `engine-features.json` admitting a previously
+  held version in the flows repository's index) stays outside `Tamma.FlowRunner`: the flows
+  repository CI must compare what its own index admits on `main` versus the candidate and pass any
+  newly admitted versions via `--newly-admitted <flow@version,...>` (or run without `--baseline`
+  for them) so refused or unknown newly admitted versions always block.
   Otherwise it blocks (exit `3` for unknown, exit `4` for refused), naming what changed compared
   with the baseline on stderr and in `baseline_changes`. When a flow version is both refused for
-  known file changes and contains unknown entries, stderr prints both reasons (`FAILING+UNKNOWN`). Existing baseline findings are still
-  printed on stderr and recorded in JSON with `blocking: false`. Without `--baseline`, every
-  refused or unknown version of an enabled flow blocks.
+  known file changes and contains unknown entries, stderr prints both reasons (`FAILING+UNKNOWN`).
+  Existing baseline findings are still printed on stderr and recorded in JSON with `blocking: false`.
+  Without `--baseline`, every refused or unknown version of an enabled flow blocks.
   CI must check out `--baseline <dir>` from the repository's `main` branch and pin the
-  `Tamma.FlowRunner` release version in the workflow itself rather than reading the baseline path,
-  baseline settings, or tool version from the pull request under test.
+  `Tamma.FlowRunner` release version and checksum in the workflow itself rather than reading the
+  baseline path, baseline settings, or tool version from the pull request under test (never from the
+  candidate's `flows.json`):
+
+  ```yaml
+  name: Brain flow file-change gate
+  on:
+    pull_request:
+  jobs:
+    delivers-changes:
+      runs-on: ubuntu-latest
+      env:
+        RUNNER_TAG: flow-runner-<pinned-7-char-sha>
+        RUNNER_ARCHIVE: tamma-flow-runner-x86_64-unknown-linux-gnu.tar.gz
+        RUNNER_SHA256: <pinned-sha256-from-release-SHA256SUMS>
+      steps:
+        - name: Check out baseline (main)
+          uses: actions/checkout@v4
+          with:
+            ref: main
+            path: baseline
+        - name: Check out candidate
+          uses: actions/checkout@v4
+          with:
+            ref: ${{ github.event.pull_request.head.sha }}
+            path: candidate
+        - name: Download and verify pinned Tamma.FlowRunner
+          run: |
+            curl -fsSL -o runner.tar.gz \
+              "https://github.com/Tam-ma/tamma/releases/download/${RUNNER_TAG}/${RUNNER_ARCHIVE}"
+            echo "${RUNNER_SHA256}  runner.tar.gz" | sha256sum -c -
+            tar -xzf runner.tar.gz
+        - name: Run file-change gate
+          run: |
+            # Compare deployment index eligibility between baseline and candidate in flows CI;
+            # pass any newly admitted flow@version entries via --newly-admitted.
+            ADMITTED_ARGS=()
+            if [ -n "${NEWLY_ADMITTED:-}" ]; then
+              ADMITTED_ARGS+=(--newly-admitted "${NEWLY_ADMITTED}")
+            fi
+            ./tamma-flow-runner-x86_64-unknown-linux-gnu/Tamma.FlowRunner delivers-changes \
+              --flows candidate/brain \
+              --enabled candidate/enabled.json \
+              --baseline baseline \
+              "${ADMITTED_ARGS[@]}"
+  ```
+
   Exit codes (precedence `2`, `1`, `3`, `4`): `0` clean (or only non-blocking baseline findings),
-  `2` bad usage, unreadable/empty folder, symlink, overlapping `--baseline`, missing/malformed
-  `lock.json` or prompt (including missing front matter, empty body, or size limit exceeded),
-  invalid UTF-8, malformed `--enabled`, missing/broken `--baseline`, or invalid definition (empty
-  stdout), `1` invalid child-flow graph, pool mismatch, unused `requires.flows` dependency, or
-  missing/unlocked/inconsistent child pin (empty stdout), `3` any blocking unknown finding (or any
-  unknown finding without `--enabled`; full output on stdout), `4` one or more blocking refused
-  versions of enabled flows (full output on stdout and plain-word refusal lines on stderr).
+  `2` bad usage, unreadable/empty folder, symlink, overlapping `--baseline`, foreign `--enabled`
+  with `--baseline`, missing/malformed `lock.json` or prompt (including missing front matter, empty
+  body, or size limit exceeded), invalid UTF-8, malformed `--enabled` or `--newly-admitted`,
+  missing/broken `--baseline`, or invalid definition (empty stdout), `1` invalid child-flow graph,
+  pool mismatch, unused `requires.flows` dependency, or missing/unlocked/inconsistent child pin in
+  either candidate or baseline (empty stdout), `3` any blocking unknown finding (or any unknown
+  finding without `--enabled`; full output on stdout), `4` one or more blocking refused versions of
+  enabled flows (full output on stdout and plain-word refusal lines on stderr).
 - **batch**: many dry runs in one process, which is about twice as fast as a process for each. Stdin
   has one run per line, `{"id": "a", "args": ["dry-run", "--definition", "…"]}`. Each run writes its
   events to `<out>/<id>.jsonl`, the same events as on its own. As it ends, one line goes to stdout:

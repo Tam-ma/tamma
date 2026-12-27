@@ -1,11 +1,13 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Tamma.ElsaServer.BrainCell;
 using Tamma.ElsaServer.BrainFlows;
 using Tamma.ElsaServer.BrainFlows.Store;
 
-namespace Tamma.ElsaServer.BrainCell;
+namespace Tamma.FlowRunner;
 
 /// <summary>
 /// Audits a directory of Brain flow definitions for file-changing capabilities (<c>changes_files</c>)
@@ -13,9 +15,10 @@ namespace Tamma.ElsaServer.BrainCell;
 /// child flows per pool. Used by <c>Tamma.FlowRunner delivers-changes</c>.
 ///
 /// <para>Provider tools (<c>allowed_tools</c>) are resolved strictly against the pinned Desktop
-/// <c>v0.1.81</c> tool table (<c>brain-allowed-tools.v1.json</c>). Any provider tool that is absent,
-/// unsupported (<c>no_tool_yet</c>), grants <c>Bash</c>, or grants file edits counts as able to
-/// change files; absent and unsupported provider tools are also reported as unknown.</para>
+/// <c>v0.1.81</c> tool table (<c>brain-allowed-tools.v1.json</c>). Typed calls are resolved strictly
+/// against the pinned Desktop <c>v0.1.81</c> executor contract (<c>brain-call-keys.v1.json</c>).
+/// Definition wiring is verified by normalizing each definition and matching it against the pinned
+/// template list (<c>known-flow-templates.v1.json</c>).</para>
 ///
 /// <para>Any flow version that can change files — directly or through any flow it can start — is
 /// refused. Informational <c>delivers_changes</c> is read directly from
@@ -24,7 +27,7 @@ namespace Tamma.ElsaServer.BrainCell;
 public static class BrainFlowDeliveryAudit
 {
     public const string MissingCapabilityMessage =
-        "This flow can change files, and the app can't yet show the person files that are left over at the end, so it can't be switched on.";
+        "This flow can change files. Switching it on requires the app to show any files left over when the run ends.";
 
     public static class FileChangeReasons
     {
@@ -60,8 +63,10 @@ public static class BrainFlowDeliveryAudit
         CellPool Pool,
         IReadOnlyList<FileChange> ChangesFiles,
         IReadOnlyList<UnknownEntry> Unknown,
-        bool RefusedInPool,
-        IReadOnlySet<string> TransitiveStartedFlows);
+        IReadOnlySet<string> TransitiveStartedFlows)
+    {
+        public bool CanChangeFiles => ChangesFiles.Count > 0 || Unknown.Count > 0;
+    }
 
     public sealed record FlowResult(
         string FlowId,
@@ -72,8 +77,7 @@ public static class BrainFlowDeliveryAudit
         IReadOnlyList<PoolResult> Pools)
     {
         public bool CanChangeFiles => ChangesFiles.Count > 0 || Unknown.Count > 0;
-        public bool Refused => IsRefused(ChangesFiles, Unknown);
-        public IReadOnlyList<string> RefusedPools => Pools.Where(p => p.RefusedInPool).Select(p => p.Pool.ToWire()).ToArray();
+        public IReadOnlyList<string> RefusedPools => Pools.Where(p => p.CanChangeFiles).Select(p => p.Pool.ToWire()).ToArray();
         public IReadOnlySet<string> TransitiveStartedFlows => Pools.SelectMany(p => p.TransitiveStartedFlows).ToHashSet(StringComparer.Ordinal);
     }
 
@@ -90,13 +94,6 @@ public static class BrainFlowDeliveryAudit
     /// </summary>
     public sealed class MissingChildFlowException(string message) : Exception(message);
 
-    /// <summary>
-    /// Decides whether a flow version is refused from its file-changing and unknown findings.
-    /// Every version that can change files or contains an unknown is refused.
-    /// </summary>
-    internal static bool IsRefused(IReadOnlyList<FileChange> changesFiles, IReadOnlyList<UnknownEntry> unknown)
-        => changesFiles.Count > 0 || unknown.Count > 0;
-
     /// <summary>Formats one file-changing finding in plain words.</summary>
     public static string DescribeFileChange(FileChange change)
         => FormatFinding(change.Via, change.Stage, change.Tool, change.Effect);
@@ -111,6 +108,15 @@ public static class BrainFlowDeliveryAudit
         return string.IsNullOrEmpty(stage)
             ? $"{prefix}definition '{tool}' {effect}"
             : $"{prefix}stage {stage} uses '{tool}', which {effect}";
+    }
+
+    private static byte[] LoadEmbeddedBytes(string resourceName)
+    {
+        using var stream = typeof(BrainFlowDeliveryAudit).Assembly.GetManifestResourceStream(resourceName)
+            ?? throw new InvalidOperationException($"Missing embedded resource '{resourceName}'.");
+        using var ms = new MemoryStream();
+        stream.CopyTo(ms);
+        return ms.ToArray();
     }
 
     // ── Pinned Desktop v0.1.81 provider tool catalog ────────────────────
@@ -135,14 +141,9 @@ public static class BrainFlowDeliveryAudit
 
     private static DesktopToolCatalog LoadDesktopToolCatalog()
     {
-        const string resourceName = "brain-allowed-tools.v1.json";
-        using var stream = typeof(BrainFlowDeliveryAudit).Assembly.GetManifestResourceStream(resourceName)
-            ?? throw new InvalidOperationException($"Missing embedded resource '{resourceName}'.");
-        using var ms = new MemoryStream();
-        stream.CopyTo(ms);
-        var bytes = ms.ToArray();
+        var bytes = LoadEmbeddedBytes("brain-allowed-tools.v1.json");
         var doc = JsonNode.Parse(bytes)?.AsObject()
-            ?? throw new InvalidOperationException($"Embedded '{resourceName}' is not a JSON object.");
+            ?? throw new InvalidOperationException("Embedded 'brain-allowed-tools.v1.json' is not a JSON object.");
 
         static DesktopToolInfo MakeInfo(JsonArray? toolsArray, bool supported)
         {
@@ -205,149 +206,222 @@ public static class BrainFlowDeliveryAudit
         return null;
     }
 
-    // ── Non-provider ExactCall tables & verified activity families ──────
+    // ── Pinned Desktop v0.1.81 typed-call contract ──────────────────────
 
-    private static readonly HashSet<string> s_knownGitActionKeys = new(StringComparer.Ordinal)
+    private sealed class DesktopCallKeysCatalog
     {
-        "commit", "commit_work_in_progress", "push", "open_pull_request", "merge", CatalogCalls.PrMerge,
-        "sync", RepoGitPolicy.Stage, RepoGitPolicy.HygieneCheck, RepoGitPolicy.Propose, RepoGitPolicy.Apply,
-        $"{RepoGitPolicy.GitCommitPushId}.{RepoGitPolicy.Commit}", $"{RepoGitPolicy.GitCommitPushId}.{RepoGitPolicy.Push}",
-        CatalogCalls.BranchDeleteLocal, "diff_stat", "status",
+        public required string Sha256 { get; init; }
+        public required HashSet<string> CallTypes { get; init; }
+        public required Dictionary<string, HashSet<string>> CallTypesByFlow { get; init; }
+        public required HashSet<string> UnsupportedCallTypes { get; init; }
+        public required HashSet<string> GitActionKeys { get; init; }
+        public required Dictionary<string, HashSet<string>> GitActionKeysByFlow { get; init; }
+        public required HashSet<string> TrackerActionKeys { get; init; }
+        public required HashSet<string> VerifyGateChecks { get; init; }
+        public required HashSet<(string Server, string Tool)> McpTools { get; init; }
+
+        public bool IsCallTypeSupported(string flowId, string callType)
+        {
+            if (UnsupportedCallTypes.Contains(callType)) return false;
+            return CallTypesByFlow.TryGetValue(flowId, out var allowed)
+                ? allowed.Contains(callType)
+                : CallTypes.Contains(callType);
+        }
+
+        public bool IsGitActionKeySupported(string flowId, string key)
+            => GitActionKeysByFlow.TryGetValue(flowId, out var allowed)
+                ? allowed.Contains(key)
+                : GitActionKeys.Contains(key);
+    }
+
+    private static readonly Lazy<DesktopCallKeysCatalog> s_desktopCallKeys = new(LoadDesktopCallKeysCatalog);
+
+    private static DesktopCallKeysCatalog LoadDesktopCallKeysCatalog()
+    {
+        var bytes = LoadEmbeddedBytes("brain-call-keys.v1.json");
+        var doc = JsonNode.Parse(bytes)?.AsObject()
+            ?? throw new InvalidOperationException("Embedded 'brain-call-keys.v1.json' is not a JSON object.");
+
+        static HashSet<string> ReadStringSet(JsonNode? node)
+            => node is JsonArray arr
+                ? arr.Select(x => x!.GetValue<string>()).ToHashSet(StringComparer.Ordinal)
+                : new HashSet<string>(StringComparer.Ordinal);
+
+        static Dictionary<string, HashSet<string>> ReadByFlow(JsonNode? node)
+        {
+            var map = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            if (node is JsonObject obj)
+                foreach (var (k, v) in obj) map[k] = ReadStringSet(v);
+            return map;
+        }
+
+        var mcpTools = new HashSet<(string Server, string Tool)>();
+        if (doc["mcp_tools"] is JsonArray mcpArr)
+        {
+            foreach (var entry in mcpArr.OfType<JsonObject>())
+                mcpTools.Add((entry["server"]!.GetValue<string>(), entry["tool"]!.GetValue<string>()));
+        }
+
+        return new DesktopCallKeysCatalog
+        {
+            Sha256 = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(),
+            CallTypes = ReadStringSet(doc["call_types"]),
+            CallTypesByFlow = ReadByFlow(doc["call_types_by_flow"]),
+            UnsupportedCallTypes = ReadStringSet(doc["unsupported_call_types"]),
+            GitActionKeys = ReadStringSet(doc["git_action_keys"]),
+            GitActionKeysByFlow = ReadByFlow(doc["git_action_keys_by_flow"]),
+            TrackerActionKeys = ReadStringSet(doc["tracker_action_keys"]),
+            VerifyGateChecks = ReadStringSet(doc["verify_gate_checks"]),
+            McpTools = mcpTools,
+        };
+    }
+
+    /// <summary>SHA-256 of the checked-in Desktop <c>brain-call-keys.v1.json</c> embedded in this assembly.</summary>
+    public static string DesktopCallKeysSha256 => s_desktopCallKeys.Value.Sha256;
+
+    // ── Pinned normalized workflow templates ────────────────────────────
+
+    public sealed record KnownTemplate(string Name, string Kind, string Sha256, string? FlowId, bool ReviewedClean);
+
+    private sealed class KnownTemplatesCatalog
+    {
+        public required string CatalogSha256 { get; init; }
+        public required IReadOnlyDictionary<string, KnownTemplate> CodedBySha256 { get; init; }
+        public required IReadOnlyList<KnownTemplate> All { get; init; }
+        public required IReadOnlyDictionary<string, JsonObject> RawTemplatesByName { get; init; }
+    }
+
+    private static readonly Lazy<KnownTemplatesCatalog> s_templates = new(LoadKnownTemplates);
+
+    private static KnownTemplatesCatalog LoadKnownTemplates()
+    {
+        var bytes = LoadEmbeddedBytes("known-flow-templates.v1.json");
+        var doc = JsonNode.Parse(bytes)?.AsObject()
+            ?? throw new InvalidOperationException("Embedded 'known-flow-templates.v1.json' is not a JSON object.");
+
+        string? catalogSha = null;
+        var coded = new Dictionary<string, KnownTemplate>(StringComparer.Ordinal);
+        var all = new List<KnownTemplate>();
+        var rawByName = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+
+        foreach (var entry in doc["templates"]!.AsArray().OfType<JsonObject>())
+        {
+            var name = entry["name"]!.GetValue<string>();
+            var kind = entry["kind"]!.GetValue<string>();
+            var expectedSha = entry["sha256"]!.GetValue<string>();
+            var flowId = entry["flow_id"]?.GetValue<string>();
+            var reviewedClean = entry["reviewed_clean"]!.GetValue<bool>();
+            var templateObj = entry["template"]!.AsObject();
+
+            var computedSha = CanonicalJsonSha256(templateObj);
+            if (!string.Equals(computedSha, expectedSha, StringComparison.Ordinal))
+                throw new InvalidOperationException($"Pinned template '{name}' sha256 mismatch: expected {expectedSha}, computed {computedSha}.");
+
+            var item = new KnownTemplate(name, kind, computedSha, flowId, reviewedClean);
+            all.Add(item);
+            rawByName[name] = templateObj;
+            if (kind == "catalog")
+            {
+                if (catalogSha is not null) throw new InvalidOperationException("Duplicate catalog template in known-flow-templates.v1.json.");
+                catalogSha = computedSha;
+            }
+            else if (kind == "coded")
+            {
+                if (string.IsNullOrWhiteSpace(flowId)) throw new InvalidOperationException($"Coded template '{name}' is missing flow_id.");
+                coded[computedSha] = item;
+            }
+            else
+            {
+                throw new InvalidOperationException($"Unknown template kind '{kind}' for '{name}'.");
+            }
+        }
+
+        if (catalogSha is null) throw new InvalidOperationException("Missing catalog template in known-flow-templates.v1.json.");
+        return new KnownTemplatesCatalog
+        {
+            CatalogSha256 = catalogSha,
+            CodedBySha256 = coded,
+            All = all,
+            RawTemplatesByName = rawByName,
+        };
+    }
+
+    public static IReadOnlyList<KnownTemplate> KnownTemplates => s_templates.Value.All;
+
+    internal static JsonObject CloneKnownTemplate(string name)
+        => s_templates.Value.RawTemplatesByName[name].DeepClone().AsObject();
+
+    private static readonly string[] s_topLevelMetadataKeys =
+    {
+        "$schema", "id", "definitionId", "name", "description", "version", "versionId", "requires",
     };
 
-    private static readonly HashSet<string> s_cleanTrackerActionKeys = new(StringComparer.Ordinal)
+    private static readonly string[] s_knownCustomPropertyKeys =
     {
-        DesktopTriagePolicy.Mark, DesktopTriagePolicy.WriteLabels, DesktopTriagePolicy.CreateChildren, DesktopTriagePolicy.Unmark,
-        CatalogCalls.FileIssue, "close_issue", "tracker.issue.create", "tracker.issue.comment", "tracker.issue.label",
-        "tracker.doc.publish", CatalogCalls.PrComment, CatalogCalls.PrReviewComment, CatalogCalls.PrChecksWait, CatalogCalls.PreviewTeardown,
+        BrainFlowKeys.FlowVersion, BrainFlowKeys.Pools, "tamma:needsEngine", BrainFlowKeys.Subflow,
     };
 
-    private static readonly HashSet<string> s_gitTrackerActionKeys = new(StringComparer.Ordinal)
+    /// <summary>
+    /// Normalizes a flow definition by removing ONLY top-level identity/metadata fields, known
+    /// <c>tamma:*</c> customProperties (including <c>tamma:catalogSpec</c> for catalog flows only),
+    /// and Elsa <c>designer</c> layout positions. Every activity, input binding, variable default,
+    /// connection, option, and unknown customProperty is kept verbatim.
+    /// </summary>
+    internal static string NormalizeDefinitionHash(string rawJson, bool isCatalog)
     {
-        CatalogCalls.BranchDeleteLocal, CatalogCalls.ReleasePublish, "worktree.create", "worktree.remove.clean",
-    };
+        var clone = JsonNode.Parse(rawJson)?.AsObject()
+            ?? throw new JsonException("Definition root must be a JSON object.");
 
-    private static readonly HashSet<string> s_cleanForgeActionKeys = new(StringComparer.Ordinal)
+        foreach (var k in s_topLevelMetadataKeys) clone.Remove(k);
+
+        if (clone["customProperties"] is JsonObject cp)
+        {
+            foreach (var k in s_knownCustomPropertyKeys) cp.Remove(k);
+            if (isCatalog) cp.Remove(BrainFlowKeys.CatalogSpec);
+            if (cp.Count == 0) clone.Remove("customProperties");
+        }
+
+        return CanonicalJsonSha256(clone);
+    }
+
+    private static string CanonicalJsonSha256(JsonNode node)
     {
-        CatalogCalls.PrComment, CatalogCalls.PrReviewComment,
-    };
+        using var ms = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = false, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+        {
+            WriteCanonical(writer, node, inMetadata: false);
+        }
+        return Convert.ToHexString(SHA256.HashData(ms.ToArray())).ToLowerInvariant();
+    }
 
-    private static readonly HashSet<string> s_gitForgeActionKeys = new(StringComparer.Ordinal)
+    private static void WriteCanonical(Utf8JsonWriter writer, JsonNode? node, bool inMetadata)
     {
-        CatalogCalls.ReleasePublish,
-    };
-
-    private static readonly HashSet<string> s_structuralActivities = new(StringComparer.Ordinal)
-    {
-        "Elsa.Flowchart", "Elsa.Finish", "Tamma.BrainCell.WaitForDesktopStepActivity", "Tamma.BrainCell.WaitForHumanResponseActivity",
-    };
-
-    private static readonly HashSet<string> s_catalogActivities = new(StringComparer.Ordinal)
-    {
-        CatalogFlowActivities.InitTypeName, CatalogFlowActivities.PrepareTypeName,
-        CatalogFlowActivities.AdvanceTypeName, CatalogFlowActivities.FinishTypeName,
-    };
-
-    private static readonly HashSet<string> s_elsaEnvelopeProps = new(StringComparer.Ordinal)
-    {
-        "id", "nodeId", "name", "type", "version", "customProperties", "metadata", "canStartWorkflow", "runAsynchronously",
-    };
-
-    private sealed record CodedFamily(
-        string InitType,
-        HashSet<string> Activities,
-        HashSet<string> AllowedInitInputs,
-        Func<BrainFlowFile, JsonObject, (string? PolicyFlowId, string? UnknownReason)> ResolvePolicy);
-
-    private static readonly CodedFamily[] s_codedFamilies =
-    {
-        new(
-            BrainEngine.RequirementsInitTypeName,
-            new(StringComparer.Ordinal)
-            {
-                BrainEngine.RequirementsInitTypeName, "Tamma.BrainCell.DesktopRequirementsPrepareStepActivity",
-                "Tamma.BrainCell.DesktopRequirementsAdvanceActivity", "Tamma.BrainCell.DesktopRequirementsApplyHumanResponseActivity",
-                "Tamma.BrainCell.DesktopRequirementsFinishActivity",
-            },
-            new(StringComparer.Ordinal) { "maxRounds", "waitTimeoutSeconds", "maxRetries", "untilAnswered", "maxChangeRounds", "requirementsStateJson" },
-            (_, init) => TryReadLiteral<bool>(init, "untilAnswered", out bool _)
-                ? (DesktopRequirementsPolicy.WorkflowId, null) : (null, "init_literal:untilAnswered")),
-        new(
-            "Tamma.BrainCell.DesktopTriageInitActivity",
-            new(StringComparer.Ordinal)
-            {
-                "Tamma.BrainCell.DesktopTriageInitActivity", "Tamma.BrainCell.DesktopTriagePrepareStepActivity",
-                "Tamma.BrainCell.DesktopTriageAdvanceActivity", "Tamma.BrainCell.DesktopTriageApplyHumanResponseActivity",
-                "Tamma.BrainCell.DesktopTriageFinishActivity",
-            },
-            new(StringComparer.Ordinal) { "maxSteps", "maxReviewRounds", "maxRetries", "triageStateJson" },
-            (_, _) => (DesktopTriagePolicy.WorkflowId, null)),
-        new(
-            BrainEngine.CodingInitTypeName,
-            new(StringComparer.Ordinal)
-            {
-                BrainEngine.CodingInitTypeName, "Tamma.BrainCell.DesktopCodingPrepareStepActivity",
-                "Tamma.BrainCell.DesktopCodingAdvanceActivity", "Tamma.BrainCell.DesktopCodingApplyHumanResponseActivity",
-                "Tamma.BrainCell.DesktopCodingFinishActivity",
-            },
-            new(StringComparer.Ordinal)
-            {
-                "maxGreenAttempts", "maxReviewRounds", "debugWorkflowAvailable", "waitTimeoutSeconds",
-                "maxSteps", "maxDebugRounds", "refusalRoutes", "codingStateJson",
-            },
-            (_, init) => TryReadLiteral<string>(init, "refusalRoutes", out string? _)
-                ? (DesktopCodingPolicy.WorkflowId, null) : (null, "init_literal:refusalRoutes")),
-        new(
-            "Tamma.BrainCell.DesktopDebugInitActivity",
-            new(StringComparer.Ordinal)
-            {
-                "Tamma.BrainCell.DesktopDebugInitActivity", "Tamma.BrainCell.DesktopDebugPrepareStepActivity",
-                "Tamma.BrainCell.DesktopDebugAdvanceActivity", "Tamma.BrainCell.DesktopDebugApplyHumanResponseActivity",
-                "Tamma.BrainCell.DesktopDebugFinishActivity",
-            },
-            new(StringComparer.Ordinal)
-            {
-                "maxReproAttempts", "maxRounds", "maxFixRounds", "maxReviewRounds",
-                "maxInstrumentRounds", "waitTimeoutSeconds", "maxIntakeRounds", "maxRetries", "debugStateJson",
-            },
-            (_, _) => (DesktopDebugPolicy.WorkflowId, null)),
-        new(
-            "Tamma.BrainCell.DesktopCycleInitActivity",
-            new(StringComparer.Ordinal)
-            {
-                "Tamma.BrainCell.DesktopCycleInitActivity", "Tamma.BrainCell.DesktopCyclePrepareStepActivity",
-                "Tamma.BrainCell.DesktopCycleAdvanceActivity", "Tamma.BrainCell.DesktopCycleApplyHumanResponseActivity",
-                "Tamma.BrainCell.DesktopCycleFinishActivity",
-            },
-            new(StringComparer.Ordinal)
-            {
-                "isChild", "defaultHumanWaitTimeoutSeconds", "maxReviewRounds", "maxSteps",
-                "fanOutDefaultWidth", "fanOutLabelsJson", "stageRetriesJson", "cycleStateJson",
-            },
-            (file, init) =>
-            {
-                if (!TryReadLiteral<bool>(init, "isChild", out var childMode)) return (null, "init_literal:isChild");
-                var expected = childMode ? DesktopCyclePolicy.ChildWorkflowId : DesktopCyclePolicy.RootWorkflowId;
-                return string.Equals(file.FlowId, expected, StringComparison.Ordinal)
-                    ? (expected, null) : (null, $"mode_mismatch:isChild={childMode.ToString().ToLowerInvariant()}");
-            }),
-        new(
-            "Tamma.BrainCell.RepoGitInitActivity",
-            new(StringComparer.Ordinal)
-            {
-                "Tamma.BrainCell.RepoGitInitActivity", "Tamma.BrainCell.RepoGitPrepareStepActivity",
-                "Tamma.BrainCell.RepoGitAdvanceActivity", "Tamma.BrainCell.RepoGitReportActivity",
-            },
-            new(StringComparer.Ordinal) { "workflowId", "repoGitStateJson" },
-            (file, init) =>
-            {
-                if (!TryReadLiteral<string>(init, "workflowId", out var wfLiteral)) return (null, "init_literal:workflowId");
-                var target = string.IsNullOrWhiteSpace(wfLiteral) ? RepoGitPolicy.GitCommitPushId : wfLiteral!;
-                return target is RepoGitPolicy.GitCommitPushId or RepoGitPolicy.RepoHygieneId
-                    && string.Equals(file.FlowId, target, StringComparison.Ordinal)
-                    ? (target, null) : (null, $"mode_mismatch:workflowId={target}");
-            }),
-    };
+        switch (node)
+        {
+            case null:
+                writer.WriteNullValue();
+                break;
+            case JsonObject obj:
+                writer.WriteStartObject();
+                foreach (var (k, v) in obj.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+                {
+                    if (inMetadata && k == "designer") continue;
+                    if (k == "metadata" && v is JsonObject metaObj && metaObj.All(kv => kv.Key == "designer")) continue;
+                    writer.WritePropertyName(k);
+                    WriteCanonical(writer, v, inMetadata: k == "metadata");
+                }
+                writer.WriteEndObject();
+                break;
+            case JsonArray arr:
+                writer.WriteStartArray();
+                foreach (var item in arr) WriteCanonical(writer, item, inMetadata: false);
+                writer.WriteEndArray();
+                break;
+            default:
+                node.WriteTo(writer);
+                break;
+        }
+    }
 
     private static readonly string[] s_allProtocols = { BrainCellProtocolVersion.V1, BrainCellProtocolVersion.V2, BrainCellProtocolVersion.V3 };
 
@@ -378,15 +452,17 @@ public static class BrainFlowDeliveryAudit
         return current.Length > curRoot.Length ? current.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) : current;
     }
 
+    private static StringComparison PathComparison
+        => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
     private static bool IsSameOrDescendant(string candidate, string ancestor)
     {
-        var cmp = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        if (string.Equals(candidate, ancestor, cmp)) return true;
+        if (string.Equals(candidate, ancestor, PathComparison)) return true;
         var prefix = ancestor.EndsWith(Path.DirectorySeparatorChar) ? ancestor : ancestor + Path.DirectorySeparatorChar;
-        return candidate.StartsWith(prefix, cmp);
+        return candidate.StartsWith(prefix, PathComparison);
     }
 
-    /// <summary>Rejects symlinks on input roots and overlapping target/baseline checkouts.</summary>
+    /// <summary>Rejects symlinks on input roots, overlapping target/baseline checkouts, and foreign <c>--enabled</c> with <c>--baseline</c>.</summary>
     public static string? ValidateInputPaths(string definitionsDir, string? enabledPath, string? baselineDir)
     {
         var fullFlows = Path.GetFullPath(definitionsDir);
@@ -405,6 +481,14 @@ public static class BrainFlowDeliveryAudit
         if (IsSameOrDescendant(baseReal, brainReal) || IsSameOrDescendant(brainReal, baseReal)
             || IsSameOrDescendant(baseReal, repoReal) || IsSameOrDescendant(repoReal, baseReal))
             return "cannot read --baseline: baseline path must be separate from the target flows checkout";
+
+        if (enabledPath is not null)
+        {
+            var expectedEnabled = ResolveRealPath(Path.GetFullPath(Path.Combine(fullFlows, "..", "enabled.json")));
+            var actualEnabled = ResolveRealPath(Path.GetFullPath(enabledPath));
+            if (!string.Equals(actualEnabled, expectedEnabled, PathComparison))
+                return "cannot read --enabled: with --baseline, --enabled must be the candidate repository's own enabled.json";
+        }
         return null;
     }
 
@@ -643,46 +727,32 @@ public static class BrainFlowDeliveryAudit
         return true;
     }
 
-    // ── Single-flow inspection (engine StepFor & verified coded families) ──
+    // ── Single-flow inspection (pinned templates + pinned Desktop contracts) ──
 
     private sealed record OwnInspection(bool DeliversChangesInfo, IReadOnlyList<FileChange> ChangesFiles, IReadOnlyList<UnknownEntry> Unknown);
 
-    private static List<(string Type, JsonObject Node)> CollectActivities(JsonNode? node)
+    /// <summary>
+    /// Classifies one emitted step against the pinned Desktop v0.1.81 contracts.
+    /// An empty <see cref="InternalStep.ExactCalls"/> list runs Desktop's default provider turn
+    /// (<c>driver.rs:2068-2076</c>, empty <c>allowed_tools</c>), which routes stage <c>sync</c>
+    /// to <c>sync_branch</c> (<c>brain_exec.rs:3891-3893</c>) and grants zero tools on other stages.
+    /// </summary>
+    internal static void InspectStep(string flowId, InternalStep step, List<FileChange> changes, List<UnknownEntry> unknowns)
     {
-        var list = new List<(string Type, JsonObject Node)>();
-        void Walk(JsonNode? cur)
+        var stageId = step.StageId ?? string.Empty;
+        if (step.ExactCalls.Count == 0)
         {
-            if (cur is JsonObject o)
-            {
-                if (o["type"] is JsonValue tv && tv.TryGetValue<string>(out var type) && o.ContainsKey("id")) list.Add((type, o));
-                foreach (var (_, child) in o) Walk(child);
-            }
-            else if (cur is JsonArray a)
-            {
-                foreach (var child in a) Walk(child);
-            }
+            InspectExactCall(flowId, stageId, new ExactCall.ProviderTurn(step.Role, step.RecommendedTier, Array.Empty<string>()), changes, unknowns);
+            return;
         }
-        Walk(node);
-        return list;
+        foreach (var call in step.ExactCalls)
+            InspectExactCall(flowId, stageId, call, changes, unknowns);
     }
 
-    private static bool TryReadLiteral<T>(JsonObject activity, string propName, out T? value)
+    private static void InspectExactCall(string flowId, string stageId, ExactCall call, List<FileChange> changes, List<UnknownEntry> unknowns)
     {
-        value = default;
-        if (!activity.TryGetPropertyValue(propName, out var node) || node is null) return true;
-        if (node is not JsonObject obj || obj["expression"] is not JsonObject expr || expr["type"]?.GetValue<string>() != "Literal")
-            return false;
-        if (!expr.TryGetPropertyValue("value", out var val) || val is null) return true;
-        if (val is JsonValue jv && jv.TryGetValue<T>(out var parsed))
-        {
-            value = parsed;
-            return true;
-        }
-        return false;
-    }
+        var contract = s_desktopCallKeys.Value;
 
-    private static void InspectExactCall(string stageId, ExactCall call, List<FileChange> changes, List<UnknownEntry> unknowns)
-    {
         void RecordUnknown(string tool)
         {
             unknowns.Add(new UnknownEntry(stageId, tool, Array.Empty<string>()));
@@ -700,61 +770,90 @@ public static class BrainFlowDeliveryAudit
         switch (call)
         {
             case ExactCall.ProviderTurn turn:
+                if (!contract.IsCallTypeSupported(flowId, "provider_turn")) RecordUnknown("provider_turn");
                 if (string.Equals(stageId, DesktopCyclePolicy.Sync, StringComparison.Ordinal))
                     changes.Add(new FileChange(stageId, DesktopCyclePolicy.Sync, FileChangeReasons.Git, Array.Empty<string>()));
                 foreach (var tool in turn.AllowedTools) ClassifyProviderTool(tool);
                 break;
 
-            case ExactCall.VerifyGate:
+            case ExactCall.VerifyGate verify:
                 changes.Add(new FileChange(stageId, CatalogCalls.VerifyGate, FileChangeReasons.Check, Array.Empty<string>()));
+                if (!contract.IsCallTypeSupported(flowId, CatalogCalls.VerifyGate))
+                {
+                    RecordUnknown(CatalogCalls.VerifyGate);
+                }
+                else if (verify.RequiredChecks.Count == 0)
+                {
+                    RecordUnknown($"{CatalogCalls.VerifyGate}:(empty)");
+                }
+                else
+                {
+                    foreach (var check in verify.RequiredChecks)
+                        if (!contract.VerifyGateChecks.Contains(check))
+                            RecordUnknown($"{CatalogCalls.VerifyGate}:{check}");
+                }
                 break;
 
             case ExactCall.GitAction git:
-                if (string.IsNullOrWhiteSpace(git.ActionKey)) RecordUnknown(CatalogCalls.GitAction);
-                else if (s_knownGitActionKeys.Contains(git.ActionKey))
+                if (string.IsNullOrWhiteSpace(git.ActionKey))
+                {
+                    RecordUnknown(CatalogCalls.GitAction);
+                    break;
+                }
+                if (contract.GitActionKeys.Contains(git.ActionKey))
                     changes.Add(new FileChange(stageId, git.ActionKey, FileChangeReasons.Git, Array.Empty<string>()));
-                else RecordUnknown($"{CatalogCalls.GitAction}:{git.ActionKey}");
-                break;
-
-            case ExactCall.HygieneAction hygiene:
-                if (hygiene.Action == HygieneOp.Apply) changes.Add(new FileChange(stageId, "apply", FileChangeReasons.Git, Array.Empty<string>()));
-                else if (hygiene.Action is not (HygieneOp.Scan or HygieneOp.Propose)) RecordUnknown($"{CatalogCalls.HygieneAction}:{hygiene.Action}");
+                if (!contract.IsCallTypeSupported(flowId, CatalogCalls.GitAction) || !contract.IsGitActionKeySupported(flowId, git.ActionKey))
+                    RecordUnknown($"{CatalogCalls.GitAction}:{git.ActionKey}");
                 break;
 
             case ExactCall.TrackerAction tracker:
-                if (string.IsNullOrWhiteSpace(tracker.Action)) { RecordUnknown(CatalogCalls.TrackerAction); break; }
-                if (tracker.Action == CatalogCalls.LocalFlowRun)
+                if (string.IsNullOrWhiteSpace(tracker.Action))
                 {
-                    var localFlowId = tracker.Params is not null && tracker.Params.TryGetValue(CatalogCalls.LocalFlow, out var elem)
-                        && elem.ValueKind == JsonValueKind.String ? elem.GetString() : null;
-                    if (localFlowId == CatalogCalls.PrepareWorktrees)
-                        changes.Add(new FileChange(stageId, localFlowId, FileChangeReasons.LocalFlow, Array.Empty<string>()));
-                    else RecordUnknown(string.IsNullOrWhiteSpace(localFlowId) ? $"{CatalogCalls.LocalFlowRun}:(missing)" : localFlowId);
+                    RecordUnknown(CatalogCalls.TrackerAction);
+                    break;
                 }
-                else if (s_gitTrackerActionKeys.Contains(tracker.Action))
-                    changes.Add(new FileChange(stageId, tracker.Action, FileChangeReasons.Git, Array.Empty<string>()));
-                else if (!s_cleanTrackerActionKeys.Contains(tracker.Action))
+                if (tracker.Action == CatalogCalls.LocalFlowRun
+                    && tracker.Params is not null
+                    && tracker.Params.TryGetValue(CatalogCalls.LocalFlow, out var elem)
+                    && elem.ValueKind == JsonValueKind.String
+                    && elem.GetString() == CatalogCalls.PrepareWorktrees)
+                {
+                    changes.Add(new FileChange(stageId, CatalogCalls.PrepareWorktrees, FileChangeReasons.LocalFlow, Array.Empty<string>()));
+                }
+                if (!contract.IsCallTypeSupported(flowId, CatalogCalls.TrackerAction) || !contract.TrackerActionKeys.Contains(tracker.Action))
                     RecordUnknown($"{CatalogCalls.TrackerAction}:{tracker.Action}");
                 break;
 
-            case ExactCall.ForgeAction forge:
-                if (string.IsNullOrWhiteSpace(forge.Action)) RecordUnknown(CatalogCalls.ForgeAction);
-                else if (s_gitForgeActionKeys.Contains(forge.Action))
-                    changes.Add(new FileChange(stageId, forge.Action, FileChangeReasons.Git, Array.Empty<string>()));
-                else if (!s_cleanForgeActionKeys.Contains(forge.Action))
-                    RecordUnknown($"{CatalogCalls.ForgeAction}:{forge.Action}");
-                break;
-
-            case ExactCall.ProjectProbe probe:
-                foreach (var p in probe.Probes)
-                    if (!Enum.IsDefined(p)) RecordUnknown($"{CatalogCalls.ProjectProbe}:{p}");
-                break;
-
-            case ExactCall.FileIssue or ExactCall.DoneFacts or ExactCall.VerifyRefusal:
+            case ExactCall.FileIssue:
+                if (!contract.IsCallTypeSupported(flowId, CatalogCalls.FileIssue))
+                    RecordUnknown(CatalogCalls.FileIssue);
                 break;
 
             case ExactCall.McpTool mcp:
-                ClassifyProviderTool(mcp.Tool);
+                if (!contract.IsCallTypeSupported(flowId, "mcp_tool") || !contract.McpTools.Contains((mcp.Server, mcp.Tool)))
+                    RecordUnknown($"mcp_tool:{mcp.Server}/{mcp.Tool}");
+                break;
+
+            case ExactCall.HygieneAction hygiene:
+                if (hygiene.Action == HygieneOp.Apply)
+                    changes.Add(new FileChange(stageId, "apply", FileChangeReasons.Git, Array.Empty<string>()));
+                RecordUnknown($"{CatalogCalls.HygieneAction}:{hygiene.Action}");
+                break;
+
+            case ExactCall.ProjectProbe:
+                RecordUnknown(CatalogCalls.ProjectProbe);
+                break;
+
+            case ExactCall.DoneFacts:
+                RecordUnknown("done_facts");
+                break;
+
+            case ExactCall.ForgeAction forge:
+                RecordUnknown(string.IsNullOrWhiteSpace(forge.Action) ? CatalogCalls.ForgeAction : $"{CatalogCalls.ForgeAction}:{forge.Action}");
+                break;
+
+            case ExactCall.VerifyRefusal:
+                RecordUnknown("verify_refusal");
                 break;
 
             default:
@@ -775,31 +874,20 @@ public static class BrainFlowDeliveryAudit
             changes.Add(new FileChange(stage, tool, FileChangeReasons.Unknown, Array.Empty<string>()));
         }
 
-        void InspectStep(InternalStep step)
-        {
-            foreach (var call in step.ExactCalls) InspectExactCall(step.StageId ?? string.Empty, call, changes, unknowns);
-        }
-
-        JsonNode? root;
-        try { root = JsonNode.Parse(file.Json)?["root"]; }
+        string templateSha;
+        try { templateSha = NormalizeDefinitionHash(file.Json, isCatalog: spec is not null); }
         catch (JsonException)
         {
-            RecordUnknown(string.Empty, "unclassified");
+            RecordUnknown(string.Empty, "unrecognized_template");
             return new(deliversInfo, SortChanges(changes), SortUnknowns(unknowns));
         }
 
-        var activities = CollectActivities(root);
-        if (activities.Count == 0)
-        {
-            RecordUnknown(string.Empty, "unclassified");
-            return new(deliversInfo, SortChanges(changes), SortUnknowns(unknowns));
-        }
+        var templates = s_templates.Value;
 
         if (spec is not null)
         {
-            foreach (var ua in activities.Where(a => !s_structuralActivities.Contains(a.Type) && !s_catalogActivities.Contains(a.Type))
-                .Select(a => a.Type).Distinct(StringComparer.Ordinal).OrderBy(t => t, StringComparer.Ordinal))
-                RecordUnknown(string.Empty, $"activity:{ua}");
+            if (!string.Equals(templateSha, templates.CatalogSha256, StringComparison.Ordinal))
+                RecordUnknown(string.Empty, $"unrecognized_template:{templateSha[..12]}");
 
             var baseState = new CatalogFlowState { WorkflowId = file.FlowId, Spec = spec, ProtocolVersion = BrainCellProtocolVersion.V3 };
             for (var i = 0; i < spec.Stages.Count; i++)
@@ -807,12 +895,12 @@ public static class BrainFlowDeliveryAudit
                 var stage = spec.Stages[i];
                 if (stage.IsGate || stage.SubFlow is not null)
                 {
-                    if (stage.Call is { } strayCall) InspectExactCall(stage.StageId, CatalogCalls.ToWire(strayCall, stage.StageId), changes, unknowns);
+                    if (stage.Call is { } strayCall) InspectExactCall(file.FlowId, stage.StageId, CatalogCalls.ToWire(strayCall, stage.StageId), changes, unknowns);
                     if (stage.After is { } strayAfter)
-                        foreach (var ac in strayAfter) if (ac is not null) InspectExactCall(stage.StageId, CatalogCalls.ToWire(ac, stage.StageId), changes, unknowns);
+                        foreach (var ac in strayAfter) if (ac is not null) InspectExactCall(file.FlowId, stage.StageId, CatalogCalls.ToWire(ac, stage.StageId), changes, unknowns);
                     continue;
                 }
-                try { InspectStep(CatalogFlowPolicy.StepFor(baseState with { StageIndex = i })); }
+                try { InspectStep(file.FlowId, CatalogFlowPolicy.StepFor(baseState with { StageIndex = i }), changes, unknowns); }
                 catch (Exception ex) when (ex is InvalidOperationException or FormatException or ArgumentException)
                 {
                     RecordUnknown(stage.StageId, $"step_emit_failed:{stage.StageId}");
@@ -821,65 +909,33 @@ public static class BrainFlowDeliveryAudit
             return new(deliversInfo, SortChanges(changes), SortUnknowns(unknowns));
         }
 
-        // Coded definition: never trust workflowId alone; verify EVERY activity, init input, and mode literal.
-        var nonStructural = activities.Where(a => !s_structuralActivities.Contains(a.Type)).ToList();
-        if (nonStructural.Count == 0)
+        // Coded definition: match the entire normalized definition against the pinned template list.
+        if (!templates.CodedBySha256.TryGetValue(templateSha, out var matched)
+            || !string.Equals(matched.FlowId, file.FlowId, StringComparison.Ordinal))
         {
-            RecordUnknown(string.Empty, "unclassified");
+            RecordUnknown(string.Empty, $"unrecognized_template:{templateSha[..12]}");
             return new(deliversInfo, SortChanges(changes), SortUnknowns(unknowns));
         }
 
-        var matched = s_codedFamilies.FirstOrDefault(f =>
-            nonStructural.All(a => f.Activities.Contains(a.Type))
-            && nonStructural.Count(a => a.Type == f.InitType) == 1);
-
-        if (matched is null)
+        foreach (var pv in s_allProtocols)
         {
-            var types = nonStructural.Select(a => a.Type).Distinct(StringComparer.Ordinal).OrderBy(t => t, StringComparer.Ordinal);
-            RecordUnknown(string.Empty, $"unclassified:{string.Join(",", types)}");
-            return new(deliversInfo, SortChanges(changes), SortUnknowns(unknowns));
+            if (BrainFlowFacts.CodedStepsOf(matched.FlowId!, pv) is not { } steps)
+            {
+                RecordUnknown(string.Empty, $"unrecognized_template:{templateSha[..12]}");
+                break;
+            }
+            foreach (var step in steps) InspectStep(file.FlowId, step, changes, unknowns);
         }
 
-        var initNode = nonStructural.Single(a => a.Type == matched.InitType).Node;
-        var unknownInput = initNode.Select(kv => kv.Key).FirstOrDefault(k => !s_elsaEnvelopeProps.Contains(k) && !matched.AllowedInitInputs.Contains(k));
-        if (unknownInput is not null)
-        {
-            RecordUnknown(string.Empty, $"init_input:{unknownInput}");
-        }
-        else
-        {
-            var (policyFlowId, reason) = matched.ResolvePolicy(file, initNode);
-            if (reason is not null || policyFlowId is null)
-                RecordUnknown(string.Empty, reason ?? "unclassified");
-            else
-                foreach (var pv in s_allProtocols)
-                {
-                    if (BrainFlowFacts.CodedStepsOf(policyFlowId, pv) is not { } steps) { RecordUnknown(string.Empty, "unclassified"); break; }
-                    foreach (var step in steps) InspectStep(step);
-                }
-        }
+        if (!matched.ReviewedClean && changes.Count == 0 && unknowns.Count == 0)
+            RecordUnknown(string.Empty, $"unreviewed_coded_template:{matched.Name}");
 
         return new(deliversInfo, SortChanges(changes), SortUnknowns(unknowns));
     }
 
-    /// <summary>Inspects an explicit list of <see cref="InternalStep"/>s (used by unit tests).</summary>
-    public static FlowResult InspectSteps(string flowId, IReadOnlyList<InternalStep> steps)
-    {
-        var changes = new List<FileChange>();
-        var unknowns = new List<UnknownEntry>();
-        foreach (var step in steps)
-            foreach (var call in step.ExactCalls)
-                InspectExactCall(step.StageId ?? string.Empty, call, changes, unknowns);
-
-        var sortedChanges = SortChanges(changes);
-        var sortedUnknowns = SortUnknowns(unknowns);
-        var pool = new PoolResult(CellPool.Desktop, sortedChanges, sortedUnknowns, IsRefused(sortedChanges, sortedUnknowns), new HashSet<string>(StringComparer.Ordinal));
-        return new FlowResult(flowId, FlowSemVer.Parse("1.0.0"), BrainFlowDelivery.InspectSteps(flowId, steps).DeliversChanges, sortedChanges, sortedUnknowns, new[] { pool });
-    }
-
     // ── Child-flow graph validation & per-pool traversal ────────────────
 
-    /// <summary>Returns the effective started-child pins of <paramref name="file"/>, excluding offered-only <c>next_flow</c> pins.</summary>
+    /// <summary>Returns the exact pins of catalog <c>sub_flow</c> stages on <paramref name="file"/> (excludes offered-only <c>next_flow</c> and ranged edges).</summary>
     public static IReadOnlyDictionary<string, FlowSemVer> EffectiveStartedPinsOf(BrainFlowFile file)
     {
         var spec = CatalogFlowPolicy.EffectiveSpecOf(file);
@@ -888,10 +944,6 @@ public static class BrainFlowDeliveryAudit
             foreach (var stage in spec.Stages)
                 if (stage.SubFlow is { } sub && BrainFlowSubflows.PinOf(file, spec, sub.WorkflowId) is { } pin)
                     pins[sub.WorkflowId] = pin;
-
-        foreach (var (childId, pin) in file.Calls)
-            if (!BrainFlowSubflows.IsOnlyOffered(file, spec, childId))
-                pins.TryAdd(childId, pin);
         return pins;
     }
 
@@ -904,29 +956,33 @@ public static class BrainFlowDeliveryAudit
     {
         var children = new List<BrainFlowFile>();
         var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+        var catalogSubFlowIds = new HashSet<string>(StringComparer.Ordinal);
         var referencedIds = new HashSet<string>(StringComparer.Ordinal);
         void AddChild(BrainFlowFile child) { if (seenKeys.Add(child.Key)) children.Add(child); }
 
-        // 1. Catalog sub_flow stages (pin & pool existence already validated by BrainFlowSubflows.Check).
+        // 1. Catalog sub_flow stages: exact pin only (pin & pool existence already validated by BrainFlowSubflows.Check).
         if (parentSpec is not null)
         {
             foreach (var stage in parentSpec.Stages)
             {
                 if (stage.SubFlow is not { } sub) continue;
+                catalogSubFlowIds.Add(sub.WorkflowId);
                 referencedIds.Add(sub.WorkflowId);
                 var pin = BrainFlowSubflows.PinOf(parent, parentSpec, sub.WorkflowId)!.Value;
                 AddChild(poolByKey[$"{sub.WorkflowId}@{pin}"]);
             }
         }
 
-        // 2. Coded children, refusalRoutes, and unused requires.flows validation.
+        // 2. Every other started child (coded children and refusalRoutes): traverse ALL versions in the pool matching the range,
+        //    regardless of lock.json. Validate any declared lock entry so inconsistent locks still report a graph error.
         var refusalFlows = BrainFlowValidator.RefusalFlowsOf(parent);
         foreach (var childId in refusalFlows) referencedIds.Add(childId);
 
         foreach (var (childId, range) in parent.Subflows)
         {
+            if (catalogSubFlowIds.Contains(childId)) continue;
             if (BrainFlowSubflows.IsOnlyOffered(parent, parentSpec, childId)) { referencedIds.Add(childId); continue; }
-            if (parentSpec is not null && !refusalFlows.Contains(childId) && !parentSpec.Stages.Any(s => s.SubFlow?.WorkflowId == childId))
+            if (parentSpec is not null && !refusalFlows.Contains(childId))
                 throw new MissingChildFlowException($"{parent.Key} (pool '{pool.ToWire()}'): requires.flows names '{childId}', which is neither started nor offered.");
             referencedIds.Add(childId);
 
@@ -934,25 +990,17 @@ public static class BrainFlowDeliveryAudit
             {
                 if (!range.Matches(pinned))
                     throw new MissingChildFlowException($"{parent.Key} (pool '{pool.ToWire()}'): lock pin '{childId}@{pinned}' does not match declared range '{range}'.");
-                if (!poolByKey.TryGetValue($"{childId}@{pinned}", out var child))
+                if (!poolByKey.ContainsKey($"{childId}@{pinned}"))
                     throw new MissingChildFlowException($"{parent.Key} (pool '{pool.ToWire()}'): pinned child '{childId}@{pinned}' is not available in this pool.");
-                AddChild(child);
             }
-            else if (parentSpec is null || refusalFlows.Contains(childId))
-            {
-                var matching = poolById[childId].Where(c => range.Matches(c.Version)).OrderByDescending(c => c.Version).FirstOrDefault();
-                if (matching is not null) AddChild(matching);
-                else if (!refusalFlows.Contains(childId))
-                    throw new MissingChildFlowException($"{parent.Key} (pool '{pool.ToWire()}'): no version of '{childId}' matching '{range}' in this pool.");
-            }
+
+            var matching = poolById[childId].Where(c => range.Matches(c.Version)).OrderBy(c => c.Version).ToList();
+            if (matching.Count == 0 && !refusalFlows.Contains(childId))
+                throw new MissingChildFlowException($"{parent.Key} (pool '{pool.ToWire()}'): no version of '{childId}' matching '{range}' in this pool.");
+            foreach (var child in matching) AddChild(child);
         }
 
-        // 3. Refusal flows not listed in requires.flows (e.g. desktop-coding -> desktop-debug).
-        foreach (var childId in refusalFlows.OrderBy(id => id, StringComparer.Ordinal))
-            if (!parent.Subflows.ContainsKey(childId) && poolById[childId].OrderByDescending(c => c.Version).FirstOrDefault() is { } newest)
-                AddChild(newest);
-
-        // 4. Reject stray lock.json pins for flows neither started nor offered.
+        // 3. Reject stray lock.json pins for flows neither started nor offered.
         foreach (var pinnedId in parent.Calls.Keys.OrderBy(k => k, StringComparer.Ordinal))
             if (!referencedIds.Contains(pinnedId) && !parent.Subflows.ContainsKey(pinnedId))
                 throw new MissingChildFlowException($"{parent.Key} (pool '{pool.ToWire()}'): lock pin names '{pinnedId}', which is not declared by this flow.");
@@ -1009,7 +1057,7 @@ public static class BrainFlowDeliveryAudit
                 WalkChildren(file, Array.Empty<string>());
                 var sc = SortChanges(changes);
                 var su = SortUnknowns(unknowns);
-                poolResults.Add(new PoolResult(pool, sc, su, IsRefused(sc, su), startedFlows));
+                poolResults.Add(new PoolResult(pool, sc, su, startedFlows));
                 allChanges.AddRange(sc);
                 allUnknowns.AddRange(su);
             }
@@ -1049,23 +1097,32 @@ public static class BrainFlowDeliveryAudit
     /// Evaluates whether a refused or unknown version <paramref name="result"/> of an enabled flow
     /// blocks against <paramref name="baseline"/>. Returns an empty list only when ALL hold:
     /// (a) the flow was enabled in the baseline;
-    /// (b) V is in the baseline, byte-identical, with the same prompts and effective started-child pins;
-    /// (c) every baseline version of that flow still exists byte-identical with the same prompts and effective pins;
-    /// (d) for every flow V can start transitively, its enabled state matches the baseline and (c) and (e) hold for it too;
+    /// (b) V is in the baseline, byte-identical, with the same prompts and catalog <c>sub_flow</c> pins;
+    /// (c) every baseline version of that flow still exists byte-identical with the same prompts and pins;
+    /// (d) for every flow V can start transitively (exact pins for catalog <c>sub_flow</c>, all matching
+    ///     versions in pool for ranged children), its enabled state matches the baseline and (c) and (e) hold;
     /// (e) if versions were added to the flow (or a transitively started flow), every baseline version of that flow
-    ///     is directly startable (not <c>only_for_flows</c>) and all baseline versions share an identical pool set.
+    ///     is directly startable (not <c>only_for_flows</c>) and all baseline versions share an identical pool set;
+    /// and V is not listed in <paramref name="newlyAdmitted"/>.
     /// </summary>
-    public static IReadOnlyList<string> BaselineBlockingReasons(FlowResult result, RepoSnapshot head, RepoSnapshot baseline)
+    public static IReadOnlyList<string> BaselineBlockingReasons(
+        FlowResult result,
+        RepoSnapshot head,
+        RepoSnapshot baseline,
+        IReadOnlySet<string>? newlyAdmitted = null)
     {
         var reasons = new List<string>();
         var flowId = result.FlowId;
         var key = $"{flowId}@{result.Version}";
 
+        if (newlyAdmitted?.Contains(key) == true)
+            reasons.Add($"version {result.Version} was newly admitted");
+
         // (a) Flow was enabled in baseline.
         if (!baseline.ByFlowId.Contains(flowId)) reasons.Add($"flow '{flowId}' was absent in baseline");
         else if (!baseline.IsEnabled(flowId)) reasons.Add($"flow '{flowId}' was not enabled in baseline");
 
-        // (b) V is in baseline, byte-identical, with the same prompts and effective pins.
+        // (b) V is in baseline, byte-identical, with the same prompts and effective sub_flow pins.
         if (!baseline.ByKey.ContainsKey(key))
         {
             reasons.Add($"version {result.Version} was added");

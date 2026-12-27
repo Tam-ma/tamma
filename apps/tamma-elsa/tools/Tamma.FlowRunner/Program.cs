@@ -14,7 +14,7 @@ namespace Tamma.FlowRunner;
 ///   sandbox  --definition &lt;file&gt; --script &lt;replies.json&gt; [--engine N] [--break …|--step] [--store memory]
 ///   replay   --definition &lt;file&gt; --recording &lt;run.jsonl&gt; [--against &lt;file&gt;] [--engine N]
 ///   manifest         --flows &lt;dir&gt;
-///   delivers-changes --flows &lt;dir&gt; [--enabled &lt;enabled.json&gt;] [--baseline &lt;dir&gt;] [--format json|markdown] [--flows-commit &lt;sha&gt;]
+///   delivers-changes --flows &lt;dir&gt; [--enabled &lt;enabled.json&gt;] [--baseline &lt;dir&gt;] [--newly-admitted &lt;flow@version,...&gt;] [--format json|markdown] [--flows-commit &lt;sha&gt;]
 ///   batch            --out &lt;dir&gt; [--parallel N]
 /// </code>
 /// Events go to stdout as JSON lines; control lines are read from stdin while paused.
@@ -120,7 +120,7 @@ public static class Program
             {
                 try
                 {
-                    baseline = LoadBaseline(options.BaselineDir, services);
+                    baseline = ReadBaseline(options.BaselineDir, services);
                 }
                 catch (Exception e)
                 {
@@ -133,6 +133,8 @@ public static class Program
             try
             {
                 results = BrainFlowDeliveryAudit.InspectAll(files);
+                if (baseline is not null)
+                    BrainFlowDeliveryAudit.InspectAll(baseline.Files);
             }
             catch (BrainFlowDeliveryAudit.MissingChildFlowException e)
             {
@@ -161,18 +163,18 @@ public static class Program
                         continue;
 
                     var hasUnknown = r.Unknown.Count > 0;
-                    var isRefused = r.Refused;
-                    if (!hasUnknown && !isRefused)
+                    var canChangeFiles = r.CanChangeFiles;
+                    if (!hasUnknown && !canChangeFiles)
                         continue;
 
                     IReadOnlyList<string> baselineChanges = baseline is not null
-                        ? BrainFlowDeliveryAudit.BaselineBlockingReasons(r, headSnapshot, baseline)
+                        ? BrainFlowDeliveryAudit.BaselineBlockingReasons(r, headSnapshot, baseline, options.NewlyAdmitted)
                         : Array.Empty<string>();
                     var blocking = baseline is null || baselineChanges.Count > 0;
 
                     var status = hasUnknown ? "unknown" : "failing";
                     if (hasUnknown && blocking) blockingUnknown = true;
-                    if (isRefused && blocking) blockingRefused = true;
+                    if (canChangeFiles && blocking) blockingRefused = true;
 
                     refusedList.Add(new RefusedEntry(
                         r,
@@ -475,7 +477,7 @@ public static class Program
         IReadOnlyList<BrainFlowDeliveryAudit.UnknownEntry> Unknown,
         IReadOnlyList<string> BaselineChanges);
 
-    private static BrainFlowDeliveryAudit.RepoSnapshot LoadBaseline(string baselineDir, IServiceProvider services)
+    private static BrainFlowDeliveryAudit.RepoSnapshot ReadBaseline(string baselineDir, IServiceProvider services)
     {
         var full = Path.GetFullPath(baselineDir);
         if (BrainFlowDeliveryAudit.IsSymlink(full))
@@ -496,7 +498,6 @@ public static class Program
 
         var knownIds = read.Files.Select(f => f.FlowId).ToHashSet(StringComparer.Ordinal);
         var enabledBrain = LoadEnabledBrain(enabledPath, knownIds);
-        BrainFlowDeliveryAudit.InspectAll(read.Files);
         return BrainFlowDeliveryAudit.RepoSnapshot.From(read, enabledBrain);
     }
 
@@ -528,7 +529,7 @@ public static class Program
             => new(pools.Select(p => (JsonNode)new JsonObject
             {
                 ["pool"] = p.Pool.ToWire(),
-                ["refused"] = p.RefusedInPool,
+                ["refused"] = p.CanChangeFiles,
                 ["changes_files"] = ChangesArray(p.ChangesFiles),
                 ["unknown"] = UnknownArray(p.Unknown),
             }).ToArray());
@@ -580,8 +581,8 @@ public static class Program
 
         var sb = new System.Text.StringBuilder();
         var commit = string.IsNullOrWhiteSpace(flowsCommit) ? "(unspecified)" : flowsCommit;
-        var cleanCount = results.Count(r => !r.Refused && r.Unknown.Count == 0);
-        var refusedOnlyCount = results.Count(r => r.Refused && r.Unknown.Count == 0);
+        var cleanCount = results.Count(r => !r.CanChangeFiles && r.Unknown.Count == 0);
+        var refusedOnlyCount = results.Count(r => r.CanChangeFiles && r.Unknown.Count == 0);
         var unknownCount = results.Count(r => r.Unknown.Count > 0);
         var onCount = enabledBrain is null ? results.Count : results.Count(r => !enabledBrain.TryGetValue(r.FlowId, out var on) || on);
 
@@ -591,7 +592,7 @@ public static class Program
         sb.AppendLine($"- Engine version: `{BrainEngine.ApiVersion}`");
         sb.AppendLine($"- Total versions: `{results.Count}` (`{onCount}` on, `{results.Count - onCount}` off) — `{cleanCount}` clean, `{refusedOnlyCount}` refused, `{unknownCount}` unknown");
         sb.AppendLine();
-        sb.AppendLine("Regenerate from a clean checkout of the flows repository:");
+        sb.AppendLine("Regenerate from a clean checkout of the flows repository (exits 4 without `--baseline` while enabled versions are refused):");
         sb.AppendLine();
         sb.AppendLine("```sh");
         sb.AppendLine($"dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- delivers-changes --flows <flows-dir>/brain --enabled <flows-dir>/enabled.json --format markdown --flows-commit {commit} > apps/tamma-elsa/tools/Tamma.FlowRunner/flows-audit.md");
@@ -604,7 +605,7 @@ public static class Program
         {
             var isOn = enabledBrain is null || !enabledBrain.TryGetValue(r.FlowId, out var on) || on;
             var onOff = isOn ? "on" : "off";
-            var verdict = r.Unknown.Count > 0 ? "unknown" : r.Refused ? "refused" : "clean";
+            var verdict = r.Unknown.Count > 0 ? "unknown" : r.CanChangeFiles ? "refused" : "clean";
 
             string reasons;
             if (verdict == "clean")
@@ -746,7 +747,7 @@ public sealed record Options
           replay    --definition <file> --recording <run.jsonl> [--against <file>] [--engine N] [--flows <dir>]
           manifest         --flows <dir>
           delivers-changes --flows <dir> [--enabled <enabled.json>] [--baseline <dir>]
-                           [--format json|markdown] [--flows-commit <sha>]
+                           [--newly-admitted <flow@version,...>] [--format json|markdown] [--flows-commit <sha>]
           batch            --out <dir> [--parallel N]
 
         Events are JSON lines on stdout. While paused at a breakpoint, stdin takes:
@@ -765,6 +766,7 @@ public sealed record Options
     public string? FlowsDir { get; init; }
     public string? EnabledPath { get; init; }
     public string? BaselineDir { get; init; }
+    public IReadOnlySet<string> NewlyAdmitted { get; init; } = new HashSet<string>(StringComparer.Ordinal);
     public string Format { get; init; } = "json";
     public string? FlowsCommit { get; init; }
     public string? OutDir { get; init; }
@@ -791,6 +793,7 @@ public sealed record Options
         var breaks = new List<string>();
         var labels = new List<string>();
         var capabilities = new List<string>();
+        var newlyAdmitted = new HashSet<string>(StringComparer.Ordinal);
         var inputs = new Dictionary<string, string>(StringComparer.Ordinal);
         var usedOptions = new List<string>();
         var step = false;
@@ -810,6 +813,20 @@ public sealed record Options
                 case "--flows": flows = Value(); break;
                 case "--enabled": enabled = Value(); break;
                 case "--baseline": baseline = Value(); break;
+                case "--newly-admitted":
+                    var rawAdmitted = Value();
+                    var parts = rawAdmitted.Split(',', StringSplitOptions.TrimEntries);
+                    if (parts.Length == 0 || parts.Any(string.IsNullOrWhiteSpace))
+                        throw new UsageException("--newly-admitted takes comma-separated <flow>@<semver> entries");
+                    foreach (var entry in parts)
+                    {
+                        var at = entry.IndexOf('@');
+                        if (at <= 0 || at == entry.Length - 1 || entry.IndexOf('@', at + 1) >= 0
+                            || !FlowSemVer.TryParse(entry[(at + 1)..], out var parsedVer))
+                            throw new UsageException($"--newly-admitted: '{entry}' must be <flow>@<semver>");
+                        newlyAdmitted.Add($"{entry[..at]}@{parsedVer}");
+                    }
+                    break;
                 case "--format": format = Value(); break;
                 case "--flows-commit": flowsCommit = Value(); break;
                 case "--out": outDir = Value(); break;
@@ -855,7 +872,7 @@ public sealed record Options
         if (command == "delivers-changes")
         {
             if (flows is null) throw new UsageException("delivers-changes needs --flows <dir>: the runner has no flows of its own");
-            if (usedOptions.FirstOrDefault(o => o is not ("--flows" or "--enabled" or "--baseline" or "--format" or "--flows-commit")) is { } disallowed)
+            if (usedOptions.FirstOrDefault(o => o is not ("--flows" or "--enabled" or "--baseline" or "--newly-admitted" or "--format" or "--flows-commit")) is { } disallowed)
                 throw new UsageException($"{disallowed} does not go with delivers-changes");
             if (baseline is not null && enabled is null)
                 throw new UsageException("--baseline requires --enabled");
@@ -866,9 +883,9 @@ public sealed record Options
         {
             throw new UsageException("--enabled goes with delivers-changes");
         }
-        else if (baseline is not null)
+        else if (baseline is not null || newlyAdmitted.Count > 0)
         {
-            throw new UsageException("--baseline goes with delivers-changes");
+            throw new UsageException("--baseline and --newly-admitted go with delivers-changes");
         }
         else if (format is not null || flowsCommit is not null)
         {
@@ -899,6 +916,7 @@ public sealed record Options
             FlowsDir = flows,
             EnabledPath = enabled,
             BaselineDir = baseline,
+            NewlyAdmitted = newlyAdmitted,
             Format = format ?? "json",
             FlowsCommit = flowsCommit,
             OutDir = outDir,
