@@ -326,7 +326,8 @@ Tamma.ElsaServer.BrainCell.StartupSchemaGateExtensions.AddSchemaGatedBackgroundE
                     brainCellOptions: brainCell,
                     readiness: sp.GetService<Tamma.ElsaServer.WorkflowSeedReadiness>(),
                     instances: sp.GetService<Elsa.Workflows.Management.IWorkflowInstanceStore>(),
-                    seatErasureStore: sp.GetService<Tamma.ElsaServer.BrainCell.ISeatErasureStore>());
+                    seatErasureStore: sp.GetService<Tamma.ElsaServer.BrainCell.ISeatErasureStore>(),
+                    time: sp.GetService<TimeProvider>());
             },
             runtimeDescriptor.Lifetime));
     }

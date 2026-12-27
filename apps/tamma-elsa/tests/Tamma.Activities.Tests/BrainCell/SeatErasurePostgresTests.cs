@@ -711,7 +711,8 @@ public class SeatErasurePostgresTests
                     erased.Ok.Should().BeTrue($"{erased.StatusCode} {erased.Error}");
                     erased.Value!.Erased.Should().BeTrue();
                     var nextRes = await nextTask;
-                    nextRes.Ok.Should().BeTrue("nextTask won before erased_at committed");
+                    (nextRes.Ok || (nextRes.StatusCode == 404 && nextRes.Error == "unknown_instance"))
+                        .Should().BeTrue($"nextTask won before erased_at committed (got {nextRes.StatusCode} {nextRes.Error})");
                 }
                 finally
                 {

@@ -479,15 +479,12 @@ public class UpgradeGateRealKillTests
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
-        // Parent's own next-step and respond (without resume_state) never return the child's finished delivery step.
+        // Parent's own stale next-step and respond (without resume_state) never return the child's finished delivery step.
         (await client2.NextStepAsync(NextReq(GateCaller, runId, s0, "start", WorkReceipt())))
             .StatusCode.Should().Be(409);
         (await client2.RespondAsync(RespondReq(GateCaller, runId, atGate, gateWait.WaitId, "approve")))
             .StatusCode.Should().Be(409);
         (await client2.RespondAsync(RespondReq(GateCaller, runId, atGate, gateWait.WaitId, "decline")))
-            .StatusCode.Should().Be(409);
-        (await client2.NextStepAsync(NextReq(GateCaller, runId, parentWaiting, "deliver", WorkReceipt(),
-            new() { new InternalChildResult { ElsaInstanceId = childAtAct.ElsaInstanceId, Outcome = ChildOutcome.Completed } })))
             .StatusCode.Should().Be(409);
 
         if (viaActive)
@@ -1216,13 +1213,13 @@ public class UpgradeGateRealKillTests
             await claimTrap.ReleaseAndDropAsync();
         }
 
-        // Start server2 and issue /cancel on root: root's cancel mark commits FIRST, then child's
-        // update hits the trap -> SIGKILL server2 right after the root mark commits.
+        // Start server2 and issue /cancel on root: child's accepted push receipt settles first, then
+        // root's cancel mark commits, then child's Finished cancel write hits the trap -> SIGKILL server2.
         await using (var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server2.WaitReadyAsync();
             using var client2 = new SignedBridgeHttpClient(server2);
-            await using var childTrap = await PostgresKillHarness.InstallBeforeInstanceUpdateTrapAsync(
+            await using var childTrap = await PostgresKillHarness.InstallBeforeInstanceFinishedUpdateTrapAsync(
                 db.ConnectionString, childAtPush.ElsaInstanceId);
             var cancelTask = client2.CancelAsync(new InternalCellCancelRequest
             {
@@ -1236,7 +1233,7 @@ public class UpgradeGateRealKillTests
 
         (await PostgresKillHarness.GetInstanceStatusAsync(db.ConnectionString, rootId)).Should().Be("Running");
         (await PostgresKillHarness.GetInstanceStatusAsync(db.ConnectionString, childAtPush.ElsaInstanceId)).Should().Be("Running");
-        (await PostgresKillHarness.GetClaimRowAsync(db.ConnectionString, childAtPush.ElsaInstanceId)).HasClaimedInput.Should().BeTrue();
+        (await PostgresKillHarness.GetClaimRowAsync(db.ConnectionString, childAtPush.ElsaInstanceId)).HasClaimedInput.Should().BeFalse();
 
         // Start server3 and send ZERO bridge requests: its startup sweep must finish cancelling both root and child!
         await using var server3 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false, cellId: "rk-can-boot");

@@ -3165,11 +3165,50 @@ internal static class StoredReceiptSettler
             }
         }
 
-        await client.RunInstanceAsync(new RunWorkflowInstanceRequest
+        IDictionary<string, object> parsedInput;
+        try
         {
-            BookmarkId = claimedBm,
-            Input = ClaimInputCodec.Deserialize(storedJson),
-        }, ct).ConfigureAwait(false);
+            parsedInput = ClaimInputCodec.Deserialize(storedJson);
+        }
+        catch (JsonException)
+        {
+            return new StoredReceiptSettleResult(state, StoredReceiptStatus.Deferred);
+        }
+        parsedInput[DesktopStepMailbox.InputSettlingStoredReceipt] = "true";
+
+        int[] retryDelaysMs = [50, 150];
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                await client.RunInstanceAsync(new RunWorkflowInstanceRequest
+                {
+                    BookmarkId = claimedBm,
+                    Input = parsedInput,
+                }, ct).ConfigureAwait(false);
+                break;
+            }
+            catch (Exception ex) when (attempt < retryDelaysMs.Length
+                                       && ex is not OperationCanceledException
+                                           and not RunClaimLostException
+                                           and not StoredClaimBlockedByCancelException
+                                           and not BrainRunDeferredException
+                                           and not JsonException
+                                       && ElsaBrainCellBridgeService.IsStorageTransactionFailure(ex))
+            {
+                await Task.Delay(retryDelaysMs[attempt], ct).ConfigureAwait(false);
+                var recheck = await client.ExportStateAsync(ct).ConfigureAwait(false);
+                if (recheck is not null
+                    && !recheck.Bookmarks.Any(b => string.Equals(b.Id, claimedBm, StringComparison.Ordinal)))
+                {
+                    // Only treat the storage exception as an already-committed save if the claim was cleared too;
+                    // otherwise rethrow so the caller gets 503 without dropping the claim.
+                    if (!await lease.Fence.HasStoredInputAsync(state.Id, ct).ConfigureAwait(false))
+                        break;
+                    throw;
+                }
+            }
+        }
 
         var updated = await client.ExportStateAsync(ct).ConfigureAwait(false);
         if (updated is null)

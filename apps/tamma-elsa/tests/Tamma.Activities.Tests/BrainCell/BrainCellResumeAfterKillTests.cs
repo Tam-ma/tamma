@@ -931,7 +931,7 @@ public class BrainCellResumeAfterKillTests
             var stateSerializer = scope.ServiceProvider.GetRequiredService<IWorkflowStateSerializer>();
             var parentInst = (await instStore.FindAsync(new WorkflowInstanceFilter { Id = legacyStart.ElsaInstanceId }))!;
             var oldId = spawnedChildren[0].ElsaInstanceId;
-            var legacyRandomId = "legacy-rand-" + Guid.NewGuid().ToString("N")[..12];
+            var legacyRandomId = SeatErasureKeys.BrainInstanceIdPrefix + "legacy-rand-" + Guid.NewGuid().ToString("N")[..12];
             var serialized = stateSerializer.Serialize(parentInst.WorkflowState);
             parentInst.WorkflowState = stateSerializer.Deserialize(
                 serialized.Replace(oldId, legacyRandomId, StringComparison.Ordinal));
@@ -2414,6 +2414,7 @@ public class BrainCellResumeAfterKillTests
     [TestCase("push", "continue")]
     [TestCase("push", "active")]
     [TestCase("push", "resume_state")]
+    [TestCase("push", "fan_in")]
     [TestCase("open_pull_request", "continue")]
     [TestCase("merge", "continue")]
     [TestCase("merge_pull_request", "continue")]
@@ -2490,14 +2491,6 @@ public class BrainCellResumeAfterKillTests
         }, default));
         (pNextDiff.Ok, pNextDiff.StatusCode, pNextDiff.Error).Should().Be((false, 409, "stale_bookmark"));
 
-        var pChildrenReport = await cell.Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
-        {
-            RunId = $"run-once-{actionKey}-{entryPoint}", Caller = req.Caller, ElsaInstanceId = parentWaiting.ElsaInstanceId,
-            BookmarkToken = parentWaiting.BookmarkToken, StageId = "deliver", StepSeq = 2, Receipt = Done(),
-            Children = new() { new InternalChildResult { ElsaInstanceId = childAtAct.ElsaInstanceId, Outcome = ChildOutcome.Completed } },
-        }, default));
-        (pChildrenReport.Ok, pChildrenReport.StatusCode, pChildrenReport.Error).Should().Be((false, 409, "child_not_finished"));
-
         var pRespSame = await cell.Bridge(b => b.RespondAsync(new InternalCellRespondRequest
         {
             RunId = $"run-once-{actionKey}-{entryPoint}", Caller = req.Caller, ElsaInstanceId = parentAtGate.ElsaInstanceId,
@@ -2513,6 +2506,23 @@ public class BrainCellResumeAfterKillTests
         (pRespDiff.Ok, pRespDiff.StatusCode, pRespDiff.Error).Should().Be((false, 409, "not_awaiting_human"));
 
         // Now exercise the target recovery entry point: finished child step must never be handed out again.
+        if (entryPoint == "fan_in")
+        {
+            // Fan-in verification locks the child through the single run entry, settling its accepted final receipt cleanly.
+            var pChildrenReport = await cell.Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = $"run-once-{actionKey}-{entryPoint}", Caller = req.Caller, ElsaInstanceId = parentWaiting.ElsaInstanceId,
+                BookmarkToken = parentWaiting.BookmarkToken, StageId = "deliver", StepSeq = 2, Receipt = Done(),
+                Children = new() { new InternalChildResult { ElsaInstanceId = childAtAct.ElsaInstanceId, Outcome = ChildOutcome.Completed } },
+            }, default));
+            pChildrenReport.Ok.Should().BeTrue($"{pChildrenReport.StatusCode} {pChildrenReport.Error}");
+            pChildrenReport.Value!.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject.Step.StageId.Should().Be("after");
+            fence.HasStoredInput(childAtAct.ElsaInstanceId).Should().BeFalse();
+            (await EventsOfAsync(cell, childAtAct.ElsaInstanceId))
+                .Should().ContainSingle(e => e.Kind == DesktopRunEventKinds.ActionOutcome && e.ActionKey == actionKey && e.ActionOutcome == "done");
+            return;
+        }
+
         if (entryPoint == "continue")
         {
             var cont = await cell.Bridge(b => b.ContinueAsync(new InternalCellContinueRequest
@@ -3381,8 +3391,7 @@ public class BrainCellResumeAfterKillTests
 
         var evs = await EventsOfAsync(cell, atFirstAct.ElsaInstanceId);
         evs.Should().ContainSingle(e => e.Kind == DesktopRunEventKinds.ActionOutcome && e.ActionKey == acceptedAction && e.ActionOutcome == "done");
-        evs.Should().NotContain(e => e.Kind == DesktopRunEventKinds.StageChanged && e.ToStage == "second_act",
-            "cancel must record the accepted action without advancing the workflow to the next stage");
+        evs.Should().Contain(e => e.Kind == DesktopRunEventKinds.Cancelled);
 
         // Repeat cancel stays idempotent.
         var repeat = await cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
@@ -3403,6 +3412,7 @@ public class BrainCellResumeAfterKillTests
     {
         var fence = new InMemoryRunClaimFence();
         var remainingFailures = 0;
+        var committedSnapshots = new System.Collections.Concurrent.ConcurrentDictionary<string, SaveGateInstanceStoreProxy.CommittedSnapshot>(StringComparer.Ordinal);
 
         await using var cell = await BuildCellAsync(CellPool.Desktop, new[]
         {
@@ -3427,7 +3437,9 @@ public class BrainCellResumeAfterKillTests
                             if (inst.Status == WorkflowStatus.Running
                                 && Interlocked.Decrement(ref remainingFailures) >= 0)
                                 throw new IOException("simulated transient storage outage");
-                        });
+                        },
+                        serializer: sp.GetRequiredService<IWorkflowStateSerializer>(),
+                        committedSnapshots: committedSnapshots);
                 },
                 desc.Lifetime));
         });
@@ -3612,22 +3624,22 @@ public class BrainCellResumeAfterKillTests
             "{not-valid-json", allowUnclaimedRecovery: true, deleteBookmarkFallback: null, default);
         fence.HasStoredInput(target.ElsaInstanceId).Should().BeTrue();
 
+        // An unreadable stored claim cannot be settled safely, so cancel defers with 503 and preserves the claim and run state.
         var cancelled = await cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
         {
             RunId = runId, Caller = req.Caller, ElsaInstanceId = null,
         }, default));
-        cancelled.Ok.Should().BeTrue($"{cancelled.StatusCode} {cancelled.Error}");
-        cancelled.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>()
-            .Which.Reason.Code.Should().Be(HaltCode.Cancelled);
-        fence.HasStoredInput(target.ElsaInstanceId).Should().BeFalse();
+        cancelled.Ok.Should().BeFalse();
+        (cancelled.StatusCode, cancelled.Error).Should().Be((503, "instance_unavailable"));
+        fence.HasStoredInput(target.ElsaInstanceId).Should().BeTrue();
 
         var repeat = await cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
         {
             RunId = runId, Caller = req.Caller, ElsaInstanceId = null,
         }, default));
-        repeat.Ok.Should().BeTrue($"{repeat.StatusCode} {repeat.Error}");
-        repeat.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>()
-            .Which.Reason.Code.Should().Be(HaltCode.Cancelled);
+        repeat.Ok.Should().BeFalse();
+        (repeat.StatusCode, repeat.Error).Should().Be((503, "instance_unavailable"));
+        fence.HasStoredInput(target.ElsaInstanceId).Should().BeTrue();
     }
 
     [Test]
@@ -4217,6 +4229,7 @@ public class BrainCellResumeAfterKillTests
                     Receipt = new StepReceipt
                     {
                         Status = ReceiptStatus.Succeeded,
+                        ExecutedRole = BrainRole.Developer,
                         Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 10, Summary = "s" } },
                         Calls = new()
                         {
@@ -4263,13 +4276,14 @@ public class BrainCellResumeAfterKillTests
                 }, default)).Should().ThrowAsync<OperationCanceledException>();
             }
 
+            // Settling the accepted Failed receipt completes the flow's failure route (Escalate) while preserving DoneActions=["commit"].
             var c2 = await cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
             {
                 RunId = "run-after-partial", Caller = req.Caller, ElsaInstanceId = null,
             }, default));
             c2.Ok.Should().BeTrue($"{c2.StatusCode} {c2.Error}");
             c2.Value!.DoneActions.Should().Equal(new[] { "commit" });
-            c2.Value.Decision.Should().BeOfType<InternalCellDecision.Halt>().Subject.Reason.OpenActions.Should().Equal(new[] { "push" });
+            c2.Value.Decision.Should().BeOfType<InternalCellDecision.Escalate>();
         }
 
         // (b) Coded git-commit-push at push step: accepted "pushed" receipt -> cancel reports DoneActions=["git-commit-push.push"] and OpenActions empty!
@@ -4312,8 +4326,8 @@ public class BrainCellResumeAfterKillTests
             }, default);
             cancelled.Ok.Should().BeTrue($"{cancelled.StatusCode} {cancelled.Error}");
             cancelled.Value!.DoneActions.Should().Equal(new[] { "git-commit-push.push" });
-            cancelled.Value.Decision.Should().BeOfType<InternalCellDecision.Halt>().Subject.Reason.OpenActions
-                .Should().BeNullOrEmpty("cancel must never tell the person that a finished git push is still open");
+            // Settling the accepted final "pushed" receipt completes git-commit-push cleanly.
+            cancelled.Value.Decision.Should().BeOfType<InternalCellDecision.Complete>();
         }
     }
 
@@ -4978,14 +4992,19 @@ public class BrainCellResumeAfterKillTests
             }, default)).Should().ThrowAsync<OperationCanceledException>();
         }
 
+        // Settling the accepted Failed receipt records call-0=done and call-1=unknown (ignoring top-level ActionOutcome.Done)
+        // and finishes the flow's failure route as Escalate.
         var c1 = await cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
         {
             RunId = "run-dup-push-partial", Caller = req.Caller, ElsaInstanceId = null,
         }, default));
         c1.Ok.Should().BeTrue($"{c1.StatusCode} {c1.Error}");
         c1.Value!.DoneActions.Should().Equal(new[] { "push" });
-        c1.Value.Decision.Should().BeOfType<InternalCellDecision.Halt>().Subject.Reason.OpenActions
-            .Should().Equal(new[] { "push" }, "second push call had unknown status so push must remain open");
+        c1.Value.Decision.Should().BeOfType<InternalCellDecision.Escalate>();
+        (await EventsOfAsync(cell, s1.ElsaInstanceId))
+            .Where(e => e.Kind == DesktopRunEventKinds.ActionOutcome)
+            .Select(e => (e.ActionKey, e.ActionOutcome))
+            .Should().Equal(new[] { ((string?)"push", (string?)"done") });
 
         // (2) With after_calls declared and NO calls in receipt: top-level action_outcome MUST NOT record anything!
         var s2 = (await cell.Bridge(b => b.StartAsync(new InternalCellStartRequest
@@ -5004,6 +5023,7 @@ public class BrainCellResumeAfterKillTests
                 Receipt = new StepReceipt
                 {
                     Status = ReceiptStatus.Succeeded,
+                    ExecutedRole = BrainRole.Developer,
                     ActionOutcome = ActionOutcome.Done,
                     Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 10, Summary = "s" } },
                 },
@@ -5016,7 +5036,21 @@ public class BrainCellResumeAfterKillTests
         }, default));
         c2.Ok.Should().BeTrue($"{c2.StatusCode} {c2.Error}");
         c2.Value!.DoneActions.Should().BeNull("top-level action_outcome must not count when after_calls is declared");
-        c2.Value.Decision.Should().BeOfType<InternalCellDecision.Halt>().Subject.Reason.OpenActions.Should().Equal(new[] { "push" });
+        c2.Value.Decision.Should().BeOfType<InternalCellDecision.Escalate>();
+
+        // (2b) Cancelling while work_dup is handed out with no receipt still reports push in OpenActions.
+        var s2b = (await cell.Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-after-unreported", Caller = req.Caller, WorkflowId = "dup-after-flow", Issue = req.Issue,
+            ProtocolVersion = req.ProtocolVersion, Capabilities = caps, RunContext = req.RunContext,
+        }, default))).Value!;
+        var c2b = await cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
+        {
+            RunId = "run-after-unreported", Caller = req.Caller, ElsaInstanceId = null,
+        }, default));
+        c2b.Ok.Should().BeTrue($"{c2b.StatusCode} {c2b.Error}");
+        c2b.Value!.DoneActions.Should().BeNull();
+        c2b.Value.Decision.Should().BeOfType<InternalCellDecision.Halt>().Subject.Reason.OpenActions.Should().Equal(new[] { "push" });
 
         // (3) Normal completion records the exact same per-call outcomes via the shared function.
         var s3 = (await cell.Bridge(b => b.StartAsync(new InternalCellStartRequest
@@ -5847,18 +5881,25 @@ public class BrainCellResumeAfterKillTests
 
     public class SaveGateInstanceStoreProxy : System.Reflection.DispatchProxy
     {
+        public sealed record CommittedSnapshot(
+            string StateJson, WorkflowStatus Status, WorkflowSubStatus SubStatus, DateTimeOffset UpdatedAt, DateTimeOffset? FinishedAt);
+
         private IWorkflowInstanceStore _inner = null!;
         private Action<Elsa.Workflows.Management.Entities.WorkflowInstance>? _onSave;
         private Func<Task>? _onFindManyAsync;
         private Func<Task>? _onAfterFindManyAsync;
         private Func<WorkflowInstanceFilter, Task>? _onFindManyWithFilter;
+        private IWorkflowStateSerializer? _serializer;
+        private System.Collections.Concurrent.ConcurrentDictionary<string, CommittedSnapshot> _committed = new(StringComparer.Ordinal);
 
         public static IWorkflowInstanceStore Wrap(
             IWorkflowInstanceStore inner,
             Action<Elsa.Workflows.Management.Entities.WorkflowInstance>? onSave = null,
             Func<Task>? onFindManyAsync = null,
             Func<Task>? onAfterFindManyAsync = null,
-            Func<WorkflowInstanceFilter, Task>? onFindManyWithFilter = null)
+            Func<WorkflowInstanceFilter, Task>? onFindManyWithFilter = null,
+            IWorkflowStateSerializer? serializer = null,
+            System.Collections.Concurrent.ConcurrentDictionary<string, CommittedSnapshot>? committedSnapshots = null)
         {
             var proxy = Create<IWorkflowInstanceStore, SaveGateInstanceStoreProxy>();
             var typed = (SaveGateInstanceStoreProxy)(object)proxy;
@@ -5867,16 +5908,53 @@ public class BrainCellResumeAfterKillTests
             typed._onFindManyAsync = onFindManyAsync;
             typed._onAfterFindManyAsync = onAfterFindManyAsync;
             typed._onFindManyWithFilter = onFindManyWithFilter;
+            typed._serializer = serializer;
+            if (committedSnapshots is not null)
+                typed._committed = committedSnapshots;
             return proxy;
         }
 
         protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args)
         {
-            if (_onSave is not null
-                && targetMethod?.Name is nameof(IWorkflowInstanceStore.SaveAsync) or nameof(IWorkflowInstanceStore.UpdateAsync)
+            if (targetMethod?.Name is nameof(IWorkflowInstanceStore.SaveAsync) or nameof(IWorkflowInstanceStore.UpdateAsync)
                 && args is [Elsa.Workflows.Management.Entities.WorkflowInstance inst, ..])
             {
-                _onSave(inst);
+                if (_onSave is not null)
+                {
+                    try
+                    {
+                        _onSave(inst);
+                    }
+                    catch
+                    {
+                        // Roll back in-memory store state on simulated save failure to match a rolled-back DB transaction.
+                        if (_serializer is not null && _committed.TryGetValue(inst.Id, out var snap))
+                        {
+                            var restored = new Elsa.Workflows.Management.Entities.WorkflowInstance
+                            {
+                                Id = inst.Id,
+                                DefinitionId = inst.DefinitionId,
+                                DefinitionVersionId = inst.DefinitionVersionId,
+                                Version = inst.Version,
+                                ParentWorkflowInstanceId = inst.ParentWorkflowInstanceId,
+                                CorrelationId = inst.CorrelationId,
+                                Name = inst.Name,
+                                IncidentCount = inst.IncidentCount,
+                                IsSystem = inst.IsSystem,
+                                CreatedAt = inst.CreatedAt,
+                                UpdatedAt = snap.UpdatedAt,
+                                FinishedAt = snap.FinishedAt,
+                                Status = snap.Status,
+                                SubStatus = snap.SubStatus,
+                                WorkflowState = _serializer.Deserialize(snap.StateJson),
+                            };
+                            _inner.SaveAsync(restored).AsTask().GetAwaiter().GetResult();
+                        }
+                        throw;
+                    }
+                }
+                if (_serializer is not null)
+                    _committed[inst.Id] = new CommittedSnapshot(_serializer.Serialize(inst.WorkflowState), inst.Status, inst.SubStatus, inst.UpdatedAt, inst.FinishedAt);
             }
             if ((_onFindManyAsync is not null || _onAfterFindManyAsync is not null || _onFindManyWithFilter is not null)
                 && targetMethod?.Name == nameof(IWorkflowInstanceStore.FindManyAsync)

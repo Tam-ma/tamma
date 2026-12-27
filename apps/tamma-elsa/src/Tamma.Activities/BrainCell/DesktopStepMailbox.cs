@@ -105,6 +105,12 @@ public static class DesktopStepMailbox
     /// <summary>Workflow-instance property holding the current directive (JSON string).</summary>
     public const string DirectiveProperty = "Tamma:BrainCell:Directive";
 
+    /// <summary>
+    /// Bookmark id of an <c>execute</c> directive created while settling a stored receipt
+    /// (not yet handed out to a client). Cleared once a client receives the directive or the run advances/ends.
+    /// </summary>
+    public const string UnissuedExecuteBookmarkProperty = "Tamma:BrainCell:UnissuedExecuteBookmark";
+
     /// <summary>Workflow-instance property holding the persisted run/stage event ledger (JSON array).</summary>
     public const string EventsProperty = "Tamma:BrainCell:Events";
 
@@ -242,6 +248,9 @@ public static class DesktopStepMailbox
 
     /// <summary>Resume input for human wait: Unix ms when the cell first accepted the answer (judges deadline on replay).</summary>
     public const string InputHumanAcceptedAtMs = "brainCellHumanAcceptedAtMs";
+
+    /// <summary>Internal resume input stamped while settling a stored receipt so newly created <c>execute</c> directives are marked unissued atomically.</summary>
+    public const string InputSettlingStoredReceipt = "brainCellSettlingStoredReceipt";
 
     /// <summary>Workflow output on a finished instance: <c>completed</c> | <c>escalated</c> | <c>halted</c>.</summary>
     public const string OutcomeOutput = "brainOutcome";

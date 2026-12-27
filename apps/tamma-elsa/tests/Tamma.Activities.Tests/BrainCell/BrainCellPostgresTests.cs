@@ -568,7 +568,7 @@ public class BrainCellPostgresTests
             var claimGen = Convert.ToInt64(await ScalarAsync(conn, """SELECT generation FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""", ("id", start.ElsaInstanceId)));
             var data = (string)(await ScalarAsync(conn, """SELECT "Data" FROM "Elsa"."WorkflowInstances" WHERE "Id" = @id""", ("id", start.ElsaInstanceId)))!;
 
-            claimGen.Should().Be(2);
+            claimGen.Should().Be(3);
             children.Should().Be(2);
             parentBms.Should().Be(1);
             data.Should().NotContain("Tamma:StaleWrite");
@@ -1765,9 +1765,9 @@ public class BrainCellPostgresTests
                     }, default)).Value!;
                 }
 
-                // Seed gen=1 with no claimed input yet.
+                // StartAsync acquired gen=1 at creation; acquiring again advances to gen=2 with no claimed input yet.
                 var gen1 = (await fence.AcquireAsync(s0.ElsaInstanceId, createIfMissing: false, CancellationToken.None))!;
-                gen1.Generation.Should().Be(1);
+                gen1.Generation.Should().Be(2);
                 gen1.PreviousClaimedBookmarkId.Should().BeNull();
 
                 const string expectedBm = "bm-approve-r7";
@@ -1782,12 +1782,13 @@ public class BrainCellPostgresTests
                     SET claimed_bookmark_id = @bm,
                         claimed_input_json  = @input,
                         updated_at          = NOW()
-                    WHERE instance_id = @id AND generation = 1;
+                    WHERE instance_id = @id AND generation = @gen;
                     """, connA, txA))
                 {
                     updA.Parameters.AddWithValue("bm", expectedBm);
                     updA.Parameters.AddWithValue("input", expectedInput);
                     updA.Parameters.AddWithValue("id", s0.ElsaInstanceId);
+                    updA.Parameters.AddWithValue("gen", gen1.Generation);
                     (await updA.ExecuteNonQueryAsync()).Should().Be(1);
                 }
 
@@ -1819,7 +1820,7 @@ public class BrainCellPostgresTests
                 await txA.CommitAsync();
 
                 var acqB = (await acqBTask.WaitAsync(TimeSpan.FromSeconds(10)))!;
-                acqB.Generation.Should().Be(2);
+                acqB.Generation.Should().Be(gen1.Generation + 1);
                 acqB.PreviousClaimedBookmarkId.Should().Be(expectedBm, "RETURNING must reflect A's newly committed claim, not an older CTE snapshot");
                 acqB.PreviousClaimedInputJson.Should().Be(expectedInput);
             }

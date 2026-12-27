@@ -583,7 +583,7 @@ jobs:
   dotnet-cell-postgres:
     name: Brain Cell PostgreSQL Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
     services:

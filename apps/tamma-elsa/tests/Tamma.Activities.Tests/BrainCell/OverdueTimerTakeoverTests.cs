@@ -2404,7 +2404,8 @@ public class OverdueTimerTakeoverTests
             readiness: sp.GetRequiredService<WorkflowSeedReadiness>(),
             flowState: sp.GetService<BrainFlowStoreState>(),
             instances: sp.GetService<IWorkflowInstanceStore>(),
-            seatErasureStore: sp.GetService<ISeatErasureStore>()), elsaRuntime.Lifetime));
+            seatErasureStore: sp.GetService<ISeatErasureStore>(),
+            time: sp.GetService<TimeProvider>()), elsaRuntime.Lifetime));
         builder.Services.AddErasedRunSkippingWorkflowResumer();
         builder.Services.AddSampleFlows();
         builder.Services.AddSingleton<BrainCellInstanceLocks>();
@@ -5317,7 +5318,7 @@ public class OverdueTimerTakeoverTests
     {
         var t0 = new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
         var clock = new MutableClock(t0);
-        var flow = RetryFlow("sample-periodic-maint", pauseSeconds: 10);
+        var flow = RetryFlow("sample-periodic-maint", pauseSeconds: 60);
         var disk = new OverdueWaitRestartTests.Stores();
         var sharedLocks = new SharedInMemoryDistributedLockProvider();
         var fence = new InMemoryRunClaimFence(clock, (id, _) => Task.FromResult(disk.Instances.List().Any(i => i.Id == id)));
@@ -5342,8 +5343,24 @@ public class OverdueTimerTakeoverTests
         // Advance past tombstone retention so maint-orphan-claim is eligible for pruning.
         clock.Set(t0 + PostgresRunClaimFence.DefaultTombstoneRetention + TimeSpan.FromHours(1));
 
+        // Start peer cell B before cell A creates the runs so cell B holds no in-memory scheduler
+        // timers for cell A's runs and only BrainCellOverdueTimerService drives the overdue drain.
+        string? backfillTargetId = null;
+        var blockBackfillTarget = true;
+        var lockProvider = new FaultInjectingLockProvider(sharedLocks, (key, _) =>
+        {
+            if (blockBackfillTarget && backfillTargetId is not null && key == WorkflowInstanceLock.KeyForInstance(backfillTargetId))
+                throw new TimeoutException("busy during startup backfill");
+            return Task.CompletedTask;
+        });
+
+        var metrics = new BrainCellTakeoverMetrics();
+        await using var cellB = await StartCellAsync(
+            disk, lockProvider, cellId: "cell-maint-b",
+            sweepInterval: TimeSpan.FromHours(1), overdueGrace: TimeSpan.FromSeconds(1),
+            claimFence: fence, clock: clock, metrics: metrics, registerSweep: false, extraFlows: [flow]);
+
         var dueRunIds = new List<string>();
-        string backfillTargetId;
         await using (var cellA = await StartCellAsync(
             disk, sharedLocks, cellId: "cell-maint-a",
             sweepInterval: TimeSpan.FromMinutes(30), overdueGrace: TimeSpan.FromMinutes(30),
@@ -5387,7 +5404,7 @@ public class OverdueTimerTakeoverTests
         }
 
         // Clear backfillTargetId's due_at so backfill has work to do, and make the 3 due runs overdue.
-        await fence.SyncDueAtAsync(backfillTargetId, fence.GenerationOf(backfillTargetId), null, default);
+        await fence.SyncDueAtAsync(backfillTargetId!, fence.GenerationOf(backfillTargetId!), null, default);
         // Set backfillTargetId's deadline far in the future so only the 3 due runs fire during the drain.
         var bfInst = disk.Instances.List().Single(i => i.Id == backfillTargetId);
         var futureDue = clock.GetUtcNow().AddHours(10);
@@ -5396,23 +5413,7 @@ public class OverdueTimerTakeoverTests
         bfInst.WorkflowState.Bookmarks.Add(oldBm with { Payload = new DelayPayload(futureDue) });
         disk.Instances.Save(bfInst, i => i.Id);
 
-        clock.Advance(TimeSpan.FromSeconds(30));
-
-        // Hold backfillTargetId's lock during the initial tick so backfill stays incomplete, then release
-        // it mid-drain while due work is still running.
-        var blockBackfillTarget = true;
-        var lockProvider = new FaultInjectingLockProvider(sharedLocks, (key, _) =>
-        {
-            if (blockBackfillTarget && key == WorkflowInstanceLock.KeyForInstance(backfillTargetId))
-                throw new TimeoutException("busy during startup backfill");
-            return Task.CompletedTask;
-        });
-
-        var metrics = new BrainCellTakeoverMetrics();
-        await using var cellB = await StartCellAsync(
-            disk, lockProvider, cellId: "cell-maint-b",
-            sweepInterval: TimeSpan.FromHours(1), overdueGrace: TimeSpan.FromSeconds(1),
-            claimFence: fence, clock: clock, metrics: metrics, registerSweep: false, extraFlows: [flow]);
+        clock.Advance(TimeSpan.FromSeconds(90));
 
         var seenInDrain = 0;
         var orphanPrunedDuringDrain = false;
@@ -5443,7 +5444,7 @@ public class OverdueTimerTakeoverTests
                 else if (n == 3)
                 {
                     orphanPrunedDuringDrain = !fence.Contains("maint-orphan-claim");
-                    backfillFilledDuringDrain = fence.DueAtOf(backfillTargetId) is not null;
+                    backfillFilledDuringDrain = fence.DueAtOf(backfillTargetId!) is not null;
                 }
                 return Task.CompletedTask;
             },
@@ -5455,7 +5456,7 @@ public class OverdueTimerTakeoverTests
         try
         {
             await ElsaRuntimeHarness.UntilAsync(
-                () => Volatile.Read(ref seenInDrain) >= 3 && !fence.Contains("maint-orphan-claim") && fence.DueAtOf(backfillTargetId) is not null,
+                () => Volatile.Read(ref seenInDrain) >= 3 && !fence.Contains("maint-orphan-claim") && fence.DueAtOf(backfillTargetId!) is not null,
                 "periodic backfill and pruning to execute during continuous due-work drain",
                 TimeSpan.FromSeconds(5));
         }
@@ -6363,7 +6364,8 @@ public class OverdueTimerTakeoverTests
             readiness: sp.GetRequiredService<WorkflowSeedReadiness>(),
             flowState: sp.GetService<BrainFlowStoreState>(),
             instances: sp.GetService<IWorkflowInstanceStore>(),
-            seatErasureStore: sp.GetService<ISeatErasureStore>()), elsaRuntime.Lifetime));
+            seatErasureStore: sp.GetService<ISeatErasureStore>(),
+            time: sp.GetService<TimeProvider>()), elsaRuntime.Lifetime));
         services.AddErasedRunSkippingWorkflowResumer();
 
         services.AddSampleFlows();
@@ -6931,7 +6933,7 @@ public class OverdueTimerTakeoverTests
     public async Task Shared_lock_pool_admission_prevents_wide_tree_deadlock_and_preserves_live_request_reserve()
     {
         var clock = new MutableClock(new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero));
-        var retryFlow = RetryFlow("sample-pool-retry", pauseSeconds: 2);
+        var retryFlow = RetryFlow("sample-pool-retry", pauseSeconds: 300);
         var liveFlow = TwoStepFlow("sample-pool-live");
         var disk = new OverdueWaitRestartTests.Stores();
         // Enforce a strict pool cap of MinLockPoolSize (24): admission capacity = 17, reserve = 7 for live requests.
@@ -6991,7 +6993,7 @@ public class OverdueTimerTakeoverTests
             }, default))).Value!;
             paused.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>();
         }
-        clock.Advance(TimeSpan.FromSeconds(5));
+        clock.Advance(TimeSpan.FromSeconds(305));
 
         // 3. Create 5 live runs to advance concurrently alongside wide trees and sweep workers.
         var liveStarts = new List<(string RunId, InternalCellDirectiveResponse Dir)>();

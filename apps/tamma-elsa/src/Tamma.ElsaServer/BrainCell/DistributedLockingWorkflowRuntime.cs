@@ -293,7 +293,8 @@ public static class WorkflowInstanceLock
         Func<BrainRunDeferKind, T>? onRefused = null,
         TimeSpan? claimTimeout = null,
         IWorkflowInstanceStore? instances = null,
-        bool settlePendingReceipts = true)
+        bool settlePendingReceipts = true,
+        bool skipEngineCheckIfFinished = false)
     {
         var effectiveClaimTimeout = claimTimeout
             ?? brainCellOptions?.ClaimOperationTimeout
@@ -323,7 +324,7 @@ public static class WorkflowInstanceLock
 
                 if (preState is not null
                     && DistributedLockingWorkflowRuntime.CheckBrainRunEligibility(
-                        preState, brainCellOptions, readiness, checkReadiness, allowUnreadable) is { } deferKind)
+                        preState, brainCellOptions, readiness, checkReadiness, allowUnreadable, skipEngineCheckIfFinished) is { } deferKind)
                 {
                     if (onRefused is not null)
                         return (false, onRefused(deferKind));
@@ -352,7 +353,7 @@ public static class WorkflowInstanceLock
 
                 if (fresh is not null
                     && DistributedLockingWorkflowRuntime.CheckBrainRunEligibility(
-                        fresh, brainCellOptions, readiness, checkReadiness, allowUnreadable) is { } deferKind)
+                        fresh, brainCellOptions, readiness, checkReadiness, allowUnreadable, skipEngineCheckIfFinished) is { } deferKind)
                 {
                     if (onRefused is not null)
                         return onRefused(deferKind);
@@ -398,7 +399,7 @@ public static class WorkflowInstanceLock
                     }
 
                     if (DistributedLockingWorkflowRuntime.CheckBrainRunEligibility(
-                            fresh, brainCellOptions, readiness, checkReadiness, allowUnreadable) is { } postDeferKind)
+                            fresh, brainCellOptions, readiness, checkReadiness, allowUnreadable, skipEngineCheckIfFinished) is { } postDeferKind)
                     {
                         if (onRefused is not null)
                             return onRefused(postDeferKind);
@@ -487,6 +488,7 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
     private readonly BrainFlowStoreState? _flowState;
     private readonly IWorkflowInstanceStore? _instances;
     private readonly ISeatErasureStore? _seatErasureStore;
+    private readonly TimeProvider _time;
 
     public DistributedLockingWorkflowRuntime(
         IWorkflowRuntime inner,
@@ -501,7 +503,8 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
         WorkflowSeedReadiness? readiness = null,
         BrainFlowStoreState? flowState = null,
         IWorkflowInstanceStore? instances = null,
-        ISeatErasureStore? seatErasureStore = null)
+        ISeatErasureStore? seatErasureStore = null,
+        TimeProvider? time = null)
     {
         _inner = inner;
         _distributedLocks = distributedLocks;
@@ -518,6 +521,7 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
         _flowState = flowState;
         _instances = instances;
         _seatErasureStore = seatErasureStore;
+        _time = time ?? TimeProvider.System;
     }
 
     /// <summary>
@@ -540,7 +544,8 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
         BrainCellOptions? options,
         WorkflowSeedReadiness? readiness,
         bool checkReadiness = true,
-        bool allowUnreadable = false)
+        bool allowUnreadable = false,
+        bool skipEngineCheckIfFinished = false)
     {
         if (options is not { Enabled: true })
             return null;
@@ -548,7 +553,8 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
             return null;
         if (!ElsaBrainCellBridgeService.IsRunOf(state, options.Pool))
             return BrainRunDeferKind.Ineligible;
-        if (ElsaBrainCellBridgeService.RequiresEngineOf(state) > BrainEngine.ApiVersion)
+        if (!(skipEngineCheckIfFinished && state.Status == WorkflowStatus.Finished && !ElsaBrainCellBridgeService.IsHalfCancelled(state))
+            && ElsaBrainCellBridgeService.RequiresEngineOf(state) > BrainEngine.ApiVersion)
             return BrainRunDeferKind.Ineligible;
         if (!allowUnreadable && ElsaBrainCellBridgeService.CheckUnreadablePending(state) is not null)
             return BrainRunDeferKind.Ineligible;
@@ -662,7 +668,7 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
         => new DistributedLockingWorkflowClient(
             inner, _inner, _distributedLocks, _localLocks, _lockTimeout,
             _workflowScheduler, _timeoutRescheduleDelay, _logger, _claimFence,
-            _brainCellOptions, _readiness, _flowState, _instances, _seatErasureStore);
+            _brainCellOptions, _readiness, _flowState, _instances, _seatErasureStore, _time);
 
     public Task<CanStartWorkflowResult> CanStartWorkflowAsync(string definitionId, StartWorkflowRuntimeParams? options = null)
         => _inner.CanStartWorkflowAsync(definitionId, options);
@@ -908,6 +914,7 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
     private readonly BrainFlowStoreState? _flowState;
     private readonly IWorkflowInstanceStore? _instances;
     private readonly ISeatErasureStore? _seatErasureStore;
+    private readonly TimeProvider _time;
 
     public DistributedLockingWorkflowClient(
         IWorkflowClient inner,
@@ -923,7 +930,8 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
         WorkflowSeedReadiness? readiness = null,
         BrainFlowStoreState? flowState = null,
         IWorkflowInstanceStore? instances = null,
-        ISeatErasureStore? seatErasureStore = null)
+        ISeatErasureStore? seatErasureStore = null,
+        TimeProvider? time = null)
     {
         _inner = inner;
         _innerRuntime = innerRuntime;
@@ -939,6 +947,7 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
         _flowState = flowState;
         _instances = instances;
         _seatErasureStore = seatErasureStore;
+        _time = time ?? TimeProvider.System;
     }
 
     public string WorkflowInstanceId => _inner.WorkflowInstanceId;
@@ -1032,7 +1041,7 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
         }
         catch (Exception ex) when (ex is WorkflowInstanceLockBusyException or TimeoutException && hasBookmark && _workflowScheduler is not null)
         {
-            var retryAt = DateTimeOffset.UtcNow + _timeoutRescheduleDelay;
+            var retryAt = _time.GetUtcNow() + _timeoutRescheduleDelay;
             var taskName = $"tamma-lock-retry:{WorkflowInstanceId}:{request!.BookmarkId}";
             _logger?.LogWarning(
                 ex,

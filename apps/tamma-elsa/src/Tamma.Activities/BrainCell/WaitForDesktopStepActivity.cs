@@ -1275,6 +1275,16 @@ public class WaitForDesktopStepActivity : Activity
         DesktopEventLedger.AnchorTurn(context);
         context.WorkflowExecutionContext.Properties[DesktopStepMailbox.DirectiveProperty] =
             DesktopStepMailbox.Serialize(directive);
+        if (directive.Kind == DesktopDirectiveKinds.Execute
+            && !string.IsNullOrEmpty(directive.BookmarkId)
+            && string.Equals(ReadString(context.WorkflowInput, DesktopStepMailbox.InputSettlingStoredReceipt), "true", StringComparison.Ordinal))
+        {
+            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.UnissuedExecuteBookmarkProperty] = directive.BookmarkId;
+        }
+        else
+        {
+            context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.UnissuedExecuteBookmarkProperty);
+        }
     }
 
     private static string? ReadString(IDictionary<string, object>? input, string key)
