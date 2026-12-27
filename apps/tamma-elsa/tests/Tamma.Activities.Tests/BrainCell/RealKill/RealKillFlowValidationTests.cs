@@ -729,5 +729,30 @@ public class RealKillFlowValidationTests
                 new Dictionary<string, string>(StringComparer.Ordinal) { [BrainFlowStoreOptions.TestKeyId] = wrongPub }))
             .Should().Throw<BrainFlowRefusedException>()
             .Which.Reason.Should().Be(BrainFlowReasons.BadSignature);
+
+        // Verify the flow list carrying both sample-task-inner@1.0.0 and @1.1.0 passes subflow checks.
+        var listWithV110 = PostgresKillHarness.BuildFlowListWithInnerV110(files);
+        var (usableV110, refusedV110) = BrainFlowSubflows.Check(listWithV110, CellPool.Desktop);
+        refusedV110.SelectMany(r => r.Problems.Select(p => $"{r.File.Key}: {p.Rule}: {p.Detail}")).Should().BeEmpty();
+        usableV110.Where(f => f.FlowId == PostgresKillHarness.SampleTaskInnerFlowId)
+            .Select(f => f.Version.ToString())
+            .Should().BeEquivalentTo(new[] { "1.0.0", "1.1.0" });
+
+        // Verify a held index.json request that exceeds the client deadline fails with a message naming the timeout.
+        using var timedGate = relay.HoldNextIndexFetch();
+        using var shortDeadlineStore = new RelayBrainFlowObjectStore(
+            new BrainFlowStoreOptions
+            {
+                RelayUrl = new Uri(relay.RelayUrl),
+                RelayKeyId = relay.RelayKeyId,
+                RelayKey = relay.RelayKey,
+            },
+            deadline: TimeSpan.FromMilliseconds(200));
+        await FluentActions.Awaiting(() => shortDeadlineStore.GetAsync("production/index.json", 1024 * 1024, default))
+            .Should().ThrowAsync<BrainFlowRefusedException>();
+        await timedGate.WaitForServerFetchAsync(TimeSpan.FromSeconds(5));
+        (await FluentActions.Awaiting(() => timedGate.ReleaseAndWaitServedAsync(TimeSpan.FromSeconds(5)))
+            .Should().ThrowAsync<TimeoutException>())
+            .Which.Message.Should().Contain("45s").And.Contain("index.json");
     }
 }

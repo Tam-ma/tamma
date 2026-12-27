@@ -528,7 +528,7 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         }
         """;
         list.Add(MakeCatalogFlow(SampleTaskFlowId, sampleTaskSpec));
-        list.Add(MakeCatalogFlow(SampleTaskInnerFlowId, sampleTaskSpec, subflowContract: noInputsContract));
+        list.Add(MakeCatalogFlow(SampleTaskInnerFlowId, sampleTaskSpec, subflowContract: noInputsContract, flowVersion: "1.0.0", elsaVersion: 1));
 
         var sampleOuterSpec = $$"""
         {
@@ -540,7 +540,7 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
               "role": "developer",
               "kind": "work",
               "max_retries": 0,
-              "sub_flow": { "workflow_id": "{{SampleTaskInnerFlowId}}", "version": "1.0.0", "inputs": {} },
+              "sub_flow": { "workflow_id": "{{SampleTaskInnerFlowId}}", "version": "^1.0.0", "inputs": {} },
               "routes": { "completed": "next", "escalated": "escalate", "halted": "halt" }
             },
             { "stage_id": "outer_last", "title": "Outer last", "role": "developer", "kind": "work", "max_retries": 0 }
@@ -556,6 +556,61 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         });
 
         return SampleSubFlows.WithEngines(list);
+    }
+
+    /// <summary>
+    /// Builds <c>sample-task-inner@1.1.0</c> with a distinct step sequence (<c>task_v2_first</c> -&gt;
+    /// <c>task_v2_extra</c> -&gt; <c>task_v2_last</c>) and SHA-256 alongside <c>1.0.0</c>.
+    /// </summary>
+    public static BrainFlowFile BuildSampleTaskInnerV110()
+    {
+        const string noInputsContract = """
+        {
+          "inputs": [],
+          "outputs": [
+            { "name": "status", "meaning": "Result.", "codes": ["done"] }
+          ]
+        }
+        """;
+        const string v110Spec = """
+        {
+          "stages": [
+            { "stage_id": "task_v2_first", "title": "First task step v2", "role": "developer", "kind": "work", "max_retries": 0 },
+            { "stage_id": "task_v2_extra", "title": "Extra task step v2", "role": "developer", "kind": "work", "max_retries": 0 },
+            { "stage_id": "task_v2_last", "title": "Last task step v2", "role": "developer", "kind": "work", "max_retries": 0 }
+          ]
+        }
+        """;
+        return MakeCatalogFlow(SampleTaskInnerFlowId, v110Spec, subflowContract: noInputsContract, flowVersion: "1.1.0", elsaVersion: 2);
+    }
+
+    /// <summary>
+    /// Returns a flow list containing both <c>sample-task-inner@1.0.0</c> and <c>sample-task-inner@1.1.0</c>
+    /// (making <c>1.1.0</c> active) and updating <c>sample-outer@1.0.0</c>'s index <c>calls</c> pin for
+    /// its <c>^1.0.0</c> range to <c>1.1.0</c>, while keeping <c>sample-outer@1.0.0</c>'s file bytes unchanged.
+    /// </summary>
+    public static BrainFlowFile[] BuildFlowListWithInnerV110(IReadOnlyList<BrainFlowFile> baseFlows)
+    {
+        var updated = new List<BrainFlowFile>(baseFlows.Count + 1);
+        foreach (var file in baseFlows)
+        {
+            if (file.FlowId == SampleOuterFlowId)
+            {
+                updated.Add(file with
+                {
+                    Calls = new Dictionary<string, FlowSemVer>(StringComparer.Ordinal)
+                    {
+                        [SampleTaskInnerFlowId] = FlowSemVer.Parse("1.1.0"),
+                    },
+                });
+            }
+            else
+            {
+                updated.Add(file);
+            }
+        }
+        updated.Add(BuildSampleTaskInnerV110());
+        return SampleSubFlows.WithEngines(updated);
     }
 
     private static BrainFlowFile SanitizeInitSafetyInputs(BrainFlowFile file)
@@ -579,12 +634,17 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         return changed ? BrainFlowCatalog.Parse(root.ToJsonString()) with { Calls = file.Calls } : file;
     }
 
-    private static BrainFlowFile MakeCatalogFlow(string id, string specJson, string? subflowContract = null)
+    private static BrainFlowFile MakeCatalogFlow(
+        string id,
+        string specJson,
+        string? subflowContract = null,
+        string flowVersion = "1.0.0",
+        int elsaVersion = 1)
     {
         var spec = JsonSerializer.Deserialize<CatalogFlowSpec>(specJson)
             ?? throw new InvalidOperationException($"Invalid spec for {id}");
         var json = JsonNode.Parse(CatalogFlowPolicy.BuildFlowDefinitionJson(
-            id, id, new[] { "desktop", "saas" }, spec, "1.0.0"))!.AsObject();
+            id, id, new[] { "desktop", "saas" }, spec, flowVersion, elsaVersion))!.AsObject();
         if (subflowContract is not null)
             json["customProperties"]!["tamma:subflow"] = JsonNode.Parse(subflowContract);
         return BrainFlowCatalog.Parse(json.ToJsonString());

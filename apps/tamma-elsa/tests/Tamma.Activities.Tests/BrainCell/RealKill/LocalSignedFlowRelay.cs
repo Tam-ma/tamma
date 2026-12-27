@@ -80,10 +80,11 @@ internal sealed class LocalSignedFlowRelay : IAsyncDisposable
 
             Interlocked.Increment(ref self._verifiedRequests);
 
+            IndexFetchGate? gate = null;
             if (key.EndsWith("/index.json", StringComparison.Ordinal))
             {
                 Interlocked.Increment(ref self._verifiedIndexRequests);
-                var gate = Interlocked.Exchange(ref self._nextIndexGate, null);
+                gate = Interlocked.Exchange(ref self._nextIndexGate, null);
                 if (gate is not null)
                 {
                     gate.MarkArrived();
@@ -93,6 +94,7 @@ internal sealed class LocalSignedFlowRelay : IAsyncDisposable
                     }
                     catch (OperationCanceledException)
                     {
+                        gate.MarkAborted();
                         return;
                     }
                 }
@@ -101,13 +103,23 @@ internal sealed class LocalSignedFlowRelay : IAsyncDisposable
             if (!self._objects.TryGetValue(key, out var bytes))
             {
                 http.Response.StatusCode = StatusCodes.Status404NotFound;
+                gate?.MarkServed();
                 return;
             }
 
-            http.Response.StatusCode = StatusCodes.Status200OK;
-            http.Response.ContentType = "application/json";
-            http.Response.ContentLength = bytes.Length;
-            await http.Response.Body.WriteAsync(bytes, http.RequestAborted).ConfigureAwait(false);
+            try
+            {
+                http.Response.StatusCode = StatusCodes.Status200OK;
+                http.Response.ContentType = "application/json";
+                http.Response.ContentLength = bytes.Length;
+                await http.Response.Body.WriteAsync(bytes, http.RequestAborted).ConfigureAwait(false);
+                await http.Response.Body.FlushAsync(http.RequestAborted).ConfigureAwait(false);
+                gate?.MarkServed();
+            }
+            catch (OperationCanceledException)
+            {
+                gate?.MarkAborted();
+            }
         });
 
         await app.StartAsync().ConfigureAwait(false);
@@ -264,8 +276,23 @@ internal sealed class LocalSignedFlowRelay : IAsyncDisposable
     {
         private readonly TaskCompletionSource _arrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<bool> _outcome = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private long _arrivedAtTicks;
+        private long _abortedAtTicks;
 
-        internal void MarkArrived() => _arrived.TrySetResult();
+        internal void MarkArrived()
+        {
+            Interlocked.CompareExchange(ref _arrivedAtTicks, DateTimeOffset.UtcNow.UtcTicks, 0);
+            _arrived.TrySetResult();
+        }
+
+        internal void MarkServed() => _outcome.TrySetResult(true);
+
+        internal void MarkAborted()
+        {
+            Interlocked.CompareExchange(ref _abortedAtTicks, DateTimeOffset.UtcNow.UtcTicks, 0);
+            _outcome.TrySetResult(false);
+        }
 
         public Task WaitForServerFetchAsync(TimeSpan? timeout = null)
             => _arrived.Task.WaitAsync(timeout ?? TimeSpan.FromSeconds(30));
@@ -274,6 +301,26 @@ internal sealed class LocalSignedFlowRelay : IAsyncDisposable
             => _released.Task.WaitAsync(ct);
 
         public void Release() => _released.TrySetResult();
+
+        /// <summary>
+        /// Releases the held <c>index.json</c> request and verifies it was actually served before the
+        /// client's per-object deadline cancelled it (45 s in <see cref="RelayBrainFlowObjectStore"/>).
+        /// </summary>
+        public async Task ReleaseAndWaitServedAsync(TimeSpan? timeout = null)
+        {
+            Release();
+            var served = await _outcome.Task.WaitAsync(timeout ?? TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+            if (!served)
+            {
+                var arrivedTicks = Volatile.Read(ref _arrivedAtTicks);
+                var abortedTicks = Volatile.Read(ref _abortedAtTicks);
+                var heldFor = arrivedTicks > 0 && abortedTicks >= arrivedTicks
+                    ? TimeSpan.FromTicks(abortedTicks - arrivedTicks)
+                    : TimeSpan.Zero;
+                throw new TimeoutException(
+                    $"Held flow-relay index.json request timed out and was aborted by the client after {heldFor.TotalSeconds:F1}s before the response could be served (RelayBrainFlowObjectStore per-object deadline is 45s).");
+            }
+        }
 
         public void Dispose() => Release();
     }
