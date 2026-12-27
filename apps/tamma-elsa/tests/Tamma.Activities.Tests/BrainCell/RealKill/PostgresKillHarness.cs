@@ -1885,9 +1885,10 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
     /// Proves genuine lock overlap in PostgreSQL for <paramref name="targetInstanceId"/>: observes
     /// <paramref name="holderServer"/> holding <paramref name="targetInstanceId"/>'s advisory lock
     /// on its own lock connection (<c>application_name</c>), optionally a distinct backend holding
-    /// <paramref name="parentInstanceId"/>'s advisory lock, and a fresh <c>pg_try_advisory_lock</c>
-    /// attempt by <paramref name="waiterServer"/>'s lock connection for that exact lock key with
-    /// <c>query_start &gt;= sinceUtc</c>.
+    /// <paramref name="parentInstanceId"/>'s advisory lock, no other advisory lock granted in the
+    /// test database, and an <c>idle</c> backend on <paramref name="waiterServer"/>'s lock pool
+    /// whose completed <c>pg_try_advisory_lock</c> query (<c>query_start &gt;= sinceUtc</c>) holds
+    /// no granted advisory lock (i.e. returned <c>false</c> against the only held lock).
     /// </summary>
     public static async Task WaitUntilCompetingLockAttemptObservedAsync(
         string connStr,
@@ -1960,6 +1961,7 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
                         AND a.pid <> th.pid
                         AND a.pid <> ph.pid
                         AND a.application_name = @waiterApp
+                        AND a.state = 'idle'
                         AND a.query LIKE @keyPattern
                         AND a.query_start >= @since
                         AND NOT EXISTS (
@@ -1968,6 +1970,15 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
                               AND gl.database = db.oid
                               AND gl.pid = a.pid
                               AND gl.granted = TRUE
+                        )
+                        AND NOT EXISTS (
+                            SELECT 1 FROM pg_locks ol, db
+                            WHERE ol.locktype = 'advisory'
+                              AND ol.database = db.oid
+                              AND ol.objsubid = 1
+                              AND ol.granted = TRUE
+                              AND NOT (ol.classid = @targetHi::bigint::oid AND ol.objid = @targetLo::bigint::oid)
+                              AND NOT (ol.classid = @parentHi::bigint::oid AND ol.objid = @parentLo::bigint::oid)
                         )
                   );
                   """
@@ -1991,6 +2002,7 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
                       WHERE a.datname = current_database()
                         AND a.pid <> th.pid
                         AND a.application_name = @waiterApp
+                        AND a.state = 'idle'
                         AND a.query LIKE @keyPattern
                         AND a.query_start >= @since
                         AND NOT EXISTS (
@@ -1999,6 +2011,14 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
                               AND gl.database = db.oid
                               AND gl.pid = a.pid
                               AND gl.granted = TRUE
+                        )
+                        AND NOT EXISTS (
+                            SELECT 1 FROM pg_locks ol, db
+                            WHERE ol.locktype = 'advisory'
+                              AND ol.database = db.oid
+                              AND ol.objsubid = 1
+                              AND ol.granted = TRUE
+                              AND NOT (ol.classid = @targetHi::bigint::oid AND ol.objid = @targetLo::bigint::oid)
                         )
                   );
                   """;

@@ -147,6 +147,34 @@ public sealed class BrainCellLockCheckTests
         (await ExpireAsync()).Should().BeFalse("under-lock root recheck must leave newer-engine roots open");
         (await LoadAsync(cell, r.ElsaInstanceId))!.Status.Should().Be(WorkflowStatus.Running);
         (await LoadAsync(cell, child.ElsaInstanceId))!.Status.Should().Be(WorkflowStatus.Running);
+
+        // Post-lock root UpdatedAt >= idleBefore recheck: calling ExpireParkedRunAsync directly on a fresh root returns false.
+        var fresh = await StartAsync(cell, "lk-single", "run-lk-fresh");
+        using (var sc = cell.Services.CreateScope())
+        {
+            var bridge = (ElsaBrainCellBridgeService)sc.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            (await bridge.ExpireParkedRunAsync(fresh.ElsaInstanceId, idleBefore, default))
+                .Should().BeFalse("under-lock root UpdatedAt >= idleBefore recheck must spare a fresh root");
+        }
+        (await LoadAsync(cell, fresh.ElsaInstanceId))!.Status.Should().Be(WorkflowStatus.Running);
+
+        // Post-lock IsAtClientStep / IsOpenEndedWait recheck: calling ExpireParkedRunAsync directly on an old waiting root returns false.
+        await AgeAsync(cell, fresh.ElsaInstanceId, Now.AddHours(-52));
+        using (var sc = cell.Services.CreateScope())
+        {
+            var store = sc.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var fInst = (await store.FindAsync(new WorkflowInstanceFilter { Id = fresh.ElsaInstanceId }))!;
+            fInst.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty] = DesktopStepMailbox.Serialize(new DesktopStepDirective
+            {
+                Kind = DesktopDirectiveKinds.AwaitHuman, StageId = "work", WaitId = "w-lk-1", WaitKind = "decision",
+                BookmarkId = fresh.BookmarkToken, ExpiresAtMs = null,
+            });
+            await store.SaveAsync(fInst);
+            var bridge = (ElsaBrainCellBridgeService)sc.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            (await bridge.ExpireParkedRunAsync(fresh.ElsaInstanceId, idleBefore, default))
+                .Should().BeFalse("under-lock IsAtClientStep/IsOpenEndedWait recheck must spare a root waiting on a person");
+        }
+        (await LoadAsync(cell, fresh.ElsaInstanceId))!.Status.Should().Be(WorkflowStatus.Running);
     }
 
     [Test]
@@ -187,6 +215,31 @@ public sealed class BrainCellLockCheckTests
         busyChild.StatusCode.Should().Be(503);
         (await LoadAsync(cell, r.ElsaInstanceId))!.Status.Should().Be(WorkflowStatus.Running);
         (await LoadAsync(cell, child.ElsaInstanceId))!.Status.Should().Be(WorkflowStatus.Running);
+
+        // Child is at AwaitHuman AND its lock is held -> WithTreeLockedAsync must acquire child locks BEFORE
+        // HasOpenEndedWaitBelowAsync (returning 503, not 409 awaiting_human).
+        using (var sc = cell.Services.CreateScope())
+        {
+            var store = sc.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var cInst = (await store.FindAsync(new WorkflowInstanceFilter { Id = child.ElsaInstanceId }))!;
+            var origDir = cInst.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty];
+            cInst.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty] = DesktopStepMailbox.Serialize(new DesktopStepDirective
+            {
+                Kind = DesktopDirectiveKinds.AwaitHuman, StageId = "leaf_work", WaitId = "w-ce-1", WaitKind = "decision",
+                BookmarkId = child.BookmarkToken, ExpiresAtMs = null,
+            });
+            await store.SaveAsync(cInst);
+            var busyWaitingChild = await cell.Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+            {
+                RunId = "run-lk-ce1", Caller = Caller(CellPool.Desktop), ElsaInstanceId = r.ElsaInstanceId,
+                BookmarkToken = sp.BookmarkToken, ResumeState = ResumeState.Interrupted, Expired = true, Capabilities = Caps(),
+            }, default));
+            busyWaitingChild.Ok.Should().BeFalse();
+            busyWaitingChild.StatusCode.Should().Be(503,
+                "WithTreeLockedAsync must acquire child locks before HasOpenEndedWaitBelowAsync");
+            cInst.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty] = origDir;
+            await store.SaveAsync(cInst);
+        }
         locks.Clear();
 
         // 2. Parent bookmark already deleted (CanClaimOrReplayBookmarkAsync fails) -> child stays Running!

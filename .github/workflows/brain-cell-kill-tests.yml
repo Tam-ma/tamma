@@ -89,7 +89,7 @@ jobs:
             expected_count: 9
           - suite: nested-subflow
             filter: TestCategory=RealKillNestedSubFlow
-            expected_count: 7
+            expected_count: 6
           - suite: nested-scripts-a
             filter: TestCategory=RealKillNestedScriptsA
             expected_count: 8
@@ -249,7 +249,7 @@ jobs:
             "triage=7"
             "catalog-basic=7"
             "catalog-fanout=9"
-            "nested-subflow=7"
+            "nested-subflow=6"
             "nested-scripts-a=8"
             "nested-scripts-b=8"
             "upgrade-gate=4"

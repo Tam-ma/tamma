@@ -132,11 +132,11 @@ public sealed class IdleRulesComparisonTests
         controlConfirmed.Should().Contain("equal_timestamps/idle_sweep");
         controlConfirmed.Should().Contain("person_cancel_below_finished_subtask/person_cancel");
 
+        violations.Should().BeEmpty(string.Join(Environment.NewLine, violations));
+
         boundaryDiffs.Select(d => d.State).Distinct(StringComparer.Ordinal)
             .Should().BeEquivalentTo(new[] { "engine_28_boundary", "engine_29_boundary" },
                 "only the declared engine > 27 boundary states may differ from 7b9904a13");
-
-        violations.Should().BeEmpty(string.Join(Environment.NewLine, violations));
     }
 
     [Test]
