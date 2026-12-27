@@ -76,6 +76,9 @@ public class RealKillFlowValidationTests
             PostgresKillHarness.SampleMainFlowId,
             PostgresKillHarness.SamplePartFlowId,
             PostgresKillHarness.SampleTurnFlowId,
+            PostgresKillHarness.SampleTaskFlowId,
+            PostgresKillHarness.SampleTaskInnerFlowId,
+            PostgresKillHarness.SampleOuterFlowId,
         });
     }
 

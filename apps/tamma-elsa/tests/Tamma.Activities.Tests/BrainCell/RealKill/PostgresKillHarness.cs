@@ -54,6 +54,9 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
     public const string SampleMainFlowId = "sample-main";
     public const string SamplePartFlowId = "sample-part";
     public const string SampleTurnFlowId = "sample-turn";
+    public const string SampleTaskFlowId = "sample-task";
+    public const string SampleTaskInnerFlowId = "sample-task-inner";
+    public const string SampleOuterFlowId = "sample-outer";
 
     private const int TriggerAdvisoryClassId = 71916;
     private static int s_nextTrapObjId = 1000;
@@ -112,6 +115,52 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
             await using (var seedServer = RealCellServerProcess.Start(tplConnStr, key, resumeUnclaimed: true, cellId: "rk-tpl-seed"))
             {
                 await seedServer.WaitReadyAsync(TimeSpan.FromSeconds(90)).ConfigureAwait(false);
+                await seedServer.SigTermAsync().ConfigureAwait(false);
+            }
+
+            await TerminateAllConnectionsToDatabaseAsync(adminConnStr, templateDbName).ConfigureAwait(false);
+            return new PostgresKillHarness(adminConnStr, templateDbName);
+        }
+        catch
+        {
+            await DropDatabaseQuietlyAsync(adminConnStr, templateDbName).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Creates a template database seeded through the real signed flow relay path
+    /// (<see cref="LocalSignedFlowRelay"/>), so the real <c>Tamma.ElsaServer</c> binary verifies,
+    /// seeds, and persists the initial signed flow list itself.
+    /// </summary>
+    public static async Task<PostgresKillHarness> CreateTestStoreTemplateAsync(
+        LocalSignedFlowRelay relay, string testStoreServerDllPath, long expectedInitialSeq = 1)
+    {
+        var adminConnStr = RequireAdminConnectionString();
+        var templateDbName = $"tamma_rk_st_{Guid.NewGuid():N}"[..24];
+        var tplConnStr = WithDatabase(adminConnStr, templateDbName);
+
+        await using (var admin = new NpgsqlConnection(adminConnStr))
+        {
+            await admin.OpenAsync().ConfigureAwait(false);
+            await ExecAsync(admin, $"CREATE DATABASE \"{templateDbName}\";").ConfigureAwait(false);
+        }
+
+        try
+        {
+            var key = RealCellServerProcess.CreateTestCellKey();
+            var storeConfig = relay.CreateConfig(testStoreServerDllPath);
+
+            await using (var seedServer = RealCellServerProcess.Start(
+                tplConnStr, key, resumeUnclaimed: true, cellId: "rk-tpl-store", flowStore: storeConfig))
+            {
+                await seedServer.WaitBasicHealthAsync(TimeSpan.FromSeconds(90)).ConfigureAwait(false);
+                await WaitForElsaTablesAsync(tplConnStr, TimeSpan.FromSeconds(60)).ConfigureAwait(false);
+                await seedServer.WaitReadyAsync(TimeSpan.FromSeconds(90)).ConfigureAwait(false);
+                using var client = new SignedBridgeHttpClient(seedServer);
+                var health = await client.GetHealthAsync().ConfigureAwait(false);
+                health.FlowsSeq.Should().Be(expectedInitialSeq, "template server should seed the initial signed flow list");
+                health.FlowsLastFailure.Should().BeNull();
                 await seedServer.SigTermAsync().ConfigureAwait(false);
             }
 
@@ -465,6 +514,44 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
             Calls = new Dictionary<string, FlowSemVer>(StringComparer.Ordinal)
             {
                 [SamplePartFlowId] = FlowSemVer.Parse("1.0.0"),
+            },
+        });
+
+        // Neutral sample flows for nested flow-list tests: sample-task (client-startable),
+        // sample-task-inner (same steps, subflow-only), and sample-outer (first step -> inner -> last step).
+        const string sampleTaskSpec = """
+        {
+          "stages": [
+            { "stage_id": "task_first", "title": "First task step", "role": "developer", "kind": "work", "max_retries": 0 },
+            { "stage_id": "task_second", "title": "Second task step", "role": "developer", "kind": "work", "max_retries": 0 }
+          ]
+        }
+        """;
+        list.Add(MakeCatalogFlow(SampleTaskFlowId, sampleTaskSpec));
+        list.Add(MakeCatalogFlow(SampleTaskInnerFlowId, sampleTaskSpec, subflowContract: noInputsContract));
+
+        var sampleOuterSpec = $$"""
+        {
+          "stages": [
+            { "stage_id": "outer_first", "title": "Outer first", "role": "developer", "kind": "work", "max_retries": 0 },
+            {
+              "stage_id": "run_inner",
+              "title": "Run inner",
+              "role": "developer",
+              "kind": "work",
+              "max_retries": 0,
+              "sub_flow": { "workflow_id": "{{SampleTaskInnerFlowId}}", "version": "1.0.0", "inputs": {} },
+              "routes": { "completed": "next", "escalated": "escalate", "halted": "halt" }
+            },
+            { "stage_id": "outer_last", "title": "Outer last", "role": "developer", "kind": "work", "max_retries": 0 }
+          ]
+        }
+        """;
+        list.Add(MakeCatalogFlow(SampleOuterFlowId, sampleOuterSpec) with
+        {
+            Calls = new Dictionary<string, FlowSemVer>(StringComparer.Ordinal)
+            {
+                [SampleTaskInnerFlowId] = FlowSemVer.Parse("1.0.0"),
             },
         });
 
@@ -839,6 +926,80 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         string SubStatus,
         DateTimeOffset CreatedAt,
         DesktopStepDirective? Directive);
+
+    public sealed record PinnedSubflowSnapshot(
+        string? Version,
+        string DefinitionVersionId,
+        string? Sha256);
+
+    public sealed record InstanceFlowMetadata(
+        string Id,
+        string DefinitionId,
+        string DefinitionVersionId,
+        string? ParentInstanceId,
+        string? FlowVersion,
+        string? FlowSha256,
+        IReadOnlyDictionary<string, PinnedSubflowSnapshot> PinnedSubflows);
+
+    public static async Task<InstanceFlowMetadata?> GetInstanceFlowMetadataAsync(string connStr, string instanceId)
+    {
+        await using var conn = new NpgsqlConnection(connStr);
+        await conn.OpenAsync().ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand("""
+            SELECT "DefinitionId", "DefinitionVersionId", "ParentWorkflowInstanceId", "Data"
+            FROM "Elsa"."WorkflowInstances"
+            WHERE "Id" = @id;
+            """, conn);
+        cmd.Parameters.AddWithValue("id", instanceId);
+        await using var r = await cmd.ExecuteReaderAsync().ConfigureAwait(false);
+        if (!await r.ReadAsync().ConfigureAwait(false))
+            return null;
+
+        var defId = r.GetString(0);
+        var defVerId = r.GetString(1);
+        var parentId = r.IsDBNull(2) ? null : r.GetString(2);
+        var data = r.IsDBNull(3) ? null : r.GetString(3);
+
+        string? flowVersion = null;
+        string? flowSha256 = null;
+        var pinned = new Dictionary<string, PinnedSubflowSnapshot>(StringComparer.Ordinal);
+
+        if (!string.IsNullOrWhiteSpace(data))
+        {
+            using var doc = JsonDocument.Parse(data);
+            if (doc.RootElement.TryGetProperty("properties", out var props) && props.ValueKind == JsonValueKind.Object)
+            {
+                if (props.TryGetProperty(DesktopStepMailbox.FlowVersionProperty, out var fvEl))
+                    flowVersion = ExtractJsonString(fvEl);
+                if (props.TryGetProperty(ElsaBrainCellBridgeService.PropFlowSha256, out var shaEl))
+                    flowSha256 = ExtractJsonString(shaEl);
+                if (props.TryGetProperty(ElsaBrainCellBridgeService.PropSubflows, out var subEl)
+                    && ExtractJsonString(subEl) is { Length: > 0 } subJson)
+                {
+                    using var subDoc = JsonDocument.Parse(subJson);
+                    if (subDoc.RootElement.ValueKind == JsonValueKind.Object)
+                    {
+                        foreach (var entry in subDoc.RootElement.EnumerateObject())
+                        {
+                            if (entry.Value.ValueKind != JsonValueKind.Object) continue;
+                            var ver = entry.Value.TryGetProperty("version", out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+                            var dvi = entry.Value.TryGetProperty("definition_version_id", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString()! : string.Empty;
+                            var sha = entry.Value.TryGetProperty("sha256", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString() : null;
+                            pinned[entry.Name] = new PinnedSubflowSnapshot(ver, dvi, sha);
+                        }
+                    }
+                }
+            }
+        }
+
+        return new InstanceFlowMetadata(instanceId, defId, defVerId, parentId, flowVersion, flowSha256, pinned);
+
+        static string? ExtractJsonString(JsonElement el)
+            => el.ValueKind == JsonValueKind.String ? el.GetString()
+                : el.ValueKind == JsonValueKind.Object && el.TryGetProperty("_value", out var inner) && inner.ValueKind == JsonValueKind.String ? inner.GetString()
+                : el.ValueKind == JsonValueKind.Object && el.TryGetProperty("value", out var inner2) && inner2.ValueKind == JsonValueKind.String ? inner2.GetString()
+                : null;
+    }
 
     public static async Task<InstanceRowSnapshot?> GetInstanceSnapshotAsync(string connStr, string instanceId)
     {
