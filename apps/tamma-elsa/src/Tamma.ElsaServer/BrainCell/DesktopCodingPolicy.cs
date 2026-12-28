@@ -773,12 +773,12 @@ public static partial class DesktopCodingPolicy
             + ((s.FailureNotes is null || s.LastNotesBy is not null) && s.LastNotes is { Length: > 0 } notes ? (s.LastNotesBy is { } by ? $"Answer from the {DesktopAuthors.Name(by)}:\n" : "Last failure notes:\n") + notes + "\n\n" : string.Empty);
         var child = new IssueContext
         {
-            Title = Truncate($"Debug: {issue.Title}", 256),
-            Summary = Truncate(prefix + issue.Summary, 4_000),
+            Title = Truncate(DesktopRequest.Titled("Debug", issue), 256),
+            Summary = Truncate(prefix + DesktopRequest.TextOf(issue), 4_000),
             Labels = issue.Labels,
             Language = issue.Language,
             Assumptions = issue.Assumptions,
-            OriginalRequest = issue.OriginalRequest ?? issue.Summary,
+            OriginalRequest = issue.OriginalRequest ?? (string.IsNullOrWhiteSpace(issue.Summary) ? null : issue.Summary),
             CommitSentBack = s.CommitSentBack,
         };
         return JsonSerializer.Serialize(
@@ -1877,7 +1877,7 @@ public static partial class DesktopCodingPolicy
             ? $"{l.Rounds.ToString(CultureInfo.InvariantCulture)} self-review fix round(s), then a different approach on the frontier tier; last result: {DesktopReviewProgress.Explain(l)}."
             : null;
         var filing = DesktopFileIssue.Plan(WorkflowId, "self-review", settle, d.Kind, d.When, d.By, d.SuggestedFix,
-            DesktopCyclePolicy.ParseIssue(s.IssueJson).Title, tried);
+            DesktopRequest.TitleOf(DesktopCyclePolicy.ParseIssue(s.IssueJson)), tried);
         return s.IsAtLeastV2 && s.FileIssueSupported
             ? Go(deferred with { Filing = filing, DeferMessage = message }, FileIssue)
             : FinishFiling(deferred with { Filing = DesktopFileIssue.NotFiledAs(filing, DesktopFileIssue.Unsupported), DeferMessage = message });
@@ -2303,8 +2303,7 @@ public static partial class DesktopCodingPolicy
             sb.Append('\n');
         }
 
-        sb.Append("## Task\n\n**").Append(Truncate(issue.Title, 256)).Append("**\n\n");
-        if (!string.IsNullOrWhiteSpace(issue.Summary)) sb.Append(Truncate(issue.Summary, 4_000)).Append("\n\n");
+        sb.Append("## Task\n\n").Append(DesktopRequest.Section(issue));
         if (issue.Labels.Count > 0) sb.Append("Labels: ").Append(string.Join(", ", issue.Labels.Take(16))).Append('\n');
         if (!string.IsNullOrWhiteSpace(issue.Language)) sb.Append("Language: ").Append(issue.Language).Append('\n');
 

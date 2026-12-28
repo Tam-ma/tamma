@@ -277,7 +277,13 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
         var ct = options?.CancellationToken ?? CancellationToken.None;
         return WorkflowInstanceLock.RunAsync(
             _distributedLocks, _localLocks, WorkflowInstanceLock.KeyForInstance(workflowInstanceId), _lockTimeout, ct,
-            () => _inner.ResumeWorkflowAsync(workflowInstanceId, options), _claimFence);
+            async () =>
+            {
+                var client = await _inner.CreateClientAsync(workflowInstanceId, ct).ConfigureAwait(false);
+                return await client.ExportStateAsync(ct).ConfigureAwait(false) is { } state && ElsaBrainCellBridgeService.IsFromEarlierEngine(state)
+                    ? null
+                    : await _inner.ResumeWorkflowAsync(workflowInstanceId, options).ConfigureAwait(false);
+            }, _claimFence);
     }
 
     public Task<ICollection<WorkflowExecutionResult>> ResumeWorkflowsAsync(string activityTypeName, object bookmarkPayload, TriggerWorkflowsOptions? options = null)
@@ -361,6 +367,11 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
                 _distributedLocks, _localLocks, WorkflowInstanceLock.KeyForInstance(WorkflowInstanceId), _lockTimeout, cancellationToken,
                 async lockCt =>
                 {
+                    var saved = await _inner.ExportStateAsync(lockCt).ConfigureAwait(false);
+                    // Of a run an earlier engine started not even a timer moves anything. Its bookmark stays with it.
+                    if (saved is not null && ElsaBrainCellBridgeService.IsFromEarlierEngine(saved))
+                        return new RunWorkflowInstanceResponse { WorkflowInstanceId = WorkflowInstanceId, Status = saved.Status, SubStatus = saved.SubStatus, Incidents = saved.Incidents };
+
                     // When resuming a specific bookmark (e.g. a DelayFor timer firing via
                     // ResumeWorkflowTask), re-verify against the post-lock persisted WorkflowState
                     // that the instance is still running and the bookmark still exists. If a
@@ -373,11 +384,8 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
                         // ResumeWorkflowTask instead of skipping StoredClaimFinisher and expiring a
                         // wait that already has a stored approval.
                         // Elsa answers null when it could not read the saved state: that is a failure too.
-                        var fresh = await _inner.ExportStateAsync(lockCt).ConfigureAwait(false)
+                        var fresh = saved
                             ?? throw new InvalidOperationException("The saved workflow state could not be read; the resume must be tried again.");
-                        // Of a run an earlier engine started not even a timer moves anything. Its bookmark stays with it.
-                        if (ElsaBrainCellBridgeService.IsFromEarlierEngine(fresh))
-                            return new RunWorkflowInstanceResponse { WorkflowInstanceId = WorkflowInstanceId, Status = fresh.Status, SubStatus = fresh.SubStatus, Incidents = fresh.Incidents };
                         (fresh, _) = await StoredClaimFinisher.FinishIfPendingAsync(_inner, fresh, bookmarks: null, lockCt)
                             .ConfigureAwait(false);
 

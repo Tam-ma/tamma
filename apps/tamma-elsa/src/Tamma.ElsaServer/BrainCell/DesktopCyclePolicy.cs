@@ -539,8 +539,8 @@ public static class DesktopCyclePolicy
                          + "Change only what this part needs and keep the other parts' work intact.\n\n";
             var childIssue = new IssueContext
             {
-                Title = Truncate($"Part {k}/{s.FanOutWidth}: {issue.Title}", 256),
-                Summary = Truncate(prefix + issue.Summary, 4_000),
+                Title = Truncate(DesktopRequest.Titled($"Part {k}/{s.FanOutWidth}", issue), 256),
+                Summary = Truncate(prefix + DesktopRequest.TextOf(issue), 4_000),
                 Labels = issue.Labels.Where(l => FanOutWidthFor(new[] { l }, s.FanOutLabels, DefaultFanOutWidth) == 0).ToList(),
                 Language = issue.Language,
                 Assumptions = issue.Assumptions,
@@ -569,11 +569,11 @@ public static class DesktopCyclePolicy
                 Title = Truncate(title, 256),
                 // The person's words take room in every brief, so a request that is there whole is not also there cut off.
                 Summary = personSaid is not null && CutOff(issue, prefix) is not null ? prefix + "The request is below, as the original request."
-                    : Truncate(prefix + issue.Summary, MaxSummaryChars),
+                    : Truncate(prefix + DesktopRequest.TextOf(issue), MaxSummaryChars),
                 Labels = revision ? labels.Append(DesktopCodingPolicy.RevisionLabel).ToList() : labels,
                 Language = issue.Language,
                 Assumptions = issue.Assumptions,
-                OriginalRequest = crowded ? issue.Summary : CutOff(issue, prefix),
+                OriginalRequest = crowded && !string.IsNullOrWhiteSpace(issue.Summary) ? issue.Summary : CutOff(issue, prefix),
                 PersonSaid = personSaid,
                 CommitSentBack = s.SentBackActions?.Contains("commit") == true,
             }));
@@ -581,7 +581,7 @@ public static class DesktopCyclePolicy
         if ((s.FannedOut || s.IsRevision) && PersonsWords(s) is { } words)
             return new List<DesktopChildRequest>
             {
-                Request($"Revise: {issue.Title}",
+                Request(DesktopRequest.Titled("Revise", issue),
                     "The previous change was not accepted. Do what the person wrote, with tests where it changes behaviour, and change nothing else."
                     + (words.Gaps ? " " + AcceptGapsToo : string.Empty) + "\n"
                     + DesktopLoopSettle.DirectionSection(s.LoopDirection, s.LoopDirectionBy, words.Text) + "\n", revision: true, personSaid: EarlierWords(s).Append(words.Text).ToList()),
@@ -601,13 +601,13 @@ public static class DesktopCyclePolicy
             }
             return new List<DesktopChildRequest>
             {
-                Request($"Revise: {issue.Title}", intro + "\n\n", revision: true, crowded: crowded),
+                Request(DesktopRequest.Titled("Revise", issue), intro + "\n\n", revision: true, crowded: crowded),
             };
         }
         if (s.FanOutWidth == 0)
-            return new List<DesktopChildRequest> { Request(issue.Title, string.Empty) };
+            return new List<DesktopChildRequest> { Request(DesktopRequest.TitleOf(issue), string.Empty) };
         return Enumerable.Range(1, s.FanOutWidth).Select(k => Request(
-            $"Part {k}/{s.FanOutWidth}: {issue.Title}",
+            DesktopRequest.Titled($"Part {k}/{s.FanOutWidth}", issue),
             $"Implement part {k} of {s.FanOutWidth} of the accepted plan for this issue. "
             + "Change only what this part needs and keep the other parts' work intact.\n\n")).ToList();
     }
@@ -624,7 +624,7 @@ public static class DesktopCyclePolicy
 
     /// <summary>The request, when a child's instructions leave no room for all of it in its summary. The reviewers there need it whole.</summary>
     private static string? CutOff(IssueContext issue, string prefix)
-        => WireText.Length(prefix) + WireText.Length(issue.Summary) > MaxSummaryChars ? issue.Summary : null;
+        => WireText.Length(prefix) + WireText.Length(DesktopRequest.TextOf(issue)) > MaxSummaryChars ? DesktopRequest.TextOf(issue) : null;
 
     private const int MaxSummaryChars = 4_000;
 
@@ -904,7 +904,7 @@ public static class DesktopCyclePolicy
                         kind: "plan_decision",
                         reasonCode: "plan_decision_required",
                         actionKey: null,
-                        question: $"Approve the plan for '{Truncate(issue.Title, 120)}'?",
+                        question: DesktopRequest.TitleOf(issue) is { Length: > 0 } title ? $"Approve the plan for '{Truncate(title, 120)}'?" : "Approve the plan?",
                         options: new[]
                         {
                             new DesktopWaitOption("approve", "Approve plan", ActionKey: WaitActions.AcceptPlan),
@@ -1336,7 +1336,7 @@ public static class DesktopCyclePolicy
             ? $"{l.Rounds.ToString(CultureInfo.InvariantCulture)} review round(s); last result: {DesktopReviewProgress.Explain(l)}."
             : null;
         var filing = DesktopFileIssue.Plan(RootWorkflowId, ReviewLabel, d.Settle, d.Kind, d.When, d.By, d.SuggestedFix,
-            ParseIssue(s.IssueJson).Title, tried);
+            DesktopRequest.TitleOf(ParseIssue(s.IssueJson)), tried);
         // The client files the issue first, then the cycle goes on as if the review passed.
         return s.IsAtLeastV2 && s.FileIssueSupported
             ? deferred with { Filing = filing, AfterFilingStage = deferred.Stage, Stage = FileIssue }
@@ -2107,8 +2107,7 @@ public static class DesktopCyclePolicy
             sb.Append(absentNote).Append("\n\n");
         if (!string.IsNullOrWhiteSpace(approvedActionKey))
             sb.Append("Approval granted for action `").Append(approvedActionKey).Append("`. Proceed with execution.\n\n");
-        sb.Append("## Issue\n\n**").Append(Truncate(issue.Title, 256)).Append("**\n\n");
-        if (!string.IsNullOrWhiteSpace(issue.Summary)) sb.Append(Truncate(issue.Summary, 4_000)).Append("\n\n");
+        sb.Append("## Issue\n\n").Append(DesktopRequest.Section(issue));
         if (issue.Labels.Count > 0) sb.Append("Labels: ").Append(string.Join(", ", issue.Labels.Take(16))).Append('\n');
         if (!string.IsNullOrWhiteSpace(issue.Language)) sb.Append("Language: ").Append(issue.Language).Append('\n');
         if (issue.OriginalRequest is { } request) sb.Append("\n## Original request\n\n").Append(Truncate(request, 4_000)).Append('\n');

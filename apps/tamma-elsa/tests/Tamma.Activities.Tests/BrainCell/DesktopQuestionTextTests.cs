@@ -116,6 +116,20 @@ public class DesktopQuestionTextTests
         DesktopLoopSettle.Answer(settle, wait, "retry", "Sort by date.").Should().BeOfType<LoopAnswer.Continue>().Which.Direction.Should().Be("Sort by date.");
     }
 
+    /// <summary>A direction and a fix are stored whole or not at all, counted in characters as the client counts them.</summary>
+    [TestCase("w")]
+    [TestCase("😀")]
+    public void What_is_to_be_carried_out_is_never_cut_on_the_way_in(string character)
+    {
+        // In words: one long run of letters is taken for a secret.
+        static string Of(string c, int n) => string.Concat(Enumerable.Range(1, n).Select(i => i % 5 == 0 ? " " : c));
+        var fits = Of(character, DesktopReviewSettle.MaxReasonChars - 4) + "end.";
+        var kept = DesktopReviewSettle.Filter(new SettleReceipt { Decision = "revise", Direction = fits, SuggestedFix = fits })!;
+        (kept.Direction, kept.SuggestedFix).Should().Be((fits, fits));
+        var tooLong = DesktopReviewSettle.Filter(new SettleReceipt { Decision = "revise", Direction = "x" + fits, SuggestedFix = "x" + fits })!;
+        (tooLong.Direction, tooLong.SuggestedFix).Should().Be((null, null));
+    }
+
     [Test]
     public void A_question_with_room_for_everything_leaves_nothing_out()
     {

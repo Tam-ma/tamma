@@ -230,8 +230,8 @@ public static partial class DesktopAssumptions
     /// <summary>The issue with <paramref name="list"/> in place of its own (left out when empty).</summary>
     public static IssueContext On(IssueContext issue, IReadOnlyList<Assumption>? list, string? originalRequest = null, List<string>? personSaid = null, bool commitSentBack = false) => new()
     {
-        Title = issue.Title,
-        Summary = issue.Summary,
+        Title = DesktopRequest.TitleOf(issue),
+        Summary = issue.Summary ?? string.Empty,
         Labels = issue.Labels,
         Language = issue.Language,
         Assumptions = list is { Count: > 0 } ? list.ToList() : null,

@@ -4,6 +4,7 @@ using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Messages;
+using Elsa.Workflows.Runtime.Parameters;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -342,13 +343,14 @@ public class BrainCellActiveRunsTests
             RunId = "run-catalog", Caller = Caller(Pool), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken, Kind = InterventionKind.Steer, Instruction = "Go on.",
         }, default)), "not_readable");
 
-        // No timer moves it either.
+        // No timer moves it either, nor a resume that names none.
         timers.Should().NotBeEmpty();
-        foreach (var id in timers)
+        foreach (var id in timers.Append(null))
         {
             using var scope = _cell.Services.CreateScope();
             var runtime = new DistributedLockingWorkflowRuntime(scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>(), new BrainCellLockCheckTests.BusyLockProvider());
             await (await runtime.CreateClientAsync(at.ElsaInstanceId)).RunInstanceAsync(new RunWorkflowInstanceRequest { BookmarkId = id });
+            await runtime.ResumeWorkflowAsync(at.ElsaInstanceId, id is null ? null : new ResumeWorkflowRuntimeParams { BookmarkId = id });
         }
 
         (await SnapshotAsync(at.ElsaInstanceId)).Should().Be(before);

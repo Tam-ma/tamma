@@ -436,7 +436,8 @@ public static class CellPoolNames
 
 public sealed class IssueContext
 {
-    [JsonPropertyName("title")] public required string Title { get; init; }
+    /// <summary>Empty when the client keeps the request on the computer: then no brief, question or part title names it (<see cref="DesktopRequest"/>).</summary>
+    [JsonPropertyName("title")] public string Title { get; init; } = string.Empty;
     [JsonPropertyName("summary")] public string Summary { get; init; } = string.Empty;
     [JsonPropertyName("labels")] public List<string> Labels { get; init; } = new();
 
@@ -1311,6 +1312,11 @@ public sealed class WorkflowCatalogResponse
 
     /// <summary>Sorted by id.</summary>
     [JsonPropertyName("workflows")] public required List<WorkflowCatalogEntry> Workflows { get; init; }
+
+    /// <summary>A start here needs no title, summary or original request: the client keeps them and adds them to the steps itself.</summary>
+    [JsonPropertyName("start_without_text")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool StartWithoutText { get; init; }
 }
 
 /// <summary>One flow a client may start. Nothing about its stages, briefs, limits or routes, nor why it is off.</summary>

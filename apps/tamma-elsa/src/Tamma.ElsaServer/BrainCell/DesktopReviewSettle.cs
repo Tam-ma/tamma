@@ -461,8 +461,8 @@ public static partial class DesktopReviewSettle
         {
             Decision = ChoiceOrInvalid(st.Decision),
             Reason = Given(st.Reason),
-            Direction = Text(st.Direction),
-            SuggestedFix = Text(st.SuggestedFix),
+            Direction = Whole(st.Direction),
+            SuggestedFix = Whole(st.SuggestedFix),
             Rationale = Text(st.Rationale),
             When = st.When is { } w ? (DesktopFindingRisk.Whens.Contains(w.Trim().ToLowerInvariant()) ? w.Trim().ToLowerInvariant() : Invalid) : null,
             Assessment = st.Assessment?.Select(a => new FindingAssessmentReceipt
@@ -522,6 +522,9 @@ public static partial class DesktopReviewSettle
         var t = Redactor.Redact(raw.Trim()).Trim();
         return t.Length <= max ? t : t[..max];
     }
+
+    /// <summary>What is carried out is kept whole or not at all: a proposal cut short would be approved without its end.</summary>
+    private static string? Whole(string? raw) => Text(raw, int.MaxValue) is { } text && WireText.Length(text) <= MaxReasonChars ? text : null;
 
     /// <summary>
     /// The review's issue list as the bridge stores it: the normalized list, or null when it is

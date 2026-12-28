@@ -472,7 +472,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // find its run after a newer version left this pool.
         if (!BrainCellFlowRegistry.IsCatalogFlow(request.WorkflowId) && !BrainCellFlowRegistry.CodedRootRunsIn(request.WorkflowId, _options.Pool))
             return NotStartableHere();
-        if (!IsValidIssue(request.Issue))
+        if (!IsValidIssue(request.Issue, titleNeeded: _options.Pool != CellPool.Desktop))
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_issue");
         if (!BrainCellValidation.IsValidAutonomyDial(request.ClientFacts?.AutonomyDial))
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_autonomy_dial");
@@ -874,7 +874,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 Available = !IsSwitchedOff(flows, id) && await SwitchedOffBelowAsync(flows, flow, ct, loaded, settlesRequirements: SettlesRequirements(request.Capabilities)).ConfigureAwait(false) is null,
             });
         }
-        return BrainCellResult<WorkflowCatalogResponse>.Success(new WorkflowCatalogResponse { PackVersion = _options.PackVersion, Workflows = workflows });
+        return BrainCellResult<WorkflowCatalogResponse>.Success(new WorkflowCatalogResponse
+        {
+            PackVersion = _options.PackVersion, Workflows = workflows, StartWithoutText = _options.Pool == CellPool.Desktop,
+        });
     }
 
     // ── disputed refusals of a client that stops supporting them ────────
@@ -1703,7 +1706,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return BrainCellResult<EvaluateResponse>.Fail(400, "invalid_autonomy_dial");
         if (!DesktopChecksAbsent.IsValid(request.Receipt?.ChecksAbsent))
             return BrainCellResult<EvaluateResponse>.Fail(400, DesktopChecksAbsent.InvalidErrorCode);
-        if (request.Issue is not null && !IsValidIssue(request.Issue))
+        if (request.Issue is not null && !IsValidIssue(request.Issue, titleNeeded: true))
             return BrainCellResult<EvaluateResponse>.Fail(400, "invalid_issue");
 
         var (_, state, error) = await LoadOwnedAsync(
@@ -4296,9 +4299,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     };
 
     /// <summary><c>tamma_brain_protocol::limits</c> bounds (the gateway checks them too).</summary>
-    private static bool IsValidIssue(IssueContext issue)
-        => !string.IsNullOrWhiteSpace(issue.Title)
-           && issue.Title.Length <= 256
+    private static bool IsValidIssue(IssueContext issue, bool titleNeeded)
+        => (!titleNeeded || !string.IsNullOrWhiteSpace(issue.Title))
+           && (issue.Title?.Length ?? 0) <= 256
            && (issue.Summary?.Length ?? 0) <= 4_000
            && (issue.Labels?.Count ?? 0) <= 16
            && (issue.Labels ?? new()).All(l => l is not null && l.Length <= 64)
