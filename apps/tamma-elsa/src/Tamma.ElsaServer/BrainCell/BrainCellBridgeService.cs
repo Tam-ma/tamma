@@ -3320,9 +3320,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var deferralsJson = deferrals.Count == 0 ? null : BrainCellWire.Serialize(deferrals);
             results.Add(actual == "escalated" && final is { Kind: DesktopDirectiveKinds.Escalate }
                     || actual == "halted" && final is { Kind: DesktopDirectiveKinds.Halt, ReasonCode: CancelledCode }
-                ? new DesktopChildResult(child.ElsaInstanceId, claimed, final.ReasonCode, final.Message, final.StageId, NeedsPerson: final.NeedsPerson)
+                ? new DesktopChildResult(child.ElsaInstanceId, claimed, final.ReasonCode, final.Message, final.StageId, NeedsPerson: final.NeedsPerson, CommitSentBack: final.CommitSentBack)
                 : new DesktopChildResult(child.ElsaInstanceId, claimed, DeferralsJson: deferralsJson,
-                    AssumptionsJson: actual == "completed" ? final?.AssumptionsJson : null));
+                    AssumptionsJson: actual == "completed" ? final?.AssumptionsJson : null, CommitSentBack: final?.CommitSentBack == true));
         }
 
         if (!directive.AwaitAll)

@@ -485,9 +485,11 @@ public static partial class DesktopDebugPolicy
         bool approvalChanges = false,
         bool keepCountsOnAutoRetry = true,
         bool settleChoices = false,
-        bool markedAnswers = false)
+        bool markedAnswers = false,
+        bool commitSentBack = false)
         => new()
         {
+            CommitSentBack = commitSentBack,
             ApprovalChanges = approvalChanges && BrainCellProtocolVersion.IsAtLeastV2(BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V2)),
             MeasuredFailure = measuredFailureJson is null ? null : BrainCellWire.Deserialize<MeasuredFailure>(measuredFailureJson),
             Stage = Intake,
@@ -1458,7 +1460,9 @@ public static partial class DesktopDebugPolicy
 
     // ── Terminal directive ──────────────────────────────────────────────
 
-    public static DesktopStepDirective TerminalDirective(DesktopDebugState s) => s.Stage switch
+    public static DesktopStepDirective TerminalDirective(DesktopDebugState s) => EndOf(s) with { CommitSentBack = s.CommitSentBack };
+
+    private static DesktopStepDirective EndOf(DesktopDebugState s) => s.Stage switch
     {
         Complete => new DesktopStepDirective
         {

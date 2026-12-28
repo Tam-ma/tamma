@@ -459,6 +459,11 @@ public sealed class IssueContext
     [JsonPropertyName("person_said")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? PersonSaid { get; init; }
+
+    /// <summary>Set by the cell on a child run: the person sent the commit back and has not approved one since. One a client sends is dropped.</summary>
+    [JsonPropertyName("commit_sent_back")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CommitSentBack { get; init; }
 }
 
 public sealed class InternalCaller

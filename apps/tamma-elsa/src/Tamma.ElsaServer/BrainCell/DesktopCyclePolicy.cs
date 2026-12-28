@@ -440,6 +440,7 @@ public static class DesktopCyclePolicy
             Stage = isChild ? Implement : Plan,
             IsChild = isChild,
             IssueJson = BrainCellWire.Serialize(issue),
+            SentBackActions = isChild && issue.CommitSentBack ? With(null, "commit") : null,
             FanOutWidth = isChild ? 0 : FanOutWidthFor(issue.Labels, fanOutLabels, fanOutDefaultWidth),
             DelegatesCoding = !isChild && DesktopCodingPolicy.IsCodeTask(issue.Labels),
             HumanWaitTimeoutSeconds = labelTimeout ?? defaultTimeout,
@@ -544,6 +545,7 @@ public static class DesktopCyclePolicy
                 Language = issue.Language,
                 Assumptions = issue.Assumptions,
                 OriginalRequest = CutOff(issue, prefix),
+                CommitSentBack = s.SentBackActions?.Contains("commit") == true,
             };
             return new DesktopChildRequest(ChildWorkflowId, ChildRoleOf(ChildWorkflowId), BrainCellWire.Serialize(childIssue));
         }).ToList();
@@ -573,6 +575,7 @@ public static class DesktopCyclePolicy
                 Assumptions = issue.Assumptions,
                 OriginalRequest = crowded ? issue.Summary : CutOff(issue, prefix),
                 PersonSaid = personSaid,
+                CommitSentBack = s.SentBackActions?.Contains("commit") == true,
             }));
 
         if ((s.FannedOut || s.IsRevision) && PersonsWords(s) is { } words)
@@ -861,6 +864,11 @@ public static class DesktopCyclePolicy
 
         if (wasFanOut)
         {
+            next = next with
+            {
+                SentBackActions = CommitSentBackAfter(s.SentBackActions?.Contains("commit") == true, childResultsJson)
+                    ? With(s.SentBackActions, "commit") : Without(s.SentBackActions, "commit"),
+            };
             if (outcome == WaitForDesktopStepActivity.OutcomeSucceeded)
                 return Passed(next, Implement) with { Stage = Verify };
             // Blocked at fan-in means a child was halted. "Cancel the run" there ends the issue, as the person's decision.
@@ -876,7 +884,9 @@ public static class DesktopCyclePolicy
             // design and throw away the stages it finished, so the person decides, with the reason.
             if (s.ProgressRules && ChildOf(childResultsJson, c => c is { Outcome: "escalated", ReasonCode: CommitDenied or CommitDeniedInChild }) is not null)
                 return DeniedCommitWait(next);
-            if (ChildOf(childResultsJson, c => c.Outcome == "escalated" && !string.IsNullOrWhiteSpace(c.ReasonCode)) is { } escalated)
+            // One question for all of them: a part whose end only the person can settle comes first.
+            if ((ChildOf(childResultsJson, c => c is { Outcome: "escalated", NeedsPerson: true } && !string.IsNullOrWhiteSpace(c.ReasonCode))
+                 ?? ChildOf(childResultsJson, c => c.Outcome == "escalated" && !string.IsNullOrWhiteSpace(c.ReasonCode))) is { } escalated)
                 return PauseForChildEscalation(next, escalated);
             // Otherwise (every child completed, the parent's own receipt failed): implement again.
             return NotDone(s, next with { LastNotes = ChildNotCompletedNote }, "child_not_completed");
@@ -989,7 +999,7 @@ public static class DesktopCyclePolicy
                 }
                 if (s.IsChild && !s.ApprovalChanges)
                 {
-                    return Terminal(next, Escalate, "needs_approval_in_child",
+                    return Terminal(next, Escalate, NeedsApprovalInChild,
                         $"Subtask stage '{s.Stage}' requested approval for '{actionKey}'.");
                 }
 
@@ -1406,18 +1416,28 @@ public static class DesktopCyclePolicy
     /// without a recorded reason (an older stored result) keeps the old route: implement again.
     /// </summary>
     private static DesktopChildResult? ChildOf(string? childResultsJson, Func<DesktopChildResult, bool> which)
+        => ChildrenOf(childResultsJson).FirstOrDefault(which);
+
+    private static IReadOnlyList<DesktopChildResult> ChildrenOf(string? childResultsJson)
     {
-        if (string.IsNullOrWhiteSpace(childResultsJson)) return null;
+        if (string.IsNullOrWhiteSpace(childResultsJson)) return Array.Empty<DesktopChildResult>();
         try
         {
-            return JsonSerializer.Deserialize<List<DesktopChildResult>>(childResultsJson, DesktopStepMailbox.Json)?
-                .FirstOrDefault(which);
+            return JsonSerializer.Deserialize<List<DesktopChildResult>>(childResultsJson, DesktopStepMailbox.Json) ?? new();
         }
         catch (JsonException)
         {
-            return null;
+            return Array.Empty<DesktopChildResult>();
         }
     }
+
+    /// <summary>
+    /// Whether the next approval of the commit is the person's after the parts ended. A part starts with what its parent knew
+    /// (<paramref name="before"/>), so only when all of them completed without it has the person approved one since.
+    /// </summary>
+    internal static bool CommitSentBackAfter(bool before, string? childResultsJson)
+        => ChildrenOf(childResultsJson) is { Count: > 0 } children
+            ? children.Any(c => c.CommitSentBack) || (before && children.Any(c => c.Outcome != "completed")) : before;
 
     /// <summary>
     /// A v2 root whose child escalated: ask the person, quoting the child's reason and the stage it
@@ -1887,7 +1907,9 @@ public static class DesktopCyclePolicy
     }
 
     /// <summary>The terminal mailbox directive for a finished cycle.</summary>
-    public static DesktopStepDirective TerminalDirective(DesktopCycleState s) => s.Stage switch
+    public static DesktopStepDirective TerminalDirective(DesktopCycleState s) => EndOf(s) with { CommitSentBack = s.SentBackActions?.Contains("commit") == true };
+
+    private static DesktopStepDirective EndOf(DesktopCycleState s) => s.Stage switch
     {
         Complete => new DesktopStepDirective { Kind = DesktopDirectiveKinds.Complete, StageId = "done", AssumptionsJson = DesktopAssumptions.Json(ParseIssue(s.IssueJson).Assumptions) },
         NotDelivered => new DesktopStepDirective
@@ -1906,6 +1928,8 @@ public static class DesktopCyclePolicy
         {
             Kind = DesktopDirectiveKinds.Escalate, StageId = LastRealStage(s),
             ReasonCode = s.ReasonCode ?? "escalated", Message = s.Message ?? "escalated",
+            // The commit this part asks for is the person's, so the issue's question about it is too.
+            NeedsPerson = s.ReasonCode == NeedsApprovalInChild && s.SentBackActions?.Contains("commit") == true,
         },
     };
 
@@ -1944,6 +1968,8 @@ public static class DesktopCyclePolicy
     private static string OwnBudgetKey(string stage) => stage == Repair ? Verify : stage;
 
     private const string BaseMoved = "base_moved";
+
+    private const string NeedsApprovalInChild = "needs_approval_in_child";
 
     private static DesktopCycleState Passed(DesktopCycleState s, params string[] keys)
         => !s.ProgressRules || !keys.Any(s.Attempts.ContainsKey) ? s

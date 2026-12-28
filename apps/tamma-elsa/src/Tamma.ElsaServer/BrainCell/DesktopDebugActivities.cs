@@ -62,7 +62,8 @@ public class DesktopDebugInitActivity : CodeActivity
             ApprovalChanges.IsSupported(context),
             keepCountsOnAutoRetry: AutomaticAnswers.KeepCountsOnAutoRetry(context),
             settleChoices: settleChoices,
-            markedAnswers: markedAnswers);
+            markedAnswers: markedAnswers,
+            commitSentBack: DesktopAssumptions.OfIssue(context)?.CommitSentBack == true);
         DebugStateJson.Set(context, DesktopDebugPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.Stage);
         DesktopFileIssue.RecordFollowUpStart(context, DesktopDebugPolicy.WorkflowId);

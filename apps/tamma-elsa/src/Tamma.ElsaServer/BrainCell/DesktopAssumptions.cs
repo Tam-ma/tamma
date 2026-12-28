@@ -228,7 +228,7 @@ public static partial class DesktopAssumptions
     // ── Handing on ──────────────────────────────────────────────────────
 
     /// <summary>The issue with <paramref name="list"/> in place of its own (left out when empty).</summary>
-    public static IssueContext On(IssueContext issue, IReadOnlyList<Assumption>? list, string? originalRequest = null, List<string>? personSaid = null) => new()
+    public static IssueContext On(IssueContext issue, IReadOnlyList<Assumption>? list, string? originalRequest = null, List<string>? personSaid = null, bool commitSentBack = false) => new()
     {
         Title = issue.Title,
         Summary = issue.Summary,
@@ -237,6 +237,7 @@ public static partial class DesktopAssumptions
         Assumptions = list is { Count: > 0 } ? list.ToList() : null,
         OriginalRequest = originalRequest,
         PersonSaid = personSaid,
+        CommitSentBack = commitSentBack,
     };
 
     /// <summary>
@@ -248,7 +249,7 @@ public static partial class DesktopAssumptions
         var added = (Of(receiptJson) ?? new()).Concat(OfChildren(childResultsJson)).ToList();
         if (added.Count == 0) return issueJson;
         var issue = DesktopCyclePolicy.ParseIssue(issueJson);
-        return BrainCellWire.Serialize(On(issue, Merge(issue.Assumptions, added), issue.OriginalRequest, issue.PersonSaid));
+        return BrainCellWire.Serialize(On(issue, Merge(issue.Assumptions, added), issue.OriginalRequest, issue.PersonSaid, issue.CommitSentBack));
     }
 
     private static IEnumerable<Assumption> OfChildren(string? childResultsJson)

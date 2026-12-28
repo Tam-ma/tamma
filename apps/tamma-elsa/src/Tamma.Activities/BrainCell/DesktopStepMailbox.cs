@@ -356,6 +356,10 @@ public sealed record DesktopStepDirective
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool NeedsPerson { get; init; }
 
+    /// <summary>The end of a part: the person sent its commit back and has not approved one since, so the next approval of it is theirs, also in the parent.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CommitSentBack { get; init; }
+
     /// <summary>Halt by the cell: the actions of steps that were handed out and had no receipt yet. The computer may have done them.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? OpenActions { get; init; }
@@ -392,6 +396,7 @@ public sealed record DesktopChildRequest(
 /// <param name="AnsweredByPerson">Of a <c>sub_flow</c> child: a person answered a question in it, from the cell's record.</param>
 /// <param name="AssumptionsJson">Of a completed child: the wire list of what it assumed, from the cell's record.</param>
 /// <param name="NeedsPerson">Of an escalated child: it stopped at a question that is the person's alone, from the cell's record.</param>
+/// <param name="CommitSentBack">The person sent the child's commit back, or its parent's before it, and has not approved one since, from the cell's record.</param>
 public sealed record DesktopChildResult(
     string InstanceId,
     string Outcome,
@@ -405,7 +410,8 @@ public sealed record DesktopChildResult(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AssumptionsJson = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool EndedByPerson = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AnsweredByPerson = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NeedsPerson = false);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NeedsPerson = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool CommitSentBack = false);
 
 /// <summary>
 /// One lifecycle or stage event persisted inside the cell's workflow instance state

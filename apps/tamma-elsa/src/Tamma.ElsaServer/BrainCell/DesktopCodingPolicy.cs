@@ -573,6 +573,7 @@ public static partial class DesktopCodingPolicy
             KeepCountsOnAutoRetry = keepCountsOnAutoRetry,
             ApprovalChanges = approvalChanges && BrainCellProtocolVersion.IsAtLeastV2(BrainCellProtocolVersion.Normalize(protocolVersion)),
             IsBug = IsBugTask(issue.Labels),
+            CommitSentBack = isChild && issue.CommitSentBack,
             IsRevisionRun = issue.Labels.Any(l => string.Equals(l.Trim(), RevisionLabel, StringComparison.OrdinalIgnoreCase)),
             DebugAvailable = debugAvailable,
             FileIssueSupported = fileIssueSupported,
@@ -778,6 +779,7 @@ public static partial class DesktopCodingPolicy
             Language = issue.Language,
             Assumptions = issue.Assumptions,
             OriginalRequest = issue.OriginalRequest ?? issue.Summary,
+            CommitSentBack = s.CommitSentBack,
         };
         return JsonSerializer.Serialize(
             new[] { new DesktopChildRequest(DebugWorkflowId, "repairer", BrainCellWire.Serialize(child)) },
@@ -1004,6 +1006,7 @@ public static partial class DesktopCodingPolicy
 
         if (wasDebug)
         {
+            next = next with { CommitSentBack = DesktopCyclePolicy.CommitSentBackAfter(s.CommitSentBack, childResultsJson) };
             if (outcome == WaitForDesktopStepActivity.OutcomeSucceeded)
                 return RetryGreenWithRootCause(next, DebugNote);
             if (!s.IsAtLeastV2)
@@ -1044,7 +1047,7 @@ public static partial class DesktopCodingPolicy
         if (outcome == WaitForDesktopStepActivity.OutcomeNeedsApproval)
             return CanAsk(s)
                 ? AskWait(next, s.Stage, ActionNeedsApproval, $"The {s.Stage} step's commit needs your approval. Approve it on this computer and continue, or stop?", personOnly: s.CommitSentBack)
-                : Terminal(next, Escalate, ActionNeedsApproval, $"The {s.Stage} step's commit needs approval.");
+                : Terminal(next, Escalate, ActionNeedsApproval, $"The {s.Stage} step's commit needs approval.") with { EndNeedsPerson = s.CommitSentBack };
         if (outcome == WaitForDesktopStepActivity.OutcomeDenied)
             return s.ProgressRules && (CanAsk(s) || (s.ApprovalChanges && CommitsAt(s.Stage))) ? DeniedCommitWait(next) : Terminal(next, Escalate, "action_denied", $"The {s.Stage} step's commit was denied.");
 
@@ -1301,7 +1304,9 @@ public static partial class DesktopCodingPolicy
 
     // ── Terminal directive ──────────────────────────────────────────────
 
-    public static DesktopStepDirective TerminalDirective(DesktopCodingState s) => s.Stage switch
+    public static DesktopStepDirective TerminalDirective(DesktopCodingState s) => EndOf(s) with { CommitSentBack = s.CommitSentBack };
+
+    private static DesktopStepDirective EndOf(DesktopCodingState s) => s.Stage switch
     {
         Complete => new DesktopStepDirective
         {

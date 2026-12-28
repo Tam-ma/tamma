@@ -157,6 +157,20 @@ public class DesktopQuestionTextTests
     }
 
     [Test]
+    public void With_several_parts_stopped_the_one_only_the_person_can_settle_is_asked_first()
+    {
+        var parts = new[]
+        {
+            new DesktopChildResult("coding-1", "escalated", ReasonCode: "retries_exhausted", Message: "Out of attempts.", StageId: C.Green),
+            new DesktopChildResult("coding-2", "escalated", ReasonCode: "red_tests_edited", Message: "The tests changed.", StageId: C.Verify, NeedsPerson: true),
+        };
+        var asked = I.Advance(I.Initial("""{"title":"t","labels":["tamma:feature","fanout:2"]}""", false, protocolVersion: "v2") with { Stage = I.Implement },
+            W.OutcomeFailed, null, JsonSerializer.Serialize(parts, DesktopStepMailbox.Json));
+        asked.PendingWait!.PersonOnly.Should().BeTrue();
+        asked.PendingWait.Question.Should().Contain("The tests changed.");
+    }
+
+    [Test]
     public void A_part_tells_its_parent_that_the_decision_is_the_persons()
     {
         var part = C.Initial("""{"title":"t","labels":["tamma:feature"]}""", isChild: true, "v2") with
@@ -291,6 +305,93 @@ public class DesktopQuestionTextTests
         quote.Should().Contain("more characters are not shown here");
         DesktopAuthors.QuoteIn("short", 1_000).Should().Be(DesktopAuthors.Quote("short"));
         DesktopAuthors.QuoteIn(notes, 5).Should().Contain("characters of notes are not shown here");
+    }
+
+    // ── a commit the person sent back, between an issue and its parts ───
+
+    private static string Ended(params DesktopChildResult[] parts) => JsonSerializer.Serialize(parts, DesktopStepMailbox.Json);
+
+    [TestCase("tamma:feature")]
+    [TestCase("tamma:docs", "fanout:2")]
+    public void A_part_knows_that_the_person_sent_the_commit_back(params string[] labels)
+    {
+        var issue = I.Initial(BrainCellWire.Serialize(new IssueContext { Title = "t", Labels = labels.ToList() }), false, protocolVersion: "v2", approvalChanges: true) with { Stage = I.Implement };
+        List<DesktopChildRequest> Parts(DesktopCycleState s) => JsonSerializer.Deserialize<List<DesktopChildRequest>>(I.FanOutJsonFor(s)!, DesktopStepMailbox.Json)!;
+        Parts(issue).Should().OnlyContain(p => !p.IssueJson.Contains("commit_sent_back"), "a part without it reads as before");
+
+        foreach (var part in Parts(issue with { SentBackActions = new[] { "commit" } }))
+        {
+            if (part.WorkflowId == C.WorkflowId)
+            {
+                var coding = C.Initial(part.IssueJson, isChild: true, "v2", approvalChanges: true) with { Stage = C.Green };
+                C.Advance(coding, W.OutcomeNeedsApproval, NeedsApproval).PendingWait!.PersonOnly.Should().BeTrue();
+                // An app that cannot ask in a part: the issue asks, and it is still the person's.
+                var older = C.Advance(C.Initial(part.IssueJson, isChild: true, "v2") with { Stage = C.Green }, W.OutcomeNeedsApproval, NeedsApproval);
+                (older.IsTerminal, C.TerminalDirective(older).NeedsPerson, C.TerminalDirective(older).CommitSentBack).Should().Be((true, true, true));
+            }
+            else
+            {
+                var step = I.Initial(part.IssueJson, isChild: true, protocolVersion: "v2", approvalChanges: true);
+                I.Advance(step, W.OutcomeNeedsApproval, NeedsApproval).PendingWait!.PersonOnly.Should().BeTrue();
+                var older = I.Advance(I.Initial(part.IssueJson, isChild: true, protocolVersion: "v2"), W.OutcomeNeedsApproval, NeedsApproval);
+                (older.IsTerminal, I.TerminalDirective(older).NeedsPerson, I.TerminalDirective(older).CommitSentBack).Should().Be((true, true, true));
+            }
+        }
+    }
+
+    [Test]
+    public void A_bug_fix_knows_it_from_its_coding_run()
+    {
+        var coding = C.Initial("""{"title":"t","labels":["tamma:feature"]}""", true, "v2", approvalChanges: true, debugAvailable: true) with { Stage = C.Debug, CommitSentBack = true };
+        var child = JsonSerializer.Deserialize<List<DesktopChildRequest>>(C.FanOutJsonFor(coding)!, DesktopStepMailbox.Json)!.Should().ContainSingle().Subject;
+        I.ParseIssue(child.IssueJson).CommitSentBack.Should().BeTrue();
+
+        var debug = D.Initial(approvalChanges: true, commitSentBack: true) with { Stage = D.Fix };
+        D.TerminalDirective(debug).CommitSentBack.Should().BeTrue();
+        var asked = D.Advance(debug, W.OutcomeNeedsApproval, NeedsApproval);
+        asked.PendingWait!.PersonOnly.Should().BeTrue();
+        D.TerminalDirective(D.ApplyHumanResponse(asked, false, "approve", null)).CommitSentBack.Should().BeFalse();
+    }
+
+    // The parts' ends, what the parent knew before, and whether the next approval is the person's.
+    [TestCase("completed", false, "completed", true, false, true)]
+    [TestCase("escalated", true, "completed", false, false, true)]
+    [TestCase("completed", false, "completed", false, true, false)]
+    [TestCase("completed", false, "escalated", false, true, true)]
+    [TestCase("completed", false, "escalated", false, false, false)]
+    public void What_the_parts_know_of_it_comes_back(string first, bool firstBack, string second, bool secondBack, bool before, bool expected)
+    {
+        var parts = Ended(new("part-1", first, CommitSentBack: firstBack), new("part-2", second, CommitSentBack: secondBack));
+        var outcome = first == "completed" && second == "completed" ? W.OutcomeSucceeded : W.OutcomeFailed;
+
+        var issue = I.Initial("""{"title":"t","labels":["tamma:feature","fanout:2"]}""", false, protocolVersion: "v2", approvalChanges: true) with
+        {
+            Stage = I.Implement, SentBackActions = before ? new[] { "commit", "push" } : new[] { "push" },
+        };
+        var after = I.Advance(issue, outcome, null, parts).SentBackActions!;
+        after.Contains("commit").Should().Be(expected);
+        after.Should().Contain("push", "only the commit is a part's");
+
+        var coding = C.Initial("""{"title":"t","labels":["tamma:feature"]}""", false, "v2", approvalChanges: true, debugAvailable: true) with { Stage = C.Debug, CommitSentBack = before };
+        C.Advance(coding, outcome, null, parts).CommitSentBack.Should().Be(expected);
+    }
+
+    [Test]
+    public void Only_the_cell_says_that_a_commit_was_sent_back()
+    {
+        var sent = BrainCellWire.Deserialize<IssueContext>("""{"title":"t","labels":["tamma:feature"],"commit_sent_back":true}""")!;
+        DesktopAssumptions.On(sent, null).CommitSentBack.Should().BeFalse();
+        C.Initial(BrainCellWire.Serialize(sent), isChild: false, "v2").CommitSentBack.Should().BeFalse();
+
+        var kept = DesktopAssumptions.Add(BrainCellWire.Serialize(sent), """{"assumptions":[{"text":"CSV is UTF-8."}]}""");
+        I.ParseIssue(kept).CommitSentBack.Should().BeTrue("a part keeps what the cell told it");
+    }
+
+    [Test]
+    public void A_result_without_it_reads_as_before()
+    {
+        JsonSerializer.Serialize(new DesktopChildResult("part-1", "completed"), DesktopStepMailbox.Json).Should().NotContain("commitSentBack");
+        JsonSerializer.Deserialize<DesktopChildResult>("""{"instanceId":"part-1","outcome":"completed"}""", DesktopStepMailbox.Json)!.CommitSentBack.Should().BeFalse();
     }
 
     // ── a part that gets the person's words and a direction ─────────────
