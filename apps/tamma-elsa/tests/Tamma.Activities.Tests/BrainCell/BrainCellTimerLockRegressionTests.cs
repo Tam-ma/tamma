@@ -542,6 +542,20 @@ public class BrainCellTimerLockRegressionTests
     }
 
 #pragma warning disable CS0618
+    [Test]
+    public async Task Runs_are_continued_one_at_a_time_only()
+    {
+        var runtime = new DistributedLockingWorkflowRuntime(new StubWorkflowRuntime("inst-1"), null, null, TimeSpan.FromSeconds(1), null);
+        var calls = new Func<Task>[]
+        {
+            () => runtime.ResumeWorkflowsAsync("Any", new object()),
+            () => runtime.TriggerWorkflowsAsync("Any", new object()),
+            () => runtime.ExecuteWorkflowAsync((Elsa.Workflows.Runtime.Matches.WorkflowMatch)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Elsa.Workflows.Runtime.Matches.ResumableWorkflowMatch))),
+        };
+        foreach (var call in calls)
+            await call.Should().ThrowAsync<NotSupportedException>();
+    }
+
     private sealed class StubWorkflowRuntime(string instanceId) : IWorkflowRuntime
     {
         public ValueTask<IWorkflowClient> CreateClientAsync(CancellationToken ct = default)

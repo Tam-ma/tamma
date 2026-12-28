@@ -859,7 +859,7 @@ public static partial class DesktopDebugPolicy
                 + "For `done`, if the log statement or its run output is missing, report it as a finding with a stable id. "
                 + "For `not_applicable`, if the reason is wrong, report that as a finding with a stable id. "
                 + "Approve it, or list the changes it needs. "
-                + FixReviewRules + RecheckOnly(s) + DesktopAssumptions.CheckRule + DesktopAssumptions.RequestOnComputer,
+                + FixReviewRules + RecheckOnly(s) + DesktopLoopSettle.DirectionForReview(s.LoopDirection, s.LoopDirectionBy) + DesktopAssumptions.CheckRule + DesktopAssumptions.RequestOnComputer,
                 new List<string>
                 {
                     "the fix removes the documented cause",

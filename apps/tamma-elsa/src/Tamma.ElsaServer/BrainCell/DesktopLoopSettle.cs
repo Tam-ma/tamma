@@ -292,7 +292,7 @@ public static class DesktopLoopSettle
                 return new LoopAnswer.Defer(settle,
                     c.StartsWith(DesktopFindingRisk.TechDebt, StringComparison.Ordinal) ? DesktopFindingRisk.TechDebt : DesktopFindingRisk.KnownIssue,
                     c.EndsWith(DesktopFindingRisk.WhenFixNext, StringComparison.Ordinal) ? DesktopFindingRisk.WhenFixNext : DesktopFindingRisk.WhenBacklog,
-                    by, DesktopReviewSettle.Text(answer) ?? settle.Loop?.SuggestedFix);
+                    by, (by == ByPerson ? PersonsWords(answer) : DesktopReviewSettle.Text(answer)) ?? ShownFix(settle, wait));
             case ChoiceAbort:
                 return new LoopAnswer.Cancel(settle with { ResolvedBy = by, Resolution = "cancel" });
             default:
@@ -304,6 +304,10 @@ public static class DesktopLoopSettle
                         : $"\"{DesktopReviewSettle.Text(c, 40)}\" is not one of the options. ");
         }
     }
+
+    /// <summary>The Orchestrator's fix, when this question showed it. One that nobody was shown goes nowhere, not into an issue either.</summary>
+    private static string? ShownFix(ReviewSettle settle, PendingHumanWait wait)
+        => wait.Kind == "action_approval" && settle.Loop is { DoneKind: DesktopFindingRisk.TechDebt } loop ? loop.SuggestedFix : null;
 
     /// <summary>The settle as resolved by a direction.</summary>
     public static ReviewSettle Resolved(LoopAnswer.Continue c) => c.Settle with { ResolvedBy = c.By, Resolution = c.Replan ? "replan" : "direction" };

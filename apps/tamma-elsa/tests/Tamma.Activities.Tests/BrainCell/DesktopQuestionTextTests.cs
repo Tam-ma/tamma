@@ -130,6 +130,55 @@ public class DesktopQuestionTextTests
         (tooLong.Direction, tooLong.SuggestedFix).Should().Be((null, null));
     }
 
+    /// <summary>Text that is taken out as a secret does not make a proposal short enough.</summary>
+    [Test]
+    public void A_proposal_is_measured_before_anything_is_taken_out_of_it()
+    {
+        var text = string.Concat(Enumerable.Repeat("word ", 100)) + "Bearer " + new string('a', 200) + " end.";
+        DesktopReviewSettle.Text(text, int.MaxValue)!.Length.Should().BeLessThan(DesktopReviewSettle.MaxReasonChars);
+        var kept = DesktopReviewSettle.Filter(new SettleReceipt { Decision = "revise", Direction = text, SuggestedFix = text })!;
+        (kept.Direction, kept.SuggestedFix).Should().Be((null, null));
+    }
+
+    [TestCase("tech_debt")]
+    [TestCase("known_issue_fix_next")]
+    public void A_fix_the_question_did_not_show_is_not_kept_with_the_answer(string choice)
+    {
+        var fix = Words("word", 100);
+        LoopAnswer.Defer Answered(ReviewSettle settle, bool shown)
+        {
+            var wait = Ask(settle);
+            wait.Question.Contains(fix, StringComparison.Ordinal).Should().Be(shown);
+            return DesktopLoopSettle.Answer(settle, wait, choice, null).Should().BeOfType<LoopAnswer.Defer>().Subject;
+        }
+
+        var small = Proposal("word", 60, findings: 1, assessed: 1);
+        var handed = small with { Decision = DesktopReviewSettle.Person, ActionKey = null, Loop = small.Loop! with { Direction = null, SuggestedFix = fix } };
+        Answered(handed, shown: false).SuggestedFix.Should().BeNull();
+
+        var tooLong = Proposal("word", 60) with { Decision = DesktopReviewSettle.Accept, ActionKey = DesktopReviewSettle.ActionAcceptProtected };
+        tooLong = tooLong with { Loop = tooLong.Loop! with { Direction = null, DoneKind = "tech_debt", When = "backlog", SuggestedFix = Words("word", 990) } };
+        Ask(tooLong).Kind.Should().Be("escalation");
+        Answered(tooLong, shown: false).SuggestedFix.Should().BeNull();
+
+        var proposed = handed with { Decision = DesktopReviewSettle.Accept, ActionKey = DesktopReviewSettle.ActionAcceptProtected, Loop = handed.Loop! with { DoneKind = "tech_debt", When = "backlog" } };
+        Answered(proposed, shown: true).SuggestedFix.Should().Be(fix);
+        DesktopLoopSettle.Answer(proposed, Ask(proposed), "approve", null).Should().BeOfType<LoopAnswer.Defer>().Which.SuggestedFix.Should().Be(fix);
+    }
+
+    [Test]
+    public void The_persons_own_fix_is_kept_whole_or_says_that_it_was_cut()
+    {
+        var settle = Proposal("word", 60, findings: 1, assessed: 1) with { Decision = DesktopReviewSettle.Person };
+        string FixOf(string words) => DesktopLoopSettle.Answer(settle, Ask(settle), "tech_debt", words).Should().BeOfType<LoopAnswer.Defer>().Subject.SuggestedFix!;
+
+        var fits = Words("word", 900) + " end.";
+        FixOf(fits).Should().Be(fits);
+        var cut = FixOf(Words("word", 1_200) + " end.");
+        Chars(cut).Should().BeLessThanOrEqualTo(1_000);
+        cut.Should().EndWith("[cut here: the person wrote more]");
+    }
+
     [Test]
     public void A_question_with_room_for_everything_leaves_nothing_out()
     {

@@ -287,13 +287,16 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
     }
 
     public Task<ICollection<WorkflowExecutionResult>> ResumeWorkflowsAsync(string activityTypeName, object bookmarkPayload, TriggerWorkflowsOptions? options = null)
-        => _inner.ResumeWorkflowsAsync(activityTypeName, bookmarkPayload, options);
+        => throw OneAtATime();
 
     public Task<TriggerWorkflowsResult> TriggerWorkflowsAsync(string activityTypeName, object bookmarkPayload, TriggerWorkflowsOptions? options = null)
-        => _inner.TriggerWorkflowsAsync(activityTypeName, bookmarkPayload, options);
+        => throw OneAtATime();
 
     public Task<WorkflowExecutionResult> ExecuteWorkflowAsync(WorkflowMatch match, ExecuteWorkflowParams? options = null)
-        => _inner.ExecuteWorkflowAsync(match, options);
+        => match is ResumableWorkflowMatch ? throw OneAtATime() : _inner.ExecuteWorkflowAsync(match, options);
+
+    // These go on with whatever matches, without the lock and the checks each run has. Nothing here or in Elsa calls them.
+    private static NotSupportedException OneAtATime() => new("Runs are continued one at a time, by their instance id.");
 
     public Task<CancellationResult> CancelWorkflowAsync(string workflowInstanceId, CancellationToken cancellationToken = default)
         => WorkflowInstanceLock.RunAsync(

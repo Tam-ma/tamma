@@ -949,9 +949,9 @@ public static class DesktopCyclePolicy
                 }
 
                 // The commit is in, but the part that asked for it had stopped there: its later stages are still to come. Where parts
-                // do the coding, this stage commits by itself for no other reason.
-                if (s is { Stage: Implement, DelegatesCoding: true, ApprovedActionKey: "commit" })
-                    return next with { IsRevision = true, LastNotes = PartGoesOnNote, LastNotesBy = null };
+                // do the coding, this stage commits by itself for no other reason: approved as it was, or after the change the person wanted first.
+                if (s is { Stage: Implement, DelegatesCoding: true } && (s.ApprovedActionKey == "commit" || s.Rework is not null))
+                    return next with { IsRevision = true, Rework = null, LastNotes = PartGoesOnNote, LastNotesBy = null };
 
                 if (s is { Stage: Accept, AcceptanceRefusedByPerson: true })
                     return PauseForDecision(

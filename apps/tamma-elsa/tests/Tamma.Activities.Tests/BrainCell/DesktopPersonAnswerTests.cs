@@ -41,6 +41,29 @@ public class DesktopPersonAnswerTests
         I.Advance(after, W.OutcomeSucceeded, null, Children(new DesktopChildResult("coding-2", "completed"))).Stage.Should().Be(I.Verify);
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public void After_a_change_asked_for_at_the_commit_the_coding_part_goes_on_with_what_is_left(bool commitAsksAgain)
+    {
+        var asked = I.Advance(AtImplement() with { ApprovalChanges = true }, W.OutcomeFailed, null, Children(new DesktopChildResult(
+            "coding-1", "escalated", ReasonCode: "action_denied", Message: "The green step's commit was denied.", StageId: C.Green)));
+        var changes = I.ApplyHumanResponse(asked, false, ApprovalChanges.Choice, null);
+        (changes.Stage, changes.Rework is not null, I.IsFanOutStage(changes)).Should().Be((I.Implement, true, false), "the run makes the change itself");
+
+        if (commitAsksAgain)
+        {
+            changes = I.Advance(changes, W.OutcomeNeedsApproval, """{"status":"succeeded","action_outcome":"needs_approval","action_key":"commit"}""");
+            changes.PendingWait!.ActionKey.Should().Be("commit");
+            changes = I.ApplyHumanResponse(changes, false, "approve", null);
+        }
+
+        var after = I.Advance(changes, W.OutcomeSucceeded, """{"status":"succeeded"}""");
+        (after.Stage, after.Rework).Should().Be((I.Implement, null), "refactor, its verification and its self-review are still to come");
+        I.IsFanOutStage(after).Should().BeTrue();
+        I.FanOutJsonFor(after).Should().Contain("still open");
+        I.Advance(after, W.OutcomeSucceeded, null, Children(new DesktopChildResult("coding-2", "completed"))).Stage.Should().Be(I.Verify);
+    }
+
     [TestCase("retry")]
     [TestCase("approve")]
     public void What_the_person_writes_at_a_refused_commit_reaches_the_next_step_whole(string choice)
@@ -524,6 +547,23 @@ public class DesktopPersonAnswerTests
         var withGaps = I.ApplyHumanResponse(AcceptanceWithGaps(AtAccept("\"tamma:feature\"")), false, "revise", words);
         PartOf(withGaps).PersonSaid.Should().Equal(words);
         PartOf(withGaps).Summary.Should().Contain("also found gaps");
+    }
+
+    [Test]
+    public void What_is_unclear_about_a_change_the_person_asked_for_is_theirs_to_answer()
+    {
+        var first = Written(Assessed(R.Initial(), R.VerdictProceed), DocSha);
+        var asked = Asked(Assessed(Incorporated(R.ApplyHumanResponse(first, false, R.ChoiceChange)), R.VerdictClarify));
+        asked.PendingWait!.PersonOnly.Should().BeTrue();
+        Marked(asked).Should().BeEmpty();
+
+        var auto = R.ApplyHumanResponse(asked, false, R.ChoiceAnswer, DesktopLoopSettle.ByOrchestrator);
+        (auto.PendingWait!.WaitId, auto.PendingWait.HandedOver).Should().Be((asked.PendingWait.WaitId, true));
+        R.ApplyHumanResponse(auto, false, R.ChoiceAnswer).Stage.Should().Be(R.Incorporate);
+
+        // A change the Orchestrator asked for keeps its questions open to both.
+        var its = Asked(Assessed(Incorporated(R.ApplyHumanResponse(first, false, R.ChoiceChange, DesktopLoopSettle.ByOrchestrator)), R.VerdictClarify));
+        its.PendingWait!.PersonOnly.Should().BeFalse();
     }
 
     // ── helpers ─────────────────────────────────────────────────────────

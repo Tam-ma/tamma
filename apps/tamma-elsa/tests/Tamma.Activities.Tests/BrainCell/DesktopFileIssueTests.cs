@@ -65,6 +65,21 @@ public class DesktopFileIssueTests
         call.Title.Should().StartWith("Tech debt: ");
     }
 
+    /// <summary>The question for the person does not name the Orchestrator's fix, whether it handed the choice over or a rule did.</summary>
+    [TestCase("person")]
+    [TestCase("tech_debt")]
+    public void A_fix_nobody_was_shown_does_not_go_into_the_issue(string decision)
+    {
+        var s = O.DebugDecide(O.StuckDebug() with { FileIssueSupported = true }, decision, Assess("leak", "degraded", "rare", "minor"), when: null, fix: "Pool the handles.");
+        s.PendingWait!.Kind.Should().Be("escalation");
+        s.Settle!.DecidedBy.Should().Be(decision == "person" ? DesktopReviewSettle.ByOrchestrator : DesktopReviewSettle.ByRule);
+        s.PendingWait.Question.Should().NotContain("Pool the handles");
+
+        string BodyAfter(string? answer) => ((ExactCall.FileIssue)D.StepFor(D.ApplyHumanResponse(s, false, "tech_debt", answer)).ExactCalls.Single()).Body;
+        BodyAfter(null).Should().NotContain("Pool the handles").And.NotContain("## Suggested fix");
+        BodyAfter("Close them in finally.").Should().Contain("## Suggested fix").And.Contain("Close them in finally.");
+    }
+
     [Test]
     public void Without_the_capability_the_deferral_stands_and_says_it_was_not_filed()
     {

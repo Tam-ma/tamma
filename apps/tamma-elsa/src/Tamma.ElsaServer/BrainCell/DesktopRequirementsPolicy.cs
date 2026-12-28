@@ -627,6 +627,8 @@ public static partial class DesktopRequirementsPolicy
             {
                 Changes = s.Changes + 1, IsChange = true, AskAgain = false, GeneralAsked = false,
                 RefusedSha256 = by == DesktopLoopSettle.ByPerson ? s.Document?.Sha256 ?? s.RefusedSha256 ?? "" : s.RefusedSha256,
+                // What is unclear about their change is theirs to say, not only whether the result is right.
+                NeedsPerson = s.NeedsPerson || by == DesktopLoopSettle.ByPerson,
                 Said = DesktopAuthors.Add(s.Said, RequestedChange + (s.Changes + 1).ToString(CultureInfo.InvariantCulture), by),
             }, Incorporate),
             _ => Terminal(cleared, Escalate, "needs_person", "A person needs to decide on this request."),

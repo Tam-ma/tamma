@@ -103,6 +103,18 @@ public class DesktopReviewProgressOtherFlowsTests
         D.StepFor(s).Brief.Should().Contain("Use a using block.");
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public void Debug_the_next_review_is_told_the_direction(bool persons)
+    {
+        const string direction = "Leave the pool as it is.";
+        var s = DebugDecide(StuckDebug(), persons ? "person" : "revise", Assess("leak", "wrong_results", "common", "major"), direction: persons ? null : direction);
+        s = persons ? D.ApplyHumanResponse(s, false, "retry", direction) : D.ApplyHumanResponse(s, false, "approve", null);
+        s = D.Advance(D.Advance(s, Ok, Fix('8')), Ok, DesktopDebugPolicyTests.VerifyReceipt());
+        s.Stage.Should().Be(D.Review);
+        D.StepFor(s).Brief.Should().Contain(DesktopLoopSettle.DirectionForReview(direction, persons ? DesktopLoopSettle.ByPerson : DesktopLoopSettle.ByOrchestrator).Trim());
+    }
+
     [Test]
     public void Debug_a_replan_looks_for_the_cause_again()
     {

@@ -524,7 +524,8 @@ public static partial class DesktopReviewSettle
     }
 
     /// <summary>What is carried out is kept whole or not at all: a proposal cut short would be approved without its end.</summary>
-    private static string? Whole(string? raw) => Text(raw, int.MaxValue) is { } text && WireText.Length(text) <= MaxReasonChars ? text : null;
+    private static string? Whole(string? raw)
+        => WireText.Length((raw ?? string.Empty).Trim()) <= MaxReasonChars && Text(raw, int.MaxValue) is { } text && WireText.Length(text) <= MaxReasonChars ? text : null;
 
     /// <summary>
     /// The review's issue list as the bridge stores it: the normalized list, or null when it is
