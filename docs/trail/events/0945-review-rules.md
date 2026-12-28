@@ -10,7 +10,7 @@ agent: claude-code
 
 ## What happened
 
-One text on reviews, documentation and choices was written for five repositories. This is the copy for this repository. The first version got "fix first" from all three reviewers.
+One text on reviews, documentation and choices was written for five repositories. This is the copy for this repository.
 
 ## What we learned
 
