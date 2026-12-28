@@ -226,6 +226,10 @@ public sealed record ReviewSettle
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public int EmptyAnswers { get; init; }
 
+    /// <summary>The loop was following a direction the person gave: what comes after it is theirs to decide.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AfterPersonsDirection { get; init; }
+
     [JsonIgnore] public bool IsDecided => DecidedBy is not null;
 }
 

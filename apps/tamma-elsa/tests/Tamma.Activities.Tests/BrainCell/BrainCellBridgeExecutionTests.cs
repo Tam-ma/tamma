@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Elsa.Common.Models;
 using System.Text.Json;
 using Elsa.Extensions;
@@ -35,13 +36,15 @@ public class BrainCellBridgeExecutionTests
     private const string Seat = "seat-1";
     private ElsaRuntimeHarness.Host _provider = null!;
     private MutableClock _clock = null!;
+    private OutputCapture _output = null!;
 
     [SetUp]
     public async Task SetUp()
     {
         _clock = new MutableClock(DateTimeOffset.UtcNow);
         var services = new ServiceCollection();
-        services.AddLogging();
+        _output = new OutputCapture();
+        services.AddLogging(b => b.SetMinimumLevel(LogLevel.Trace).AddProvider(_output));
         services.AddSingleton<TimeProvider>(_clock);
         services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
         services.AddSingleton<ICellCapabilityPolicy>(CellCapabilityPolicy.Desktop);
@@ -69,7 +72,11 @@ public class BrainCellBridgeExecutionTests
     }
 
     [TearDown]
-    public async Task TearDown() => await _provider.DisposeAsync();
+    public async Task TearDown()
+    {
+        await _provider.DisposeAsync();
+        _output.Dispose();
+    }
 
     [Test]
     public async Task Desktop_triage_redacts_input_and_answers_and_can_finish_a_no_deadline_wait()
@@ -246,6 +253,118 @@ public class BrainCellBridgeExecutionTests
             acceptance: new AcceptanceCounts { Criteria = 3, Met = 2, Unmet = 1, Untested = 0 }));
         ExpectExecute(r, "implement").Brief.Should().Contain("acceptance.json");
         (await EventsAsync(r.ElsaInstanceId)).Events.Should().NotContain(e => e.Kind == DesktopRunEventKinds.AcceptanceNotJudged);
+    }
+
+    [TestCase(ReceiptStatus.Blocked)]
+    [TestCase(ReceiptStatus.Failed)]
+    public async Task A_step_that_writes_and_commits_asks_the_person_about_a_denied_commit(ReceiptStatus status)
+    {
+        var r = await DriveToAsync("Describe the CSV export", "implement");
+        r = await NextAsync(r, "implement", Receipt(status, actionOutcome: ActionOutcome.Denied));
+        var wait = WaitOf(r);
+        (wait.StageId, wait.Kind, wait.ReasonCode).Should().Be(("implement", HumanWaitKind.ActionApproval, DesktopCyclePolicy.CommitDenied));
+        (await Bridge(b => b.RespondAsync(RespondRequest(r, wait.WaitId, "approve", answeredBy: AnsweredBy.Auto), default))).StatusCode.Should().Be(400);
+        ExpectExecute(await RespondAsync(r, wait.WaitId, "approve", answeredBy: AnsweredBy.User), "implement");
+    }
+
+    [Test]
+    public async Task A_part_whose_commit_was_denied_ends_and_the_issue_asks_the_person()
+    {
+        var r = await StartAsync("Describe the CSV export", labels: new() { "tamma:docs", "fanout:2" });
+        r = await NextAsync(r, "plan", Receipt(ReceiptStatus.Succeeded));
+        var parts = r.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children;
+        parts.Should().HaveCount(2);
+
+        var first = await NextAsync(ChildEnvelope(parts[0], r), "implement", Receipt(ReceiptStatus.Blocked, actionOutcome: ActionOutcome.Denied));
+        first.Decision.Should().BeOfType<InternalCellDecision.Escalate>().Which.Directive.ReasonCode.Should().Be("action_denied_in_child");
+        var second = await NextAsync(ChildEnvelope(parts[1], r), "implement", Receipt(ReceiptStatus.Blocked, actionOutcome: ActionOutcome.Denied));
+
+        r = await NextAsync(r, "implement", Receipt(ReceiptStatus.Blocked), new()
+        {
+            new InternalChildResult { ElsaInstanceId = first.ElsaInstanceId, Outcome = ChildOutcome.Escalated },
+            new InternalChildResult { ElsaInstanceId = second.ElsaInstanceId, Outcome = ChildOutcome.Escalated },
+        });
+        var wait = WaitOf(r);
+        (wait.StageId, wait.Kind, wait.ReasonCode).Should().Be(("implement", HumanWaitKind.ActionApproval, DesktopCyclePolicy.CommitDenied));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Work_the_person_sent_back_at_final_acceptance_waits_for_them_when_it_passes(bool accepts)
+    {
+        var r = await DriveToAsync("Add a CSV export with a header row", "accept");
+        r = await NextAsync(r, "accept", Receipt(ReceiptStatus.Blocked));
+        r = await RespondAsync(r, WaitOf(r).WaitId, "revise", answeredBy: AnsweredBy.User);
+        ExpectExecute(r, "implement");
+        r = await AgainToAcceptAsync(r);
+        r = await NextAsync(r, "accept", Accepted());
+
+        var wait = WaitOf(r);
+        (wait.StageId, wait.Kind, wait.ReasonCode, wait.ActionKey, wait.ExpiresAtMs, wait.Purpose)
+            .Should().Be(("accept", HumanWaitKind.Escalation, DesktopCyclePolicy.AcceptanceReview, null, 0L, WaitPurposes.Approval));
+        wait.Options.Select(o => o.Id).Should().Equal("accept", "revise", "abort");
+        wait.Options.Should().OnlyContain(o => o.Orchestrator != true);
+
+        foreach (var by in new AnsweredBy?[] { AnsweredBy.Auto, null })
+            (await Bridge(b => b.RespondAsync(RespondRequest(r, wait.WaitId, "accept", answeredBy: by), default))).StatusCode.Should().Be(400);
+
+        r = await RespondAsync(r, wait.WaitId, accepts ? "accept" : "revise", answeredBy: AnsweredBy.User);
+        if (accepts)
+        {
+            ExpectExecute(r, "push");
+            return;
+        }
+        ExpectExecute(r, "implement");
+        r = await AgainToAcceptAsync(r);
+        WaitOf(await NextAsync(r, "accept", Accepted())).ReasonCode.Should().Be(DesktopCyclePolicy.AcceptanceReview, "sent back twice");
+    }
+
+    [Test]
+    public async Task What_the_person_writes_when_sending_work_back_reaches_the_next_step_whole_and_no_output()
+    {
+        const string marker = "zebra-marker";
+        var words = (marker + string.Concat(Enumerable.Repeat(" The header row is missing.\nSort by date.", 120)))[..3_990] + " " + "last-word";
+        words.Length.Should().Be(4_000, "the most a client lets the person write");
+        var r = await DriveToAsync("Add a CSV export with a header row", "accept");
+        r = await NextAsync(r, "accept", Receipt(ReceiptStatus.Blocked));
+        r = await RespondAsync(r, WaitOf(r).WaitId, "revise", answer: words, answeredBy: AnsweredBy.User);
+
+        var brief = ExpectExecute(r, "implement").Brief;
+        brief.Should().Contain("Answer from the person:").And.Contain(words.Replace("\n", "\n> "));
+
+        // Another round with other words: those count, the ones before stay readable.
+        r = await AgainToAcceptAsync(r);
+        r = await NextAsync(r, "accept", Accepted());
+        r = await RespondAsync(r, WaitOf(r).WaitId, "revise", answer: "zebra-marker Use a semicolon instead.", answeredBy: AnsweredBy.User);
+        brief = ExpectExecute(r, "implement").Brief;
+        brief.Should().Contain("Answer from the person:\n\n> zebra-marker Use a semicolon instead.").And.Contain("The header row is missing.");
+
+        // An empty field, and what is written next to another choice.
+        r = await AgainToAcceptAsync(r);
+        r = await NextAsync(r, "accept", Accepted());
+        r = await RespondAsync(r, WaitOf(r).WaitId, "revise", answer: null, answeredBy: AnsweredBy.User);
+        ExpectExecute(r, "implement").Brief.Should().NotContain("Answer from the person:");
+        r = await AgainToAcceptAsync(r);
+        r = await NextAsync(r, "accept", Accepted());
+        r = await RespondAsync(r, WaitOf(r).WaitId, "accept", answer: "giraffe-marker", answeredBy: AnsweredBy.User);
+        ExpectExecute(r, "push");
+        BrainCellWire.Serialize((await StoredStateAsync(r.ElsaInstanceId)).Properties.ToDictionary(p => p.Key, p => p.Value?.ToString())).Should().NotContain("giraffe-marker");
+
+        BrainCellWire.Serialize(await EventsAsync(r.ElsaInstanceId)).Should().NotContain(marker);
+        _output.Seen.Should().NotBeEmpty("the capture is on");
+        _output.Seen.Should().NotContain(line => line.Contains(marker) || line.Contains("giraffe-marker"));
+    }
+
+    private static InternalAwaitHuman WaitOf(InternalCellDirectiveResponse r) => r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+
+    private async Task<InternalCellDirectiveResponse> AgainToAcceptAsync(InternalCellDirectiveResponse r)
+    {
+        r = await NextAsync(r, "implement", Receipt(ReceiptStatus.Succeeded));
+        r = await NextAsync(r, "verify", Verified());
+        r = await NextAsync(r, "sync", Receipt(ReceiptStatus.Succeeded));
+        r = await NextAsync(r, "review", Approved());
+        ExpectExecute(r, "accept");
+        return r;
     }
 
     [Test]
@@ -1678,5 +1797,42 @@ public class BrainCellBridgeExecutionTests
         await RefusedAsync("unexpected_calls", new StepReceipt { Status = ReceiptStatus.Succeeded, Calls = new() });
         System.Text.Json.JsonSerializer.Serialize((await StoredStateAsync(start.ElsaInstanceId)).Properties).Should().NotContain("private free text");
         ExpectExecute(await NextAsync(start, "plan", Receipt(ReceiptStatus.Succeeded)), "implement");
+    }
+
+    /// <summary>Everything the cell puts out besides its answers: log lines, metric names and tags, traces.</summary>
+    private sealed class OutputCapture : ILoggerProvider, ILogger
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> _seen = new();
+        private readonly System.Diagnostics.Metrics.MeterListener _meters = new();
+        private readonly System.Diagnostics.ActivityListener _traces;
+
+        public OutputCapture()
+        {
+            _meters.InstrumentPublished = (i, l) => l.EnableMeasurementEvents(i);
+            _meters.SetMeasurementEventCallback<long>((i, _, tags, _) => Add(i.Name, tags));
+            _meters.SetMeasurementEventCallback<int>((i, _, tags, _) => Add(i.Name, tags));
+            _meters.SetMeasurementEventCallback<double>((i, _, tags, _) => Add(i.Name, tags));
+            _meters.Start();
+            _traces = new System.Diagnostics.ActivityListener
+            {
+                ShouldListenTo = _ => true,
+                Sample = (ref System.Diagnostics.ActivityCreationOptions<System.Diagnostics.ActivityContext> _) => System.Diagnostics.ActivitySamplingResult.AllData,
+                ActivityStopped = a => _seen.Enqueue($"{a.DisplayName} {a.StatusDescription} {string.Join(' ', a.TagObjects)} {string.Join(' ', a.Events.SelectMany(e => e.Tags))}"),
+            };
+            System.Diagnostics.ActivitySource.AddActivityListener(_traces);
+        }
+
+        public IReadOnlyCollection<string> Seen => _seen;
+        private void Add(string name, ReadOnlySpan<KeyValuePair<string, object?>> tags) => _seen.Enqueue($"{name} {string.Join(' ', tags.ToArray())}");
+        public ILogger CreateLogger(string categoryName) => this;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            => _seen.Enqueue($"{logLevel} {eventId} {formatter(state, exception)} {exception}");
+        public void Dispose()
+        {
+            _meters.Dispose();
+            _traces.Dispose();
+        }
     }
 }

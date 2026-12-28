@@ -499,6 +499,10 @@ public class DesktopReviewProgressTests
         return s;
     }
 
+    /// <summary>From green: a new change, and the same blocking finding in its self-review.</summary>
+    internal static DesktopCodingState SameFindingAgain(DesktopCodingState s, int round)
+        => P.Advance(BackToSelfReview(s, 40, Sha((char)('a' + round))), W.OutcomeNeedsRevision, Rejected(40, Sha((char)('1' + round)), ("sum_order", "major", "acceptance")));
+
     internal static FindingAssessmentReceipt Assess(string id, string impact, string probability, string severity) => new()
     {
         Id = id, Impact = impact, Probability = probability, Severity = severity, Workaround = false,

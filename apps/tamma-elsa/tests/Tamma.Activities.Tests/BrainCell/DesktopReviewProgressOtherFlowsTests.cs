@@ -396,6 +396,26 @@ public class DesktopReviewProgressOtherFlowsTests
         return s;
     }
 
+    /// <summary>After a direction: new fixes, and the same finding until the loop is stuck again.</summary>
+    internal static DesktopDebugState SameFindingAgain(DesktopDebugState s)
+    {
+        for (var i = 0; i < 4 && s.Stage == D.Fix; i++)
+        {
+            s = D.Advance(s, Ok, Fix((char)('4' + i)));
+            s = D.Advance(s, Ok, DesktopDebugPolicyTests.VerifyReceipt());
+            s = D.Advance(s, Ok, Review(("leak", "major", "plan")));
+        }
+        return s;
+    }
+
+    /// <inheritdoc cref="SameFindingAgain(DesktopDebugState)"/>
+    internal static DesktopCycleState SameFindingAgain(DesktopCycleState s)
+    {
+        for (var i = 0; i < 4 && s.Stage == C.Implement; i++)
+            s = C.Advance(s with { Stage = C.Review }, W.OutcomeNeedsRevision, CycleReview(("ac1", "major", "acceptance")));
+        return s;
+    }
+
     internal static DesktopDebugState DebugDecide(
         DesktopDebugState s, string decision, FindingAssessmentReceipt assessment,
         string? direction = null, string? when = null, string? fix = null)

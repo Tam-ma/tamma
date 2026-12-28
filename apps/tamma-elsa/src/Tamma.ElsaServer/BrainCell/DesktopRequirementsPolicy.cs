@@ -67,6 +67,14 @@ public sealed record DesktopRequirementsState
     public PendingHumanWait? PendingWait { get; init; }
     public int WaitSeq { get; init; }
 
+    /// <summary>The document the person asked to change last (its hash). Set once, every later version waits for them.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RefusedSha256 { get; init; }
+
+    /// <summary>An assessment said that a person is needed, and no person has answered since.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool NeedsPerson { get; init; }
+
     public string? LastStage { get; init; }
     public string? ReasonCode { get; init; }
     public string? Message { get; init; }
@@ -457,7 +465,9 @@ public static partial class DesktopRequirementsPolicy
                     VerdictProceed => Go(next, Write),
                     // "A person is needed" never ends the request: ask the concrete open questions,
                     // or (no round left, nothing new to ask) write the requirements on stated assumptions.
-                    VerdictEscalate or VerdictClarify => AfterClarify(next),
+                    // Who answers is kept until the person did.
+                    VerdictEscalate => AfterClarify(next with { NeedsPerson = true }),
+                    VerdictClarify => AfterClarify(next),
                     _ => Retry(next, "verdict_missing"),
                 };
 
@@ -572,16 +582,19 @@ public static partial class DesktopRequirementsPolicy
     {
         if (s.IsTerminal) return s;
         // Without a round limit the open questions have their own way to the person (LeftToThePerson).
-        if (!(s.UntilAnswered && s.PendingWait?.ReasonCode is ReasonQuestions or ReasonUnsettled)
+        if ((!(s.UntilAnswered && s.PendingWait?.ReasonCode is ReasonQuestions or ReasonUnsettled) || s is { NeedsPerson: true, Stage: Ask })
             && AutomaticAnswers.HandOver(s.PendingWait, timedOut, choice, by) is { } handed)
             return s with { PendingWait = handed };
+        var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
+        // No client approves this for the person: one that tries gets the same wait back, now theirs.
+        if (!timedOut && by != DesktopLoopSettle.ByPerson && c == ChoiceApprove && s is { Stage: Approve, PendingWait: { } held } && ApprovalIsThePersons(s))
+            return s with { PendingWait = held with { PersonOnly = true, HandedOver = true } };
         var cleared = s with { PendingWait = null };
         if (timedOut)
             return Terminal(cleared, Halt, "wait_expired", "Nobody answered in time.");
         if (s.PendingWait is null)
             return Terminal(cleared, Escalate, "unexpected_response", "The run was not waiting for an answer.");
 
-        var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
         if (c == ChoiceRetry)
         {
             if (!s.KeepCountsOnAutoRetry)
@@ -593,6 +606,8 @@ public static partial class DesktopRequirementsPolicy
                 ? cleared with { IsRevision = true, Attempts = new Dictionary<string, int>(), AnsweredResultCode = answeredResult, SameResultAutoAnswered = null }
                 : cleared with { IsRevision = true, AnsweredResultCode = answeredResult, SameResultAutoAnswered = answeredResult };
         }
+        if (s.Stage == Ask && by == DesktopLoopSettle.ByPerson)
+            cleared = cleared with { NeedsPerson = false };
         if (s.UntilAnswered && by == DesktopLoopSettle.ByPerson)
             cleared = cleared with { FewestAsked = null, Stalls = 0 };
         else if (s.UntilAnswered && s.PendingWait.ReasonCode is ReasonQuestions or ReasonUnsettled && LeftToThePerson(s, c) is { } left)
@@ -611,6 +626,7 @@ public static partial class DesktopRequirementsPolicy
             (Approve, ChoiceChange) => Go(cleared with
             {
                 Changes = s.Changes + 1, IsChange = true, AskAgain = false, GeneralAsked = false,
+                RefusedSha256 = by == DesktopLoopSettle.ByPerson ? s.Document?.Sha256 ?? s.RefusedSha256 ?? "" : s.RefusedSha256,
                 Said = DesktopAuthors.Add(s.Said, "requested change " + (s.Changes + 1).ToString(CultureInfo.InvariantCulture), by),
             }, Incorporate),
             _ => Terminal(cleared, Escalate, "needs_person", "A person needs to decide on this request."),
@@ -784,7 +800,8 @@ public static partial class DesktopRequirementsPolicy
                 Kind = "question",
                 Purpose = WaitPurposes.Question,
                 ReasonCode = unsettled ? ReasonUnsettled : ReasonQuestions,
-                AutomaticRound = unsettled ? s.Stalls < MaxStalls : null,
+                AutomaticRound = unsettled ? !s.NeedsPerson && s.Stalls < MaxStalls : null,
+                PersonOnly = s.NeedsPerson,
                 Question = s.GeneralAsked ? "Tamma can't tell what is still open. Answer, or go ahead with stated assumptions."
                     : unsettled ? "This is still open after the answers so far. Answer it, or go ahead with stated assumptions."
                     : questions.Count == 1
@@ -802,10 +819,15 @@ public static partial class DesktopRequirementsPolicy
         };
     }
 
+    /// <summary>The person asked for a change before, or a person was needed and none has answered: then only they approve, whatever changed since.</summary>
+    private static bool ApprovalIsThePersons(DesktopRequirementsState s) => s.RefusedSha256 is not null || s.NeedsPerson;
+
     private static DesktopRequirementsState PauseForApproval(DesktopRequirementsState s)
     {
         s = ClearAnswered(s);
         var seq = s.WaitSeq + 1;
+        // A client approves by itself only what names an action: its automation level is about that action.
+        var actionKey = ApprovalIsThePersons(s) ? null : ApproveActionKey;
         return s with
         {
             Stage = Approve,
@@ -816,14 +838,16 @@ public static partial class DesktopRequirementsPolicy
                 Kind = "plan_decision",
                 Purpose = WaitPurposes.Approval,
                 ReasonCode = "requirements_review",
-                ActionKey = ApproveActionKey,
+                ActionKey = actionKey,
                 Assumed = s.Assumed ? true : null,
                 AssumptionReason = s.Assumed ? s.AssumptionReason : null,
                 // The list itself is in the wait's own field (DesktopAssumptions.WaitProperty).
-                Question = "Approve these requirements, or ask for a change." + DesktopAssumptions.ChangesNote(s.Assumptions),
+                Question = (s.RefusedSha256 is { Length: > 0 } refused && refused == s.Document?.Sha256
+                               ? "These are the same requirements as before your change: nothing in them is different. " : "")
+                           + "Approve these requirements, or ask for a change." + DesktopAssumptions.ChangesNote(s.Assumptions),
                 Options = new[]
                 {
-                    new DesktopWaitOption(ChoiceApprove, "Approve", ActionKey: ApproveActionKey),
+                    new DesktopWaitOption(ChoiceApprove, "Approve", ActionKey: actionKey),
                     new DesktopWaitOption(ChoiceChange, "Ask for a change"),
                 },
                 TimeoutSeconds = s.WaitTimeoutSeconds,

@@ -459,7 +459,7 @@ public static partial class DesktopCodingPolicy
             Stage = r.BackTo,
             IsRevision = true,
             Refusal = r with { DisputeAllowed = false },
-            LastNotes = string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer.Trim(), 2_000),
+            LastNotes = string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer.Trim(), DesktopAuthors.MaxAnswerChars(by)),
             LastNotesBy = string.IsNullOrWhiteSpace(answer) ? s.LastNotesBy : by,
         };
         switch (target)

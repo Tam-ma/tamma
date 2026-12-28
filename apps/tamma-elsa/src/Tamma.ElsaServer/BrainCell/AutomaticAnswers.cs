@@ -106,7 +106,7 @@ public static class AutomaticAnswers
                 (DesktopRequirementsPolicy.ReasonQuestions, DesktopRequirementsPolicy.ChoiceAnswer) => true,
                 (DesktopRequirementsPolicy.ReasonUnsettled, DesktopRequirementsPolicy.ChoiceAnswer) => roundLeft,
                 ("requirements_review", DesktopRequirementsPolicy.ChoiceChange) => roundLeft,
-                ("requirements_review", DesktopRequirementsPolicy.ChoiceApprove) => !MayChangeExisting(wait, assumptions),
+                ("requirements_review", DesktopRequirementsPolicy.ChoiceApprove) => wait.ActionKey is not null && !MayChangeExisting(wait, assumptions),
                 _ => false,
             },
             // More work within the limits only. Every other retry starts the attempts over, which is the person's.

@@ -1241,7 +1241,8 @@ public static partial class DesktopDebugPolicy
     {
         var used = s.SettleExtraRounds.TryGetValue(Review, out var u) ? u : 0;
         var settle = DesktopReviewSettle.Begin(
-            (s.Settle?.Seq ?? 0) + 1, Review, DesktopReviewSettle.Orchestrator, issues, reviewers: 1, used, s.Fix?.Sha256) with { Trigger = trigger };
+            (s.Settle?.Seq ?? 0) + 1, Review, DesktopReviewSettle.Orchestrator, issues, reviewers: 1, used, s.Fix?.Sha256)
+            with { Trigger = trigger, AfterPersonsDirection = s.LoopDirectionBy == DesktopLoopSettle.ByPerson };
         return Go(s with { Settle = settle }, SettleOrchestrator);
     }
 

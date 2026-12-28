@@ -91,6 +91,30 @@ public static partial class DesktopCodingPolicy
         return fact is not null ? DebugHandoff(counted with { DebugFact = fact }) : counted with { Stage = Green, IsRevision = true };
     }
 
+    /// <summary>The tests pass, but they are not the accepted ones: back for repair. A named problem, so a green in between does not start its count over.</summary>
+    private static DesktopCodingState VerifiedWithOtherTests(DesktopCodingState s, DesktopCodingState next)
+    {
+        const string problem = VerifyProblem + "accepted_tests_changed";
+        const string result = $"{Verify}|{Green}|{problem}";
+        var attempts = new Dictionary<string, int>(s.Attempts);
+        foreach (var key in new[] { problem, VerifyRounds, Green }) attempts[key] = attempts.GetValueOrDefault(key) + 1;
+        var counted = next with
+        {
+            Attempts = attempts,
+            VerifyRerun = false,
+            LastNotes = TestsChangedNote,
+            LastNotesBy = null,
+            LastResultCode = result,
+            AnsweredResultCode = s.AnsweredResultCode == result ? result : null,
+        };
+        if (CanAsk(s) && s.AnsweredResultCode == result)
+            return AskPerson(counted, Green, SameResultAfterAnswer,
+                $"The {Verify} stage came back the same right after your answer.{LastResult(counted)} What should Tamma do differently?");
+        return attempts[problem] >= s.MaxGreenAttempts || attempts[VerifyRounds] >= s.MaxReviewRounds
+            ? OutOfRefusals(counted, Green, attempts[problem])
+            : counted with { Stage = Green, IsRevision = true };
+    }
+
     /// <summary>
     /// The verification passed: what it and green counted is fixed. A problem with a name keeps its count, since one that
     /// comes back after a pass was not.

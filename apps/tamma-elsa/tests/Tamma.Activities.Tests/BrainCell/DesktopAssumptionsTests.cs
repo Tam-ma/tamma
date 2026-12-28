@@ -326,10 +326,21 @@ public class DesktopAssumptionsTests
 
         var coding = K.Initial(issue, isChild: true) with
         {
-            IsRevision = true, LastNotes = new string('n', 2_000), LastNotesBy = Orchestrator, Said = said, LoopDirection = new string('z', 1_000), IsRevisionRun = true,
+            IsRevision = true, LastNotes = new string('n', 3_000), LastNotesBy = Orchestrator, Said = said, LoopDirection = new string('z', 1_000), IsRevisionRun = true,
         };
         foreach (var stage in new[] { K.Design, K.Red, K.Green, K.RedReview, K.Refactor, K.Verify, K.SelfReview })
             K.StepFor(coding with { Stage = stage }).Brief.Length.Should().BeLessThanOrEqualTo(32_000, stage);
+        coding = coding with { LastNotes = new string('n', 4_000), LastNotesBy = DesktopLoopSettle.ByPerson };
+
+        // The same after the person sent the work back, with the longest words there are.
+        var back = C.ApplyHumanResponse(C.Advance(C.Initial(issue, isChild: false, protocolVersion: "v2", acceptanceSupported: true) with
+        {
+            Stage = C.Accept, Said = said.Select(w => w with { By = DesktopLoopSettle.ByPerson }).ToList(),
+        }, W.OutcomeBlocked, null), false, "revise", new string('p', 4_000));
+        var part = System.Text.Json.JsonSerializer.Deserialize<List<DesktopChildRequest>>(C.FanOutJsonFor(back)!, DesktopStepMailbox.Json)!.Single().IssueJson;
+        coding = coding with { IssueJson = part };
+        foreach (var stage in new[] { K.Design, K.Red, K.Green, K.RedReview, K.Refactor, K.Verify, K.SelfReview })
+            K.StepFor(coding with { Stage = stage }).Brief.Should().Contain(new string('p', 4_000)).And.Subject.Length.Should().BeLessThanOrEqualTo(32_000, stage);
     }
 
     [Test]

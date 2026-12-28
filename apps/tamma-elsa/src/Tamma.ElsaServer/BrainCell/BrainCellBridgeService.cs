@@ -1527,7 +1527,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             input[DesktopStepMailbox.InputHumanAnswer] = DesktopLoopSettle.DirectionIsLocal;
         // Triage, requirements, debug, catalog declarative flows, and waits with answer_stays_local
         // keep free-text answers on the computer; the cell keeps only the choice.
-        else if (directive.StageId != DesktopCyclePolicy.Accept && request.Answer is not null
+        // At final acceptance only what a person writes to send the work back or to try again: it is for the next step.
+        else if ((directive.StageId != DesktopCyclePolicy.Accept || (request.AnsweredBy == AnsweredBy.User && choice is ("revise" or "retry")))
+            && request.Answer is not null
             && !directive.AnswerStaysLocal && !(workflowId is not null && RequestOnDeviceRoots.Contains(workflowId))
             && !isCatalog && !ApprovalChanges.IsChoice(choice))
             input[DesktopStepMailbox.InputHumanAnswer] = request.Answer;
@@ -2720,6 +2722,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     {
         if (IsCatalogRun(state)) return wait.Options;
         wait = wait with { Options = WaitApprovals.Mark(wait) };
+        // Questions for the person. A client that did not ask for marks reads "nothing is marked" as "everything is open", so handing them over is.
+        if (PropString(state, PropMarkedAnswers) != "true" && PropString(state, PropWorkflowId) == DesktopRequirementsPolicy.WorkflowId && wait.WaitReasonCode == DesktopRequirementsPolicy.ReasonQuestions
+            && PropString(state, AutomaticAnswers.HandedOverProperty) != "true" && PropString(state, AutomaticAnswers.PersonOnlyProperty) == "true")
+            return wait.Options?.Select(o => o with { Orchestrator = o.Id == DesktopRequirementsPolicy.ChoiceEscalate }).ToList();
         return PropString(state, PropMarkedAnswers) != "true" ? wait.Options
             : AutomaticAnswers.Mark(PropString(state, PropWorkflowId), wait, DesktopAssumptions.Read(PropString(state, DesktopAssumptions.WaitProperty)),
                 PropString(state, AutomaticAnswers.RoundProperty) == "true", PropString(state, AutomaticAnswers.PersonOnlyProperty) == "true");

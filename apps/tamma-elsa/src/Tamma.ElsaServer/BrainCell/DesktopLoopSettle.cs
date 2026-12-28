@@ -44,6 +44,20 @@ public static class DesktopLoopSettle
     /// <summary>This many automatic answers in a row that bring nothing new make the question the person's.</summary>
     public const int MaxEmptyAnswers = 2;
 
+    /// <summary>The most of a person's direction that every brief of the loop can carry.</summary>
+    public const int MaxPersonsDirectionChars = 1_000;
+
+    private const string DirectionGoesOn = " [cut here: the person wrote more]";
+
+    /// <summary>The person's own words; a longer text says that it was cut.</summary>
+    private static string? PersonsWords(string? answer)
+        => DesktopReviewSettle.Text(answer, int.MaxValue) is not { } words ? null
+            : words.Length <= MaxPersonsDirectionChars ? words
+            : words[..(MaxPersonsDirectionChars - DirectionGoesOn.Length)] + DirectionGoesOn;
+
+    /// <summary>The longest note that carries <paramref name="direction"/>: it comes on top of what a note may hold.</summary>
+    public static int MaxNoteChars(string? direction) => 2_000 + (direction?.Length ?? 0);
+
     /// <summary>The direction for a person who gave none here: their words may be on their computer, where the next step runs. Tamma's words, not theirs.</summary>
     public const string PersonsWordsAreLocal =
         "Go on. If the person wrote something about it in the thread on this computer, follow that; otherwise try another way than before";
@@ -102,7 +116,7 @@ public static class DesktopLoopSettle
         if (string.IsNullOrWhiteSpace(answer))
             return (null, false);
         if (by == ByPerson)
-            return (DesktopReviewSettle.Text(answer), false);
+            return (PersonsWords(answer), false);
         if (IsDirectionDocument(answer) || string.Equals(answer, DirectionIsLocal, StringComparison.Ordinal))
             return (DirectionIsLocal, false);
         return (null, true);
@@ -173,8 +187,8 @@ public static class DesktopLoopSettle
         };
     }
 
-    /// <summary>The Orchestrator had nothing new to say, so nothing here is for it any more.</summary>
-    private static bool IsPersonOnly(ReviewSettle settle) => settle.EmptyAnswers >= MaxEmptyAnswers;
+    /// <summary>The Orchestrator had nothing new to say, or the loop was following the person's direction: nothing here is for it any more.</summary>
+    private static bool IsPersonOnly(ReviewSettle settle) => settle.AfterPersonsDirection || settle.EmptyAnswers >= MaxEmptyAnswers;
 
     /// <summary>The action of a round with a new direction; none when only the person may start it.</summary>
     private static string? DirectionKeyOf(ReviewSettle settle)
@@ -186,7 +200,7 @@ public static class DesktopLoopSettle
 
     /// <summary>One extra round for a stuck loop goes without the person. Past the round cap, after that round, and when the Orchestrator has no direction, it takes the person.</summary>
     private static bool HasAutomaticRound(ReviewSettle settle)
-        => settle.Trigger == DesktopReviewProgress.StuckReason && settle.ReviseAllowed && settle.EmptyAnswers < MaxEmptyAnswers;
+        => settle.Trigger == DesktopReviewProgress.StuckReason && settle.ReviseAllowed && !IsPersonOnly(settle);
 
     /// <summary>
     /// True when <paramref name="wait"/> is this loop settle's own wait (<see cref="WaitFor"/>), not
@@ -230,7 +244,7 @@ public static class DesktopLoopSettle
                     return new LoopAnswer.AskAgain(settle, "An automatic direction must use the direction document hash form. ");
                 return new LoopAnswer.AskAgain(settle with { EmptyAnswers = settle.EmptyAnswers + 1 }, "A direction needs text: write it as the answer. ");
             }
-            case ChoiceRetry when DesktopReviewSettle.Text(answer) is { } direction:
+            case ChoiceRetry when (by == ByPerson ? PersonsWords(answer) : DesktopReviewSettle.Text(answer)) is { } direction:
                 return new LoopAnswer.Continue(settle, direction, Replan: false, by);
             case ChoiceRetry when by == ByPerson:
                 return new LoopAnswer.Continue(settle, PersonsWordsAreLocal, Replan: false, by);

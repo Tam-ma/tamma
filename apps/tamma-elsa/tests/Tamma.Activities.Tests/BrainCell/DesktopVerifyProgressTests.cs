@@ -243,7 +243,9 @@ public class DesktopVerifyProgressTests
             // Also for a code task: a new coding run would start again at the design, without the approval.
             C.IsFanOutStage(after).Should().BeFalse();
             C.StepJsonFor(after).Should().Contain("commit it as it is").And.Contain("commit");
-            C.Advance(after, W.OutcomeSucceeded, "{}").Stage.Should().Be(C.Verify);
+            // A coding part that stopped there still has its later stages to do.
+            var committed = C.Advance(after, W.OutcomeSucceeded, "{}");
+            (committed.Stage, C.IsFanOutStage(committed)).Should().Be(s.DelegatesCoding ? (C.Implement, true) : (C.Verify, false));
             DeniedWait(C.Advance(after, W.OutcomeDenied, "{\"action_key\":\"commit\"}").PendingWait!);
         }
         // The approval is for that one commit: later work goes through coding again.

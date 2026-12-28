@@ -454,6 +454,11 @@ public sealed class IssueContext
     [JsonPropertyName("original_request")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? OriginalRequest { get; init; }
+
+    /// <summary>Set by the cell on a child run that follows a person's answer: their words, whole, the newest last. One a client sends is dropped.</summary>
+    [JsonPropertyName("person_said")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? PersonSaid { get; init; }
 }
 
 public sealed class InternalCaller
