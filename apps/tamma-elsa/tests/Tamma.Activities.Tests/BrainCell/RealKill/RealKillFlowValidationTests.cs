@@ -126,7 +126,7 @@ public class RealKillFlowValidationTests
         (deleted, busy, retFailed).Should().Be((3L, 0L, 0L));
 
         RealCellServerProcess.TryParseParkedSweepSummary(
-            "[12:00:01 INF] Brain cell parked-run sweep closed 1 run(s) run_expired; 0 failed, left for the next sweep.",
+            "[12:00:01 INF] Brain cell cancel-recovery sweep finished 1 interrupted cancel(s); 0 failed, left for the next sweep.",
             out var closed, out var parkedFailed).Should().BeTrue();
         (closed, parkedFailed).Should().Be((1, 0));
 
@@ -134,7 +134,7 @@ public class RealKillFlowValidationTests
         RealCellServerProcess.TryParseRetentionSweepSummary(
             "[12:00:00 INF] Desktop run retention on: deleting runs idle for 46h", out _, out _, out _).Should().BeFalse();
         RealCellServerProcess.TryParseParkedSweepSummary(
-            "[12:00:00 INF] Brain cell parked-run deadline on: closing runs parked at a client step", out _, out _).Should().BeFalse();
+            "[12:00:00 INF] Brain cell cancel-recovery sweep on: sweeping every 30 min.", out _, out _).Should().BeFalse();
 
         // Waiting for a sweep summary that never arrives (simulating an unfinished sweep) must time out.
         var never = new TaskCompletionSource<(int Closed, int Failed)>(TaskCreationOptions.RunContinuationsAsynchronously);

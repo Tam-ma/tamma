@@ -129,9 +129,11 @@ internal static class ElsaRuntimeHarness
             catch (Exception ex) { firstFailure ??= ex; }
         }
 
+        var stopTimeout = scheduler?.DrainTimeout ?? DrainingTestScheduler.DefaultDrainTimeout;
         foreach (var hosted in provider.GetServices<IHostedService>().Reverse())
         {
-            try { await hosted.StopAsync(CancellationToken.None).ConfigureAwait(false); }
+            using var stopCts = new CancellationTokenSource(stopTimeout);
+            try { await hosted.StopAsync(stopCts.Token).ConfigureAwait(false); }
             catch (Exception ex) { firstFailure ??= ex; }
         }
 

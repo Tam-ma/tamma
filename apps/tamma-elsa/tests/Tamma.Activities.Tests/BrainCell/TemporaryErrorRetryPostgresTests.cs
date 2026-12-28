@@ -146,11 +146,25 @@ public class TemporaryErrorRetryPostgresTests
         services.AddSingleton<ICellCapabilityPolicy>(CellCapabilityPolicy.Desktop);
         services.AddSingleton<WorkflowSeedReadiness>();
         services.AddSingleton<IDistributedLockProvider>(lockProvider);
+        var fence = new PostgresRunClaimFence(connectionString);
+        var seatStore = new PostgresSeatErasureStore(connectionString);
+        var saveInterceptor = new RunClaimFencingSaveChangesInterceptor();
+        var cmdInterceptor = new RunClaimFencingCommandInterceptor();
+        services.AddSingleton<IRunClaimFence>(fence);
+        services.AddSingleton(fence);
+        services.AddSingleton<ISeatErasureStore>(seatStore);
+        services.AddSingleton(seatStore);
         services.AddElsa(elsa =>
         {
             elsa.UseWorkflowManagement(m => m.UseEntityFrameworkCore(ef =>
             {
                 ef.UsePostgreSql(connectionString);
+                var orig = ef.DbContextOptionsBuilder;
+                ef.DbContextOptionsBuilder = (sp, db) =>
+                {
+                    orig(sp, db);
+                    db.AddInterceptors(saveInterceptor, cmdInterceptor);
+                };
                 ef.RunMigrations = true;
             }));
             elsa.UseWorkflowRuntime(r =>
@@ -158,6 +172,12 @@ public class TemporaryErrorRetryPostgresTests
                 r.UseEntityFrameworkCore(ef =>
                 {
                     ef.UsePostgreSql(connectionString);
+                    var orig = ef.DbContextOptionsBuilder;
+                    ef.DbContextOptionsBuilder = (sp, db) =>
+                    {
+                        orig(sp, db);
+                        db.AddInterceptors(saveInterceptor, cmdInterceptor);
+                    };
                     ef.RunMigrations = true;
                 });
                 r.DistributedLockProvider = _ => lockProvider;
@@ -166,6 +186,9 @@ public class TemporaryErrorRetryPostgresTests
             elsa.AddActivitiesFrom<WaitForDesktopStepActivity>();
             elsa.AddActivitiesFrom<DesktopCycleInitActivity>();
         });
+
+        services.AddErasedRunSkippingWorkflowResumer();
+        services.AddSchemaGatedBackgroundExecution();
 
         var runtimeDescriptor = services.LastOrDefault(d => d.ServiceType == typeof(IWorkflowRuntime));
         if (runtimeDescriptor is not null)
@@ -187,7 +210,14 @@ public class TemporaryErrorRetryPostgresTests
                     TimeSpan.FromSeconds(15),
                     sp.GetService<IWorkflowScheduler>(),
                     TimeSpan.FromMilliseconds(200),
-                    sp.GetService<ILogger<DistributedLockingWorkflowRuntime>>());
+                    sp.GetService<ILogger<DistributedLockingWorkflowRuntime>>(),
+                    claimFence: sp.GetRequiredService<IRunClaimFence>(),
+                    brainCellOptions: sp.GetRequiredService<BrainCellOptions>(),
+                    readiness: sp.GetRequiredService<WorkflowSeedReadiness>(),
+                    flowState: sp.GetService<Tamma.ElsaServer.BrainFlows.Store.BrainFlowStoreState>(),
+                    instances: sp.GetService<IWorkflowInstanceStore>(),
+                    seatErasureStore: sp.GetService<ISeatErasureStore>(),
+                    time: sp.GetService<TimeProvider>());
             }, runtimeDescriptor.Lifetime));
         }
 
@@ -210,6 +240,8 @@ public class TemporaryErrorRetryPostgresTests
             await scope.ServiceProvider.GetRequiredService<IDbContextFactory<ManagementElsaDbContext>>().CreateDbContext().Database.MigrateAsync();
             await scope.ServiceProvider.GetRequiredService<IDbContextFactory<RuntimeElsaDbContext>>().CreateDbContext().Database.MigrateAsync();
         }
+        await fence.EnsureSchemaAsync(CancellationToken.None);
+        await seatStore.EnsureSchemaAsync(CancellationToken.None);
         await ElsaRuntimeHarness.StartAsync(cell);
         await SampleFlowCell.SeedAsync(cell, SampleFlowCell.Flows.Concat(extraFlows).ToArray());
         return cell;

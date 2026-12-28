@@ -108,6 +108,14 @@ public class BackgroundActorRegistrationSweepTests
             // 2026-12-15 (review of #758) — re-queues saved document decisions after a restart,
             // registered in Tamma.ElsaServer/Program.cs on every engine.
             BackgroundActor.EarlyDocumentDecisionSweep,
+            // 2026-12-26 — brain-cell pending-receipt and overdue-deadline reconciliation, registered
+            // in Tamma.ElsaServer/Program.cs in every enabled cell.
+            BackgroundActor.BrainCellOverdueTimerService,
+            // 2026-12-26 — single-fire scheduler shutdown drain, registered in Tamma.ElsaServer/Program.cs
+            // in every pool.
+            BackgroundActor.SingleFireScheduler,
+            // Register scheduled seat-erasure maintenance.
+            BackgroundActor.BrainCellSeatErasureMaintenanceService,
         };
 
     /// <summary>
@@ -334,8 +342,11 @@ public class BackgroundActorRegistrationSweepTests
         // 9 → 10 (2026-12-14): + BrainCellParkedRunService (every enabled cell).
         // 10 → 11 (2026-12-15): + EarlyDocumentDecisionSweep (every engine; review of #758).
         // 11 → 10 (2026-12-22): - AgentSeeder.
-        ActorsRegisteredInTheElsaServerHostOnly.Should().HaveCount(10,
-            "Tamma.ElsaServer/Program.cs has exactly ten AddHostedService lines. A change means "
+        // 10 → 11 (2026-12-26): + BrainCellOverdueTimerService (every enabled cell).
+        // 11 → 12 (2026-12-26): + SingleFireScheduler (every pool).
+        // 12 → 13 (2026-12-26): + BrainCellSeatErasureMaintenanceService (every enabled cell).
+        ActorsRegisteredInTheElsaServerHostOnly.Should().HaveCount(13,
+            "Tamma.ElsaServer/Program.cs has exactly thirteen hosted service registrations. A change means "
             + "the un-swept blind spot grew or shrank — say so explicitly rather than letting it "
             + "drift.");
     }

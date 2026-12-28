@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Elsa.Workflows;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
@@ -509,18 +510,15 @@ public class BrainCellSubFlowBridgeTests
     }
 
     [Test]
-    public async Task The_deadline_for_forgotten_runs_ends_every_level()
+    public async Task The_parked_run_sweep_never_ends_running_levels()
     {
         var (root, _, _) = await ThreeLevelsAsync();
         using (var scope = _cell.Services.CreateScope())
         {
             var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
-            (await bridge.ExpireParkedRunAsync(root.ElsaInstanceId, DateTimeOffset.UtcNow.AddDays(1), default)).Should().BeTrue();
+            (await bridge.ExpireParkedRunAsync(root.ElsaInstanceId, DateTimeOffset.UtcNow.AddDays(1), default)).Should().BeFalse();
         }
-        (await LiveAsync()).Should().Be(0);
-        var ended = (await ResumeAsync(root)).Value!;
-        ended.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.Code.Should().Be(HaltCode.RunExpired);
-        ended.EndedByCell.Should().BeTrue();
+        (await LiveAsync()).Should().Be(3);
     }
 
     [Test]
@@ -722,6 +720,19 @@ public class BrainCellSubFlowBridgeTests
             await scope.ServiceProvider.GetRequiredService<IBookmarkStore>().DeleteAsync(new BookmarkFilter { WorkflowInstanceId = root.Id });
         ChildOf(await StartAsync(runId: "run-crash")).Should().NotBeNull();
         (await InstancesAsync()).Should().HaveCount(2);
+    }
+
+    [Test]
+    public async Task Catalog_sub_flow_parent_and_child_ids_carry_tbr_prefix()
+    {
+        await CellAsync(Parent(), Child());
+        var parent = await StartAsync(runId: "run-subflow-prefix");
+        var child = ChildOf(parent);
+
+        Regex.IsMatch(parent.ElsaInstanceId, "^tbr-[0-9a-f]{32}$")
+            .Should().BeTrue($"catalog root id '{parent.ElsaInstanceId}' must carry tbr- prefix");
+        Regex.IsMatch(child.ElsaInstanceId, "^tbr-[0-9a-f]{32}$")
+            .Should().BeTrue($"catalog sub_flow child id '{child.ElsaInstanceId}' must carry tbr- prefix");
     }
 
     // ── versions ────────────────────────────────────────────────────────

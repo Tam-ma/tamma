@@ -247,7 +247,7 @@ public class BrainCellFlowPoolTests
                 .UpdateUpdatedTimestampAsync(run.ElsaInstanceId, DateTimeOffset.UtcNow.AddHours(-options.ParkedRunHours - 1));
         var sweep = new BrainCellParkedRunService(cell.Services.GetRequiredService<IServiceScopeFactory>(), options, TimeProvider.System,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<BrainCellParkedRunService>.Instance);
-        (await sweep.SweepOnceAsync(default)).Should().Be(1);
-        (await ActiveAsync(Caller(pool))).Should().BeEmpty();
+        (await sweep.SweepOnceAsync(default)).Should().Be(0, "running runs are never ended by age");
+        (await ActiveAsync(Caller(pool))).Should().Equal(run.ElsaInstanceId);
     }
 }

@@ -175,7 +175,10 @@ public class ActionVocabularyCountTests
         // 39 → 40 (2026-12-15, review of #758: + automation:early-document-decision-sweep, re-queues saved document decisions after a restart — machinery).
         // 40 → 41 (2026-12-22: + automation:published-prompt-refresher — machinery).
         // 41 → 40 (2026-12-22: - automation:agent-seeder, prompts live in the prompt store).
-        Enum.GetValues<BackgroundActor>().Should().HaveCount(40);
+        // 40 → 41 (2026-12-26: + automation:brain-cell-overdue-timer-service — machinery).
+        // 41 → 42 (2026-12-26: + automation:single-fire-scheduler — machinery).
+        // 42 → 43 (2026-12-26: + automation:brain-cell-seat-erasure-maintenance-service — machinery).
+        Enum.GetValues<BackgroundActor>().Should().HaveCount(43);
     }
 
     [Test]
@@ -288,7 +291,10 @@ public class ActionVocabularyCountTests
         // 335 → 336 (2026-12-22: + automation:published-prompt-refresher).
         // 336 → 335 (2026-12-22: - automation:agent-seeder).
         // 335 → 340 — agent-action 111 → 116 (prompts from the store).
-        ActionCatalog.All.Should().HaveCount(340);
-        ActionCatalog.ByKey.Should().HaveCount(340);
+        // 340 → 341 (2026-12-26: + automation:brain-cell-overdue-timer-service).
+        // 341 → 342 (2026-12-26: + automation:single-fire-scheduler).
+        // 342 → 343 (2026-12-26: + automation:brain-cell-seat-erasure-maintenance-service — machinery).
+        ActionCatalog.All.Should().HaveCount(343);
+        ActionCatalog.ByKey.Should().HaveCount(343);
     }
 }

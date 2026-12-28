@@ -2017,6 +2017,7 @@ public class CatalogScriptRealKillTests
         await PostgresKillHarness.BackdateInstanceTimestampsAsync(db.ConnectionString, runBIds, TimeSpan.FromDays(30));
         await PostgresKillHarness.BackdateInstanceTimestampsAsync(db.ConnectionString, canaryRetentionIds, TimeSpan.FromDays(30));
         await PostgresKillHarness.BackdateInstanceTimestampsAsync(db.ConnectionString, new[] { canaryParkedMainId }, TimeSpan.FromHours(30));
+        await PostgresKillHarness.MarkInterruptedCancelAsync(db.ConnectionString, canaryParkedMainId);
 
         await using var server2 = RealCellServerProcess.Start(
             db.ConnectionString, key, resumeUnclaimed: false, cellId: "sc14-c2", captureSweepSummaries: true);
@@ -2025,7 +2026,7 @@ public class CatalogScriptRealKillTests
         var retentionSummary = await server2.WaitForRetentionSweepSummaryAsync();
         retentionSummary.Should().Be((3L, 0L, 0L), "retention sweep must finish cleanly after deleting the 3-instance control run");
         var parkedSummary = await server2.WaitForParkedSweepSummaryAsync();
-        parkedSummary.Should().Be((1, 0), "parked-run sweep must finish cleanly after expiring the single control run");
+        parkedSummary.Should().Be((1, 0), "cancel-recovery sweep must finish cleanly after closing the interrupted cancel control run");
 
         foreach (var id in canaryRetentionIds)
             await PostgresKillHarness.WaitUntilInstanceDeletedAsync(db.ConnectionString, id);
@@ -2034,17 +2035,15 @@ public class CatalogScriptRealKillTests
             canaryParkedMainId,
             "Finished",
             "Cancelled",
-            expectedDirectiveReasonCode: "run_expired");
+            expectedDirectiveReasonCode: "cancelled");
 
-        // Confirm both target roots were actually checked by the startup sweep before any client call.
+        // Open runs are skipped by both finished-only retention and cancel-recovery sweeps without taking claims.
         var (genAfterA, _, _) = await PostgresKillHarness.GetClaimRowAsync(
             db.ConnectionString, handlesA.MainWaitingPart.ElsaInstanceId);
         var (genAfterB, _, _) = await PostgresKillHarness.GetClaimRowAsync(
             db.ConnectionString, handlesB.MainWaitingPart.ElsaInstanceId);
-        genAfterA.Should().NotBeNull();
-        genAfterA!.Value.Should().BeGreaterThan(genBeforeA!.Value, "startup sweep must have checked target root A");
-        genAfterB.Should().NotBeNull();
-        genAfterB!.Value.Should().BeGreaterThan(genBeforeB!.Value, "startup sweep must have checked target root B");
+        genAfterA.Should().Be(genBeforeA, "startup sweeps must leave open target root A untouched");
+        genAfterB.Should().Be(genBeforeB, "startup sweeps must leave open target root B untouched");
 
         using var client2 = new SignedBridgeHttpClient(server2);
 

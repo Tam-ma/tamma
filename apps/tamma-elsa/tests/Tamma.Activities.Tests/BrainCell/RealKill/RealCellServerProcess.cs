@@ -93,7 +93,7 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
         RegexOptions.Compiled);
 
     private static readonly Regex ParkedSweepSummaryPattern = new(
-        @"Brain cell parked-run sweep closed (?<closed>\d+) run\(s\) run_expired; (?<failed>\d+) failed, left for the next sweep\.",
+        @"Brain cell cancel-recovery sweep finished (?<closed>\d+) interrupted cancel\(s\); (?<failed>\d+) failed, left for the next sweep\.",
         RegexOptions.Compiled);
 
     private readonly Process _process;

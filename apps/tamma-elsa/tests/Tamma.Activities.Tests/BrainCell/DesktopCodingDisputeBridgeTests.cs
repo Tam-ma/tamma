@@ -73,7 +73,7 @@ public class DesktopCodingDisputeBridgeTests
         });
         services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();
-        services.AddSingleton<IRunClaimFence>(_fence = new InMemoryRunClaimFence());
+        services.AddSingleton<IRunClaimFence>(_fence = new InMemoryRunClaimFence(_time));
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         _provider = await ElsaRuntimeHarness.StartHostAsync(services);
 

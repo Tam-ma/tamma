@@ -12,36 +12,23 @@ using Tamma.ElsaServer.Workflows;
 namespace Tamma.ElsaServer.BrainCell;
 
 /// <summary>
-/// Closes bridge runs no client came back to, in <b>every</b> pool. A step or fan-in bookmark
-/// has no deadline of its own: expiry otherwise comes only when the gateway resumes the run with
-/// <c>expired: true</c>, so a client that disappears leaves the instance parked, and the SaaS
-/// pool has no retention sweep to remove it.
+/// Background cancel-recovery sweep in <b>every</b> enabled pool: finishes runs whose explicit
+/// cancellation was interrupted mid-flight (marked with cancel-in-progress or left half-cancelled),
+/// and prunes expired claim tombstones.
 ///
-/// <para>Each sweep (every <see cref="BrainCellOptions.RetentionSweepMinutes"/>) finds runs whose
-/// root waits at a client step (<c>execute</c> or fan-in) and in which no instance was updated for
-/// <see cref="BrainCellOptions.ParkedRunHours"/>. The bridge closes each one under the run's locks
-/// (<see cref="ElsaBrainCellBridgeService.ExpireParkedRunAsync"/>): its children end
-/// (<c>parent_expired</c>), then the root ends <c>run_expired</c>. A run waiting on a person is
-/// never closed here: a question waits until it is answered, or until its own timeout. Neither is a
-/// run waiting for a pull request's checks (<c>forge.pr.checks.wait</c>); with <c>deadline_minutes</c> that
-/// holds until the deadline, and <see cref="BrainCellOptions.ParkedRunHours"/> then counts from there.</para>
+/// <para>Running runs are never ended automatically by age or inactivity: explicit cancellation,
+/// flow-defined deadlines, seat erasure, and pool reset remain active.</para>
 ///
-/// <para>Work is bounded: at most <see cref="MaxCandidatesPerSweep"/> runs are tried per sweep,
-/// oldest first. The store cannot filter on what a run waits for, so the sweep pages through the
-/// idle instances (<see cref="PageSize"/> at a time, at most <see cref="MaxScannedPerSweep"/>) and
-/// skips those that can never be closed here (a run waiting on a person or for checks). When they fill a sweep,
-/// the next one goes on behind them, so they never hide a parked run. A run that fails or is busy is left for the next
-/// sweep. Logs carry counts only.</para>
-///
-/// <para>The cell sees only its own state. A client that keeps a step open for longer than
-/// <see cref="BrainCellOptions.ParkedRunHours"/> (for example, an approval prompt on the
-/// computer nobody answers) looks parked to the cell, and its run is closed <c>run_expired</c>.</para>
+/// <para>Work is bounded with independent database-ordered <c>(UpdatedAt, Id)</c> keyset cursors
+/// for running-marked and finished-half-cancelled runs so busy rows never starve later candidates.
+/// Logs carry counts and error types only.</para>
 /// </summary>
 public sealed class BrainCellParkedRunService(
     IServiceScopeFactory scopeFactory,
     BrainCellOptions options,
     TimeProvider time,
-    ILogger<BrainCellParkedRunService> logger) : BackgroundService
+    ILogger<BrainCellParkedRunService> logger,
+    WorkflowSeedReadiness? readiness = null) : BackgroundService
 {
     public const int DefaultMaxCandidatesPerSweep = 500;
     public const int DefaultPageSize = 500;
@@ -78,13 +65,11 @@ public sealed class BrainCellParkedRunService(
         }
     }
 
-    // Keyset (UpdatedAt, Id) cursors for both cancel and idle phases so busy rows never starve later candidates.
-    private readonly SweepCursorState _idleCursor = new();
+    // Keyset (UpdatedAt, Id) cursors for interrupted-cancel recovery so busy rows never starve later candidates.
     private readonly SweepCursorState _cancelRunningCursor = new();
     private readonly SweepCursorState _cancelFinishedCursor = new();
-    private bool _delayRepairPending = true;
 
-    /// <summary>Every enabled cell, whatever its pool.</summary>
+    /// <summary>Every enabled cell, whatever its pool (runs interrupted-cancel recovery; never ends running runs by age).</summary>
     public static bool AppliesTo(BrainCellOptions options) => options.Enabled;
 
     /// <summary>A run with nothing updated strictly before this is parked too long.</summary>
@@ -99,26 +84,30 @@ public sealed class BrainCellParkedRunService(
     {
         if (!AppliesTo(options)) return;
         logger.LogInformation(
-            "Brain cell parked-run deadline on: closing runs parked at a client step for {Hours}h, sweeping every {SweepMinutes} min.",
-            options.ParkedRunHours, options.RetentionSweepMinutes);
+            "Brain cell cancel-recovery sweep on: sweeping every {SweepMinutes} min.",
+            options.RetentionSweepMinutes);
 
-        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(options.RetentionSweepMinutes), time);
-        await TryRepairMissingDelayBookmarksAsync(stoppingToken).ConfigureAwait(false);
-        if (_delayRepairPending)
+        try
         {
-            // If scheduling failed at startup (e.g. transient scheduler error), retry shortly
-            // without waiting for a restart or a full 30-minute sweep interval.
-            try { await Task.Delay(TimeSpan.FromSeconds(5), time, stoppingToken).ConfigureAwait(false); }
-            catch (OperationCanceledException) { return; }
-            await TryRepairMissingDelayBookmarksAsync(stoppingToken).ConfigureAwait(false);
+            await using var readyScope = scopeFactory.CreateAsyncScope();
+            await StartupSchemaReadiness.WaitAsync(readyScope.ServiceProvider, stoppingToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            return;
         }
 
+        while (!DistributedLockingWorkflowRuntime.IsCellReady(options, readiness))
+        {
+            try { await Task.Delay(TimeSpan.FromMilliseconds(200), time, stoppingToken).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return; }
+        }
+
+        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(options.RetentionSweepMinutes), time);
         do
         {
             try
             {
-                if (_delayRepairPending)
-                    await TryRepairMissingDelayBookmarksAsync(stoppingToken).ConfigureAwait(false);
                 await SweepOnceAsync(stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -127,36 +116,10 @@ public sealed class BrainCellParkedRunService(
             }
             catch (Exception ex)
             {
-                logger.LogError("Brain cell parked-run sweep failed ({ErrorType}); retrying next sweep.", ex.GetType().Name);
+                logger.LogError("Brain cell cancel-recovery sweep failed ({ErrorType}); retrying next sweep.", ex.GetType().Name);
             }
         }
         while (await WaitNextAsync(timer, stoppingToken).ConfigureAwait(false));
-    }
-
-    private async Task TryRepairMissingDelayBookmarksAsync(CancellationToken ct)
-    {
-        try
-        {
-            await using var scope = scopeFactory.CreateAsyncScope();
-            if (scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>() is ElsaBrainCellBridgeService bridge)
-            {
-                var (_, repairFailed) = await bridge.RepairMissingDelayBookmarksWithStatusAsync(ct).ConfigureAwait(false);
-                _delayRepairPending = repairFailed > 0;
-            }
-            else
-            {
-                _delayRepairPending = false;
-            }
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _delayRepairPending = true;
-            logger.LogWarning("Brain cell delay-bookmark repair failed ({ErrorType}); will retry without restart.", ex.GetType().Name);
-        }
     }
 
     private static async Task<bool> WaitNextAsync(PeriodicTimer timer, CancellationToken ct)
@@ -164,16 +127,6 @@ public sealed class BrainCellParkedRunService(
         try { return await timer.WaitForNextTickAsync(ct).ConfigureAwait(false); }
         catch (OperationCanceledException) { return false; }
     }
-
-    /// <summary>
-    /// The instance waits on its client (an <c>execute</c> step or a fan-in). A run waiting on a
-    /// person or for a pull request's checks, or with no directive, is never closed here, so it is
-    /// skipped before it takes a slot.
-    /// </summary>
-    private static bool IsParkedAtClientStep(WorkflowInstance instance, DateTimeOffset idleBefore)
-        => instance.WorkflowState.Properties.TryGetValue(DesktopStepMailbox.DirectiveProperty, out var raw)
-           && ElsaBrainCellBridgeService.IsAtClientStep(DesktopStepMailbox.Read(raw))
-           && !ElsaBrainCellBridgeService.IsOpenEndedWait(instance.WorkflowState, idleBefore);
 
     private async Task<List<WorkflowInstance>> FindPageResilientAsync(
         IWorkflowInstanceStore store, IReadOnlyList<string> ids, CancellationToken ct)
@@ -411,23 +364,28 @@ public sealed class BrainCellParkedRunService(
         return selected;
     }
 
-    /// <summary>Runs one bounded sweep and returns how many runs were closed (0 when off).</summary>
+    /// <summary>Runs one bounded cancel-recovery sweep and returns how many interrupted cancels were finished (0 when off).</summary>
     public async Task<int> SweepOnceAsync(CancellationToken ct)
     {
-        if (!AppliesTo(options)) return 0;
-        var idleBefore = IdleBefore(time.GetUtcNow(), options.ParkedRunHours);
+        if (!AppliesTo(options) || !DistributedLockingWorkflowRuntime.IsCellReady(options, readiness)) return 0;
+        await using (var readyScope = scopeFactory.CreateAsyncScope())
+        {
+            if (!StartupSchemaReadiness.IsReady(readyScope.ServiceProvider))
+                return 0;
+        }
 
         var cancelSeen = new HashSet<string>(StringComparer.Ordinal);
         var cancelIds = new List<string>();
         int closed = 0, failed = 0;
 
-        // 1. Cancel recovery runs independently of idle selection, with separate per-status shares
-        //    and database-ordered (UpdatedAt, Id) keyset cursors.
+        // Interrupted-cancel recovery runs with separate per-status shares and database-ordered
+        // (UpdatedAt, Id) keyset cursors. Running runs are never closed by age or inactivity.
         var runningQuota = MaxCandidatesPerSweep <= 1 ? 1 : Math.Max(1, MaxCandidatesPerSweep / 2);
         var finishedQuota = MaxCandidatesPerSweep <= 1 ? 1 : Math.Max(1, MaxCandidatesPerSweep - runningQuota);
 
         string? SelectCancelCandidate(WorkflowInstance instance)
-            => instance.WorkflowState is not null
+            => SeatErasureKeys.IsBrainInstanceId(instance.Id)
+               && instance.WorkflowState is not null
                && ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool)
                && ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) <= BrainFlows.BrainEngine.ApiVersion
                && ElsaBrainCellBridgeService.IsCancelRequested(instance.WorkflowState)
@@ -479,6 +437,10 @@ public sealed class BrainCellParkedRunService(
                 if (await bridge.FinishInterruptedCancelAsync(instanceId, ct).ConfigureAwait(false))
                     closed++;
             }
+            catch (Exception ex) when (SeatErasureErrors.IsInstanceErased(ex))
+            {
+                // Run was erased concurrently; treat as gone without failing the sweep.
+            }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 failed++;
@@ -486,53 +448,8 @@ public sealed class BrainCellParkedRunService(
             }
         }
 
-        // 2. Idle selection and expiry run independently on their own (UpdatedAt, Id) keyset cursor.
-        var roots = new List<string>();
-        try
-        {
-            await using var scope = scopeFactory.CreateAsyncScope();
-            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
-            var fence = scope.ServiceProvider.GetService<IRunClaimFence>();
-            var seen = new HashSet<string>(cancelSeen, StringComparer.Ordinal);
-            roots.AddRange(await ScanOrderedAsync(
-                store, fence, WorkflowStatus.Running, subStatus: null, beforeUpdated: idleBefore,
-                _idleCursor, MaxCandidatesPerSweep, "idle",
-                instance =>
-                {
-                    if (instance.WorkflowState is null
-                        || !ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool)
-                        || !IsParkedAtClientStep(instance, idleBefore)
-                        || ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) > BrainFlows.BrainEngine.ApiVersion)
-                        return null;
-                    return string.IsNullOrEmpty(instance.ParentWorkflowInstanceId) ? instance.Id : instance.ParentWorkflowInstanceId;
-                },
-                seen, ct).ConfigureAwait(false));
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-        {
-            failed++;
-            logger.LogWarning("Brain cell parked-run idle selection failed ({ErrorType}); retrying next sweep.", ex.GetType().Name);
-        }
-
-        foreach (var rootId in roots)
-        {
-            try
-            {
-                await using var scope = scopeFactory.CreateAsyncScope();
-                if (scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>() is not ElsaBrainCellBridgeService bridge)
-                    return closed;
-                if (await bridge.ExpireParkedRunAsync(rootId, idleBefore, ct).ConfigureAwait(false))
-                    closed++;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-            {
-                failed++;
-                logger.LogWarning("Brain cell parked-run sweep could not close a run ({ErrorType}); retrying next sweep.", ex.GetType().Name);
-            }
-        }
-
         if (closed > 0 || failed > 0)
-            logger.LogInformation("Brain cell parked-run sweep closed {Closed} run(s) run_expired; {Failed} failed, left for the next sweep.",
+            logger.LogInformation("Brain cell cancel-recovery sweep finished {Closed} interrupted cancel(s); {Failed} failed, left for the next sweep.",
                 closed, failed);
 
         try

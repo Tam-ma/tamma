@@ -105,6 +105,16 @@ public sealed class OrphanedCycleRecoveryService : BackgroundService
             "OrphanedCycleRecovery running staleAfter={StaleMinutes}m poll={PollSeconds}s definitions={Definitions}",
             opts.StaleAfter.TotalMinutes, opts.PollInterval.TotalSeconds, string.Join(",", opts.DefinitionIds));
 
+        try
+        {
+            await using var readyScope = _scopeFactory.CreateAsyncScope();
+            await BrainCell.StartupSchemaReadiness.WaitAsync(readyScope.ServiceProvider, stoppingToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            return;
+        }
+
         while (!stoppingToken.IsCancellationRequested)
         {
             try

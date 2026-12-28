@@ -94,7 +94,7 @@ public class WaitForHumanResponseActivity : Activity
 
     public WaitForHumanResponseActivity(ILogger<WaitForHumanResponseActivity> logger) => _logger = logger;
 
-    protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
+    protected override ValueTask ExecuteAsync(ActivityExecutionContext context)
     {
         var stage = StageId.Get(context);
         if (string.IsNullOrWhiteSpace(stage))
@@ -129,8 +129,9 @@ public class WaitForHumanResponseActivity : Activity
         if (timeoutSeconds <= 0) timeoutSeconds = DefaultTimeoutSeconds;
         timeoutSeconds = Math.Clamp(timeoutSeconds, 1, MaxTimeoutSeconds);
 
-        var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
-        var expiresAtMs = noTimeout ? 0L : time.GetUtcNow().AddSeconds(timeoutSeconds).ToUnixTimeMilliseconds();
+        var now = context.GetBrainUtcNow();
+        var nowMs = now.ToUnixTimeMilliseconds();
+        var expiresAtMs = noTimeout ? 0L : now.AddSeconds(timeoutSeconds).ToUnixTimeMilliseconds();
 
         // The same wait can open again after an answer that changed nothing. That answer's claim is not this opening's, and the
         // deadline stays what it was: no number of such answers keeps a wait open.
@@ -144,7 +145,7 @@ public class WaitForHumanResponseActivity : Activity
 
         context.SetProperty(ExpiresAtMsProperty, expiresAtMs);
         context.SetProperty(WaitIdProperty, waitId);
-        context.SetProperty(WaitStartedAtMsProperty, time.GetUtcNow().ToUnixTimeMilliseconds());
+        context.SetProperty(WaitStartedAtMsProperty, nowMs);
         context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.RanOutProperty);
 
         var bookmark = context.CreateBookmark(new CreateBookmarkArgs
@@ -154,10 +155,10 @@ public class WaitForHumanResponseActivity : Activity
             AutoBurn = true,
         });
 
-        // Durable Elsa timeout bookmark; completes this activity with OutcomeExpired if
-        // no human response arrives before the deadline.
+        // Durable Elsa timeout bookmark anchored to the shared database clock; completes this activity
+        // with OutcomeExpired if no human response arrives before the deadline.
         if (!noTimeout)
-            context.DelayFor(TimeSpan.FromMilliseconds(Math.Max(1, expiresAtMs - time.GetUtcNow().ToUnixTimeMilliseconds())), OnExpiredAsync);
+            context.CreateDelayUntilBookmark(DateTimeOffset.FromUnixTimeMilliseconds(expiresAtMs), OnExpiredAsync);
 
         var directive = new DesktopStepDirective
         {
@@ -188,7 +189,7 @@ public class WaitForHumanResponseActivity : Activity
         _logger?.LogInformation(
             "Brain human wait {WaitId} at stage {Stage} ({Kind}): suspended for up to {TimeoutSeconds}s",
             waitId, stage, waitKind, noTimeout ? "unlimited" : timeoutSeconds);
-        await ValueTask.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
     private async ValueTask OnResponseAsync(ActivityExecutionContext context)
@@ -202,8 +203,7 @@ public class WaitForHumanResponseActivity : Activity
         }
 
         var expiresAtMs = context.GetProperty<long>(ExpiresAtMsProperty);
-        var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
-        var nowMs = time.GetUtcNow().ToUnixTimeMilliseconds();
+        var nowMs = context.GetBrainUtcNow().ToUnixTimeMilliseconds();
         var acceptedAtMs = long.TryParse(
             ReadString(context.WorkflowInput, DesktopStepMailbox.InputHumanAcceptedAtMs),
             NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedAcceptedAt)

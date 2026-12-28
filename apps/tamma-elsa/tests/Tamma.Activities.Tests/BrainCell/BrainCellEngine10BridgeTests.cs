@@ -475,9 +475,9 @@ public class BrainCellEngine10BridgeTests
         using (var scope = _cell.Services.CreateScope())
         {
             var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
-            (await bridge.ExpireParkedRunAsync(forgotten.ElsaInstanceId, DateTimeOffset.UtcNow.AddDays(1), default)).Should().BeTrue();
+            (await bridge.ExpireParkedRunAsync(forgotten.ElsaInstanceId, DateTimeOffset.UtcNow.AddDays(1), default)).Should().BeFalse();
         }
-        foreach (var run in new[] { expired, ChildOf(expired), asking, ChildOf(asking), forgotten, ChildOf(forgotten) })
+        foreach (var run in new[] { expired, ChildOf(expired), asking, ChildOf(asking) })
         {
             var data = EndOf(run).GetProperty("data");
             (data.GetProperty("outcome").GetString(), data.GetProperty("reasonCode").GetString()).Should().Be(("halted", "run_expired"));
@@ -542,7 +542,6 @@ public class BrainCellEngine10BridgeTests
         DesktopStepMailbox.Read((await SavedAsync(child)).Properties[DesktopStepMailbox.DirectiveProperty])!.ReasonCode.Should().Be("run_expired");
     }
 
-    [TestCase("deadline")]
     [TestCase("cancel")]
     [TestCase("child")]
     public async Task An_ending_is_saved_before_it_is_sent(string how)
@@ -558,8 +557,9 @@ public class BrainCellEngine10BridgeTests
         else
         {
             await PlanAsync(S("a"));
-            id = (await StartAsync()).ElsaInstanceId;
-            end = how == "cancel" ? () => CancelAsync(id) : () => DeadlineAsync(id);
+            var started = await StartAsync();
+            id = started.ElsaInstanceId;
+            end = () => CancelAsync(id);
         }
 
         var savedFirst = new List<bool>();
@@ -575,9 +575,10 @@ public class BrainCellEngine10BridgeTests
     public async Task What_the_stream_says_is_what_was_saved()
     {
         await PlanAsync(S("a"));
-        var id = (await StartAsync()).ElsaInstanceId;
+        var started = await StartAsync();
+        var id = started.ElsaInstanceId;
         _api.Down = true;
-        (await DeadlineAsync(id)).Should().BeTrue();
+        (await ExpireAsync(started)).Ok.Should().BeTrue();
         _api.Down = false;
         Wire((await CancelAsync(id)).Value!).Should().Contain("run_expired");
         _api.Ends(id).Should().ContainSingle().Which.GetProperty("data").GetProperty("reasonCode").GetString().Should().Be("run_expired");

@@ -725,6 +725,39 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
     // ── PostgreSQL advisory-lock trigger traps (zero product hooks) ─────
 
     /// <summary>
+    /// Installs a <c>BEFORE UPDATE</c> trigger on <c>"Elsa"."tamma_brain_run_claims"</c> that blocks
+    /// on a PostgreSQL advisory lock right before <c>TryClaimBookmarkAsync</c> writes
+    /// <c>claimed_input_json</c> (before the claim transaction commits).
+    /// </summary>
+    public static Task<TriggerTrap> InstallBeforeClaimInputUpdateTrapAsync(string connStr, string instanceId)
+    {
+        var objId = Interlocked.Increment(ref s_nextTrapObjId);
+        var suffix = Guid.NewGuid().ToString("N")[..10];
+        var fn = $"tamma_rk_clm_upd_{suffix}";
+        var trig = $"trg_rk_clm_upd_{suffix}";
+        var escaped = EscapeLiteral(instanceId);
+        var createSql = $"""
+            CREATE FUNCTION "Elsa"."{fn}"() RETURNS trigger AS $$
+            BEGIN
+                IF NEW.instance_id = '{escaped}'
+                   AND NEW.claimed_input_json IS NOT NULL THEN
+                    PERFORM pg_advisory_xact_lock({TriggerAdvisoryClassId}, {objId});
+                END IF;
+                RETURN NEW;
+            END;
+            $$ LANGUAGE plpgsql;
+            CREATE TRIGGER "{trig}"
+                BEFORE UPDATE ON "Elsa"."tamma_brain_run_claims"
+                FOR EACH ROW EXECUTE FUNCTION "Elsa"."{fn}"();
+            """;
+        var dropSql = $"""
+            DROP TRIGGER IF EXISTS "{trig}" ON "Elsa"."tamma_brain_run_claims";
+            DROP FUNCTION IF EXISTS "Elsa"."{fn}"();
+            """;
+        return TriggerTrap.InstallAsync(connStr, TriggerAdvisoryClassId, objId, createSql, dropSql);
+    }
+
+    /// <summary>
     /// Installs a <c>BEFORE DELETE</c> trigger on <c>"Elsa"."Bookmarks"</c> that blocks on a
     /// PostgreSQL advisory lock when <paramref name="bookmarkId"/> is about to be deleted by
     /// <c>TryClaimBookmarkAsync</c> (before anything of the step is committed).
@@ -1427,6 +1460,19 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         return ids;
     }
 
+    public static async Task<string?> GetDelayBookmarkIdAsync(string connStr, string instanceId)
+    {
+        await using var conn = new NpgsqlConnection(connStr);
+        await conn.OpenAsync().ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand("""
+            SELECT "Id" FROM "Elsa"."Bookmarks"
+            WHERE "WorkflowInstanceId" = @id AND "Name" = 'Elsa.Delay'
+            LIMIT 1;
+            """, conn);
+        cmd.Parameters.AddWithValue("id", instanceId);
+        return (await cmd.ExecuteScalarAsync().ConfigureAwait(false)) as string;
+    }
+
     public static async Task<List<string>> GetChildInstanceIdsAsync(string connStr, string parentId)
     {
         var ids = new List<string>();
@@ -1799,6 +1845,46 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         updated.Should().Be(instanceIds.Count, "every target workflow instance row must exist when backdating timestamps");
     }
 
+    /// <summary>Mark a workflow instance as having an interrupted cancel request so the cancel-recovery sweep finishes it.</summary>
+    public static async Task MarkInterruptedCancelAsync(string connStr, string instanceId)
+    {
+        await using var conn = new NpgsqlConnection(connStr);
+        await conn.OpenAsync().ConfigureAwait(false);
+        string data;
+        await using (var select = new NpgsqlCommand("""
+            SELECT "Data", "DataCompressionAlgorithm"
+            FROM "Elsa"."WorkflowInstances"
+            WHERE "Id" = @id;
+            """, conn))
+        {
+            select.Parameters.AddWithValue("id", instanceId);
+            await using var r = await select.ExecuteReaderAsync().ConfigureAwait(false);
+            if (!await r.ReadAsync().ConfigureAwait(false))
+                throw new InvalidOperationException($"Workflow instance '{instanceId}' was not found.");
+            var compression = r.IsDBNull(1) ? null : r.GetString(1);
+            if (!IsUncompressed(compression))
+                throw new InvalidOperationException($"Expected uncompressed Data for '{instanceId}', got '{compression}'.");
+            data = r.GetString(0);
+        }
+
+        var root = System.Text.Json.Nodes.JsonNode.Parse(data)?.AsObject()
+            ?? throw new InvalidOperationException($"Workflow instance '{instanceId}' Data is not a JSON object.");
+        var propsKey = root.ContainsKey("properties") ? "properties" : "Properties";
+        var props = root[propsKey]?.AsObject() ?? new System.Text.Json.Nodes.JsonObject();
+        props[ElsaBrainCellBridgeService.PropCancelRequested] = "cancelled";
+        root[propsKey] = props;
+
+        await using var update = new NpgsqlCommand("""
+            UPDATE "Elsa"."WorkflowInstances"
+            SET "Data" = @data
+            WHERE "Id" = @id;
+            """, conn);
+        update.Parameters.AddWithValue("data", root.ToJsonString());
+        update.Parameters.AddWithValue("id", instanceId);
+        var updated = await update.ExecuteNonQueryAsync().ConfigureAwait(false);
+        updated.Should().Be(1);
+    }
+
     /// <summary>Wait for the selected test instance to disappear.</summary>
     public static async Task WaitUntilInstanceDeletedAsync(
         string connStr, string instanceId, TimeSpan? timeout = null)
@@ -1841,10 +1927,26 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
 
         var baseJson = JsonNode.Parse(data)!.AsObject();
         var baseProps = baseJson["properties"]!.AsObject();
-        baseProps[ElsaBrainCellBridgeService.PropTenant] = "00000000-0000-0000-0000-00000000f111";
-        baseProps[ElsaBrainCellBridgeService.PropSeat] = "seat-rk-filler";
+        const string fillerTenant = "00000000-0000-0000-0000-00000000f111";
+        const string fillerSeat = "seat-rk-filler";
+        var fillerPool = baseProps[ElsaBrainCellBridgeService.PropPool]?.GetValue<string>() ?? CellPool.Desktop.ToWire();
+        var fillerSeatHash = SeatErasureKeys.ComputeSeatHash(fillerPool, fillerTenant, fillerSeat);
+        baseProps[ElsaBrainCellBridgeService.PropTenant] = fillerTenant;
+        baseProps[ElsaBrainCellBridgeService.PropSeat] = fillerSeat;
 
         await using var tx = await conn.BeginTransactionAsync().ConfigureAwait(false);
+        await using var insOwner = new NpgsqlCommand($"""
+            INSERT INTO "Elsa"."{PostgresSeatErasureStore.OwnersTableName}"
+                (instance_id, root_id, pool, tenant_id, seat_id, seat_hash, created_at)
+            VALUES (@id, @id, @pool, @tenant, @seat, @hash, NOW())
+            ON CONFLICT (instance_id) DO NOTHING;
+            """, conn, tx);
+        var pOwnerId = insOwner.Parameters.Add("id", NpgsqlTypes.NpgsqlDbType.Text);
+        insOwner.Parameters.AddWithValue("pool", fillerPool);
+        insOwner.Parameters.AddWithValue("tenant", fillerTenant);
+        insOwner.Parameters.AddWithValue("seat", fillerSeat);
+        insOwner.Parameters.AddWithValue("hash", fillerSeatHash);
+
         await using var ins = new NpgsqlCommand("""
             INSERT INTO "Elsa"."WorkflowInstances"
             SELECT * FROM jsonb_populate_record(
@@ -1869,6 +1971,11 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         for (var i = 0; i < count; i++)
         {
             var fid = $"{idPrefix}{i:D3}";
+            if (SeatErasureKeys.IsBrainInstanceId(fid))
+            {
+                pOwnerId.Value = fid;
+                await insOwner.ExecuteNonQueryAsync().ConfigureAwait(false);
+            }
             baseJson["id"] = fid;
             pId.Value = fid;
             pCorr.Value = $"rk-filler-{i:D3}";

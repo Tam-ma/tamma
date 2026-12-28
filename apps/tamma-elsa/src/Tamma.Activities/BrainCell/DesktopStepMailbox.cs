@@ -1,14 +1,90 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Elsa.Scheduling.Bookmarks;
 using Elsa.Workflows;
+using Elsa.Workflows.Models;
 using Elsa.Workflows.State;
 using Microsoft.Extensions.Logging;
 using Tamma.Activities.Core;
 
 namespace Tamma.Activities.BrainCell;
+
+/// <summary>
+/// Ambient database-clock anchor carried by the active locked run scope so Brain activities read
+/// authoritative UTC time (<c>anchorDbTime + monotonicElapsed</c>) without making any database
+/// call during activity execution.
+/// </summary>
+public static class BrainCellRunClock
+{
+    private readonly record struct Anchor(DateTimeOffset DbUtcNow, long StartTimestamp);
+    private static readonly AsyncLocal<Anchor?> Current = new();
+
+    /// <summary>Current authoritative UTC time for the active run scope, or <c>null</c> outside a claim scope.</summary>
+    public static DateTimeOffset? CurrentUtcNow
+    {
+        get
+        {
+            if (Current.Value is not { } anchor) return null;
+            var elapsed = Stopwatch.GetElapsedTime(anchor.StartTimestamp);
+            return anchor.DbUtcNow + (elapsed > TimeSpan.Zero ? elapsed : TimeSpan.Zero);
+        }
+    }
+
+    /// <summary>Anchors the current async flow to <paramref name="dbUtcNow"/> until disposed.</summary>
+    public static IDisposable Push(DateTimeOffset dbUtcNow)
+    {
+        var previous = Current.Value;
+        Current.Value = new Anchor(dbUtcNow, Stopwatch.GetTimestamp());
+        return new Scope(previous);
+    }
+
+    private sealed class Scope(Anchor? previous) : IDisposable
+    {
+        private int _disposed;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            Current.Value = previous;
+        }
+    }
+}
+
+/// <summary>Helpers for reading <see cref="BrainCellRunClock"/> and arming absolute <c>Elsa.Delay</c> bookmarks.</summary>
+public static class BrainCellClockExtensions
+{
+    /// <summary>
+    /// Returns the authoritative Brain UTC time from the active run scope's anchored database clock
+    /// (<c>dbNow + monotonicElapsed</c>), falling back to <see cref="TimeProvider"/> outside a claim scope.
+    /// Never performs I/O or throws inside an activity.
+    /// </summary>
+    public static DateTimeOffset GetBrainUtcNow(this ActivityExecutionContext context)
+    {
+        if (BrainCellRunClock.CurrentUtcNow is { } anchored)
+            return anchored;
+        var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
+        return time.GetUtcNow();
+    }
+
+    /// <summary>
+    /// Creates an <c>Elsa.Delay</c> bookmark directly for an absolute <paramref name="resumeAt"/> timestamp
+    /// without calling <c>DelayFor</c> (which would add a relative span to the cell's local <c>ISystemClock</c>).
+    /// </summary>
+    public static Bookmark CreateDelayUntilBookmark(
+        this ActivityExecutionContext context,
+        DateTimeOffset resumeAt,
+        ExecuteActivityDelegate callback)
+        => context.CreateBookmark(new CreateBookmarkArgs
+        {
+            BookmarkName = "Elsa.Delay",
+            Stimulus = new DelayPayload(resumeAt),
+            Callback = callback,
+            AutoBurn = true,
+        });
+}
 
 /// <summary>
 /// The per-instance step mailbox shared by <see cref="WaitForDesktopStepActivity"/>,
@@ -28,6 +104,12 @@ public static class DesktopStepMailbox
 {
     /// <summary>Workflow-instance property holding the current directive (JSON string).</summary>
     public const string DirectiveProperty = "Tamma:BrainCell:Directive";
+
+    /// <summary>
+    /// Bookmark id of an <c>execute</c> directive created while settling a stored receipt
+    /// (not yet handed out to a client). Cleared once a client receives the directive or the run advances/ends.
+    /// </summary>
+    public const string UnissuedExecuteBookmarkProperty = "Tamma:BrainCell:UnissuedExecuteBookmark";
 
     /// <summary>Workflow-instance property holding the persisted run/stage event ledger (JSON array).</summary>
     public const string EventsProperty = "Tamma:BrainCell:Events";
@@ -94,6 +176,16 @@ public static class DesktopStepMailbox
     /// </summary>
     public const string AcceptedChecksAbsentProperty = "Tamma:BrainCell:AcceptedChecksAbsent";
 
+    /// <summary>
+    /// Deterministic fingerprint of the request that transitioned this run to a <c>SpawnRequest</c>
+    /// directive; cleared as soon as the spawn moves to <c>AwaitChildren</c> so retrying the exact
+    /// same request after a retryable fan-out conflict completes the spawn instead of returning 409.
+    /// </summary>
+    public const string SpawnRequestFingerprintProperty = "Tamma:BrainCell:SpawnRequestFingerprint";
+
+    /// <summary>Per-call resume input: deterministic fingerprint of the incoming request.</summary>
+    public const string InputRequestFingerprint = "brainCellRequestFingerprint";
+
     /// <summary>Per-call resume input: <c>"true"</c> when the current request declared <c>temporary_error_retry</c> AND the run is eligible.</summary>
     public const string InputTemporaryErrorRetry = "brainCellTemporaryErrorRetry";
 
@@ -156,6 +248,9 @@ public static class DesktopStepMailbox
 
     /// <summary>Resume input for human wait: Unix ms when the cell first accepted the answer (judges deadline on replay).</summary>
     public const string InputHumanAcceptedAtMs = "brainCellHumanAcceptedAtMs";
+
+    /// <summary>Internal resume input stamped while settling a stored receipt so newly created <c>execute</c> directives are marked unissued atomically.</summary>
+    public const string InputSettlingStoredReceipt = "brainCellSettlingStoredReceipt";
 
     /// <summary>Workflow output on a finished instance: <c>completed</c> | <c>escalated</c> | <c>halted</c>.</summary>
     public const string OutcomeOutput = "brainOutcome";
