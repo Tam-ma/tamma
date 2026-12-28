@@ -305,7 +305,7 @@ public class ApprovalChangesTests
             new SettleReceipt { Decision = "revise", Reason = "because", Direction = "Try another way.", Rationale = "r" });
         AbortLabel(DesktopLoopSettle.WaitFor(decided, P.SettleOrchestrator, 1, 60, "stuck", null, "")).Should().Be("Cancel the run");
 
-        // Disputed refusal in a coding child escalates to the parent rather than halting it: label stays "Stop this work".
+        // Disputed refusal in a coding child the person's stop ends the whole issue too, and the label says so.
         var redSha = new string('a', 64);
         var editedSha = new string('b', 64);
         var evidence = new string('e', 64);
@@ -335,8 +335,9 @@ public class ApprovalChangesTests
             },
         })!);
         disputed.PendingWait!.ReasonCode.Should().Be(C.RefusalDisputed);
-        AbortLabel(disputed.PendingWait).Should().Be("Stop this work");
-        C.ApplyHumanResponse(disputed, false, "abort", null).Stage.Should().Be(C.Escalate, "parent pauses instead of halting");
+        AbortLabel(disputed.PendingWait).Should().Be("Stop the whole issue");
+        var stoppedDispute = C.ApplyHumanResponse(disputed, false, "abort", null);
+        (stoppedDispute.Stage, stoppedDispute.ReasonCode).Should().Be((C.Halt, "cancelled"), "the person is not asked the same again in the parent");
     }
 
     // ── review fixes (job 5: points 2, 3, 6) ────────────────────────────

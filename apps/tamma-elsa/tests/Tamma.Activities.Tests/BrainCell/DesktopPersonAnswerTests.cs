@@ -84,8 +84,14 @@ public class DesktopPersonAnswerTests
             {
                 C.Green => Green(part, ChangedSha, "Criterion 2 needs it."),
                 C.RedReview => C.Advance(part, W.OutcomeSucceeded, C.ReceiptJsonFor(C.RedReview, new StepReceipt { Status = ReceiptStatus.Succeeded, ReviewApproved = false })),
-                _ => C.Advance(part, W.OutcomeFailed, null),
+                // Too few votes, and the Orchestrator does not decide either: the person does.
+                _ => C.Advance(part, W.OutcomeSucceeded, C.ReceiptJsonFor(part.Stage, new StepReceipt
+                {
+                    Status = ReceiptStatus.Succeeded,
+                    Settle = new SettleReceipt { Votes = new() { new SettleVoteReceipt { Slot = "author", Account = "a", Model = "m", Vote = "accept", Reason = "r" } } },
+                })),
             };
+        part.PendingWait.Should().NotBeNull($"the part is at {part.Stage} with {part.ReasonCode}");
         part.PendingWait!.Options.Single(o => o.Id == "escalate").Label.Should().Be("Stop the whole issue");
 
         var stopped = C.ApplyHumanResponse(part, false, "escalate", null);
