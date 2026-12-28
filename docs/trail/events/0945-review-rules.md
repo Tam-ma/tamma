@@ -10,14 +10,10 @@ agent: claude-code
 
 ## What happened
 
-AGENTS.md got a new section called Reviews, documentation and choices. CLAUDE.md now points to that section. The change is text only.
+One text on reviews, documentation and choices was written for five repositories. This is the copy for this repository. The first version got "fix first" from all three reviewers.
 
 ## What we learned
 
-- OpenCode 2.6.7 allows reading outside its folder unless a rule for `external_directory` denies it.
-- `opencode run` uses a background server unless `--standalone` is given.
-- With a rule that denies everything and then allows only read, grep and glob, GLM 5.4 and Kimi K3.1 Pro had no shell, write or web tool, and reading outside the folder was refused. This was tested.
-
-## Keep doing
-
-Test the limits with a probe before the first real run.
+- "None has an open finding" is also true when a review is missing. The rule must ask for the reviews themselves.
+- A rule against shell use for reviewers collides with a command that is required at the start of every session. The responsible agent runs it and passes the result on.
+- A Markdown link in CLAUDE.md does not load the linked file. An `@./` import does.

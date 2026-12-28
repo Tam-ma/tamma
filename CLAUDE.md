@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-How changes are reviewed and documented: see "Reviews, documentation and choices" in [`AGENTS.md`](AGENTS.md).
+@./AGENTS.md
 
 ## Project Status
 
