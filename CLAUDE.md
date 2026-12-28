@@ -2,6 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+How changes are reviewed and documented: see "Reviews, documentation and choices" in [`AGENTS.md`](AGENTS.md).
+
 ## Project Status
 
 **Active Development**: C#/.NET 8 backend — 30+ Elsa workflows + the `Tamma.Api` (ASP.NET Core Minimal API) on PostgreSQL, deployed on a Hetzner VPS via Docker Compose (qa-tag–gated). A TypeScript `intelligence-server` sidecar (KB/RAG) + React dashboards run alongside. Wiki site live at wiki.tamma.dev.
