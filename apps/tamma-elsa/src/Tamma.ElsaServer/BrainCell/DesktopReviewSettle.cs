@@ -743,14 +743,15 @@ public static partial class DesktopReviewSettle
     /// The wait for a decided settle: an <c>action_approval</c> on the settle's action (the run's
     /// dial decides whether the person is asked), or an escalation when the person decides.
     /// </summary>
-    public static PendingHumanWait WaitFor(ReviewSettle s, string stage, int seq, int timeoutSeconds, string reviewLabel)
+    public static PendingHumanWait WaitFor(ReviewSettle s, string stage, int seq, int timeoutSeconds, string reviewLabel, bool isPart = false)
     {
+        var stop = new DesktopWaitOption(ChoiceEscalate, isPart ? DesktopLoopSettle.AbortWholeIssueLabel : "Stop: a person takes over");
         var options = new List<DesktopWaitOption>();
         if (s.Decision == Person)
         {
             options.Add(new DesktopWaitOption(ChoiceAccept, "Accept it with the open issues as follow-ups", ActionKey: AcceptKeyFor(s)));
             if (s.ReviseAllowed) options.Add(new DesktopWaitOption(ChoiceRevise, "One more revision round", ActionKey: ActionRevise));
-            options.Add(new DesktopWaitOption(ChoiceEscalate, "Stop: a person takes over"));
+            options.Add(stop);
             return new PendingHumanWait
             {
                 WaitId = $"wait-{stage}-{seq.ToString(CultureInfo.InvariantCulture)}",
@@ -769,7 +770,7 @@ public static partial class DesktopReviewSettle
         options.Add(new DesktopWaitOption(ChoiceApprove, s.Decision == Revise ? "Go ahead with one more revision round" : "Accept it with the open issues as follow-ups",
             ActionKey: s.Decision == Revise ? ActionRevise : AcceptKeyFor(s)));
         if (s.Decision == Accept && s.ReviseAllowed) options.Add(new DesktopWaitOption(ChoiceRevise, "One more revision round instead", ActionKey: ActionRevise));
-        options.Add(new DesktopWaitOption(ChoiceEscalate, "Stop: a person takes over"));
+        options.Add(stop);
         return new PendingHumanWait
         {
             WaitId = $"wait-{stage}-{seq.ToString(CultureInfo.InvariantCulture)}",

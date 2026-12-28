@@ -890,7 +890,7 @@ public static partial class DesktopDebugPolicy
     private static string RecheckOnly(DesktopDebugState s)
         => s.ReviewLoop is not { SeenIds.Count: > 0 } loop
             ? string.Empty
-            : " This is a re-check. Re-check every earlier finding (" + string.Join(", ", loop.SeenIds)
+            : " This is a re-check. Re-check every earlier finding (" + DesktopReviewProgress.NewestIds(loop)
               + ") and keep their ids, and review everything the latest fix touched for the same kind of problem.";
 
     private static string ReproduceGoal(DesktopDebugState s)

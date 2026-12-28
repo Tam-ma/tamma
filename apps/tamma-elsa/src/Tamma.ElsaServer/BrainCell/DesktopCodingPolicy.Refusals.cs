@@ -402,7 +402,7 @@ public static partial class DesktopCodingPolicy
         var seq = s.WaitSeq + 1;
         var options = r.Allowed!.OrderBy(o => o == DesktopRefusals.RefusalWrong)
             .Select(o => new DesktopWaitOption(o, OutcomeLabel(o), OrchestratorMayPick(s, o)))
-            .Append(new DesktopWaitOption("abort", "Stop this work")).ToList();
+            .Append(new DesktopWaitOption("abort", StopLabel(s, "Stop this work"))).ToList();
         return s with
         {
             Stage = r.BackTo,
@@ -431,7 +431,7 @@ public static partial class DesktopCodingPolicy
         var person = by == DesktopLoopSettle.ByPerson;
         var option = asked.Options.FirstOrDefault(o => o.Id == choice);
         if (option is null || !(person || (option.Orchestrator && OrchestratorMayPick(s, choice)))) return RefusalWait(cleared);
-        if (choice == "abort") return Terminal(cleared, Escalate, RefusalDisputed, $"The {DesktopAuthors.Name(by)} stopped this work.");
+        if (choice == "abort") return Stopped(cleared, RefusalDisputed, by);
         var target = TargetOf(s, choice);
         if (choice == DesktopRefusals.RefusalWrong) target = DesktopRefusals.Continue;
         return Follow(cleared with { Said = DesktopAuthors.Add(s.Said, $"answer at {s.Stage}", by, answer) }, choice, target, by, answer);
@@ -484,6 +484,10 @@ public static partial class DesktopCodingPolicy
                 };
             case DesktopRefusals.ToDesign:
                 return back with { Stage = Design, Refusal = null, ProposedRedTestsSha256 = null, ProposedRedChangeReason = null };
+            // The person had these tests restored: another change to them is theirs to decide, also when it comes as a dispute.
+            case DesktopRefusals.ToRedReview when r.Code == DesktopRefusals.RedTestsEdited && s.RedTestsKeptByPerson && CanAsk(s):
+                return AskAboutRedEdit(s with { Refusal = r with { DisputeAllowed = false } }, r.Subject!, "retries_exhausted",
+                    missing: Rejudged(s, r) is null ? NotComplete : null, DisputedChangeReason);
             case DesktopRefusals.ToRedReview when r.Code == DesktopRefusals.RedTestsEdited:
                 return s with
                 {
@@ -545,7 +549,7 @@ public static partial class DesktopCodingPolicy
         };
         // The flow alone cannot say that a person stopped it: the cell has to have it on record that their choice ended it.
         if (flow == DesktopRefusals.ToolAvailability && result == DesktopRefusals.StoppedByPerson && EndedByPerson(childResultsJson))
-            return Terminal(Went(DesktopRefusals.Person), Escalate, RefusalDisputed, $"The {DesktopAuthors.Name(DesktopLoopSettle.ByPerson)} stopped this work.");
+            return Stopped(Went(DesktopRefusals.Person), RefusalDisputed);
         if (flow == DesktopRefusals.ToolAvailability && result == DesktopRefusals.NotAvailable)
             return RefusalWait(Went(DesktopRefusals.Person) with { Refusal = r with { PersonOnly = true } });
         if (flow == DesktopRefusals.ToolAvailability && result is DesktopRefusals.Available or DesktopRefusals.Alternative

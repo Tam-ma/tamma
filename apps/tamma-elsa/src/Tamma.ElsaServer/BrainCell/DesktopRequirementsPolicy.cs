@@ -71,6 +71,10 @@ public sealed record DesktopRequirementsState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RefusedSha256 { get; init; }
 
+    /// <summary>Which decisions this state records. 0 before the person's refusals were kept.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int StateVersion { get; init; }
+
     /// <summary>An assessment said that a person is needed, and no person has answered since.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool NeedsPerson { get; init; }
@@ -256,6 +260,7 @@ public static partial class DesktopRequirementsPolicy
         bool keepCountsOnAutoRetry = true)
         => new()
         {
+            StateVersion = CurrentStateVersion,
             Stage = Assess,
             Assumptions = assumptions,
             UntilAnswered = untilAnswered,
@@ -586,8 +591,8 @@ public static partial class DesktopRequirementsPolicy
             && AutomaticAnswers.HandOver(s.PendingWait, timedOut, choice, by) is { } handed)
             return s with { PendingWait = handed };
         var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
-        // No client approves this for the person: one that tries gets the same wait back, now theirs.
-        if (!timedOut && by != DesktopLoopSettle.ByPerson && c == ChoiceApprove && s is { Stage: Approve, PendingWait: { } held } && ApprovalIsThePersons(s))
+        // No client decides this for the person: one that tries gets the same wait back, now theirs.
+        if (!timedOut && by != DesktopLoopSettle.ByPerson && c is ChoiceApprove or ChoiceChange && s is { Stage: Approve, PendingWait: { } held } && ApprovalIsThePersons(s))
             return s with { PendingWait = held with { PersonOnly = true, HandedOver = true } };
         var cleared = s with { PendingWait = null };
         if (timedOut)
@@ -627,7 +632,7 @@ public static partial class DesktopRequirementsPolicy
             {
                 Changes = s.Changes + 1, IsChange = true, AskAgain = false, GeneralAsked = false,
                 RefusedSha256 = by == DesktopLoopSettle.ByPerson ? s.Document?.Sha256 ?? s.RefusedSha256 ?? "" : s.RefusedSha256,
-                Said = DesktopAuthors.Add(s.Said, "requested change " + (s.Changes + 1).ToString(CultureInfo.InvariantCulture), by),
+                Said = DesktopAuthors.Add(s.Said, RequestedChange + (s.Changes + 1).ToString(CultureInfo.InvariantCulture), by),
             }, Incorporate),
             _ => Terminal(cleared, Escalate, "needs_person", "A person needs to decide on this request."),
         };
@@ -680,9 +685,26 @@ public static partial class DesktopRequirementsPolicy
 
     public static string Serialize(DesktopRequirementsState s) => JsonSerializer.Serialize(s, StateJson);
 
+    public const int CurrentStateVersion = 1;
+
     public static DesktopRequirementsState Deserialize(string json)
-        => JsonSerializer.Deserialize<DesktopRequirementsState>(json, StateJson)
-           ?? throw new InvalidOperationException("Empty desktop requirements state.");
+        => WithEarlierRefusals(JsonSerializer.Deserialize<DesktopRequirementsState>(json, StateJson)
+                               ?? throw new InvalidOperationException("Empty desktop requirements state."));
+
+    /// <summary>
+    /// A state saved before refusals were kept has only who asked for each change. A change nobody is known for counts as the
+    /// person's: a question too many, never an approval without them.
+    /// </summary>
+    private static DesktopRequirementsState WithEarlierRefusals(DesktopRequirementsState s)
+    {
+        if (s.StateVersion >= CurrentStateVersion) return s;
+        s = s with { StateVersion = CurrentStateVersion };
+        var orchestrators = s.Said.Count(w => w.By == DesktopLoopSettle.ByOrchestrator && w.What.StartsWith(RequestedChange, StringComparison.Ordinal));
+        if (s.Changes <= orchestrators) return s;
+        return s with { RefusedSha256 = "", PendingWait = s is { Stage: Approve, PendingWait: { } open } ? open with { PersonOnly = true, AutomaticRound = false } : s.PendingWait };
+    }
+
+    private const string RequestedChange = "requested change ";
 
     /// <summary>Letters and digits (any script), lower-cased, single spaces: two wordings of one question match.</summary>
     public static string QuestionKey(string text)
@@ -852,7 +874,8 @@ public static partial class DesktopRequirementsPolicy
                 },
                 TimeoutSeconds = s.WaitTimeoutSeconds,
                 // Changes have no limit for the person; the Orchestrator's do. Without a number of their own it is MaxRounds.
-                AutomaticRound = s.Changes < (s.MaxChangeRounds ?? s.MaxRounds),
+                AutomaticRound = !ApprovalIsThePersons(s) && s.Changes < (s.MaxChangeRounds ?? s.MaxRounds),
+                PersonOnly = ApprovalIsThePersons(s),
             },
         };
     }

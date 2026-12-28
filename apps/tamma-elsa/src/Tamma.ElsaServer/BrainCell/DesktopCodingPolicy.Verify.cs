@@ -108,11 +108,13 @@ public static partial class DesktopCodingPolicy
             AnsweredResultCode = s.AnsweredResultCode == result ? result : null,
         };
         if (CanAsk(s) && s.AnsweredResultCode == result)
-            return AskPerson(counted, Green, SameResultAfterAnswer,
-                $"The {Verify} stage came back the same right after your answer.{LastResult(counted)} What should Tamma do differently?");
-        return attempts[problem] >= s.MaxGreenAttempts || attempts[VerifyRounds] >= s.MaxReviewRounds
-            ? OutOfRefusals(counted, Green, attempts[problem])
-            : counted with { Stage = Green, IsRevision = true };
+            return AskWait(counted, Green, SameResultAfterAnswer,
+                $"The {Verify} stage came back the same right after your answer.{LastResult(counted)} What should Tamma do differently?", personOnly: true);
+        if (attempts[problem] < s.MaxGreenAttempts && attempts[VerifyRounds] < s.MaxReviewRounds)
+            return counted with { Stage = Green, IsRevision = true };
+        // How to go on when other tests than the accepted ones stay is the person's to say.
+        var asked = OutOfRefusals(counted, Green, attempts[problem]);
+        return asked with { PendingWait = asked.PendingWait is { } wait ? wait with { PersonOnly = true } : null };
     }
 
     /// <summary>

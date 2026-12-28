@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, feat/wave-a, feat/engine-mvp, feat/deployment, release/engine-29]
   pull_request:
-    branches: [main, feat/wave-a]
+    branches: [main, feat/wave-a, release/engine-29]
 
 permissions:
   contents: read

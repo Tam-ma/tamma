@@ -75,6 +75,28 @@ public class DesktopPersonAnswerTests
         (s.Stage, s.ReasonCode).Should().Be((C.Escalate, "user_aborted"));
     }
 
+    [Test]
+    public void A_persons_stop_at_any_question_of_a_part_ends_the_issue_without_a_second_question()
+    {
+        var part = AtGreen(child: true) with { RedTestsEditedSupported = true };
+        for (var i = 0; i < 10 && part.PendingWait is null && !part.IsTerminal; i++)
+            part = part.Stage switch
+            {
+                C.Green => Green(part, ChangedSha, "Criterion 2 needs it."),
+                C.RedReview => C.Advance(part, W.OutcomeSucceeded, C.ReceiptJsonFor(C.RedReview, new StepReceipt { Status = ReceiptStatus.Succeeded, ReviewApproved = false })),
+                _ => C.Advance(part, W.OutcomeFailed, null),
+            };
+        part.PendingWait!.Options.Single(o => o.Id == "escalate").Label.Should().Be("Stop the whole issue");
+
+        var stopped = C.ApplyHumanResponse(part, false, "escalate", null);
+        (stopped.Stage, stopped.ReasonCode).Should().Be((C.Halt, "cancelled"));
+        I.Advance(AtImplement(), W.OutcomeBlocked, null, Children(new DesktopChildResult(
+            "coding-1", C.ChildOutcomeOf(stopped), ReasonCode: stopped.ReasonCode, Message: stopped.Message, StageId: C.Green))).Stage.Should().Be(I.Halt);
+
+        // Nobody answered in time is not a person's stop.
+        C.ApplyHumanResponse(part, true, null, null).ReasonCode.Should().Be("wait_expired");
+    }
+
     // ── a self-review that names nothing ────────────────────────────────
 
     [TestCase(ReceiptStatus.Succeeded, W.OutcomeSucceeded)]
@@ -139,6 +161,15 @@ public class DesktopPersonAnswerTests
             s = s.Stage == C.Verify ? Verify(s, ChangedSha) : Green(s, RedSha, reason: null);
         (s.Stage is C.Verify or C.Green && s.PendingWait is null).Should().BeFalse("it does not go round for ever");
         s.Stage.Should().NotBe(C.SelfReview);
+        s.PendingWait!.PersonOnly.Should().BeTrue("how to go on is the person's to say");
+        var auto = C.ApplyHumanResponse(s, false, "retry", null, DesktopLoopSettle.ByOrchestrator);
+        (auto.PendingWait!.WaitId, auto.PendingWait.HandedOver).Should().Be((s.PendingWait.WaitId, true));
+
+        // The same right after the person's own answer is theirs again.
+        var retried = C.ApplyHumanResponse(s, false, "retry", null);
+        for (var i = 0; i < 20 && retried.PendingWait is null; i++)
+            retried = retried.Stage == C.Verify ? Verify(retried, ChangedSha) : Green(retried, RedSha, reason: null);
+        retried.PendingWait!.PersonOnly.Should().BeTrue();
     }
 
     [Test]
@@ -226,6 +257,20 @@ public class DesktopPersonAnswerTests
         var cycle = I.ApplyHumanResponse(CycleProposal(DesktopReviewProgressOtherFlowsTests.StuckCycle()), false, "retry", words);
         cycle.Stage.Should().Be(I.Implement);
         I.StepFor(cycle).Brief.Should().Contain(words).And.NotContain(Proposed);
+
+        // The next reviewer has it too, and so has the work after a result that took its place in the notes.
+        I.StepFor(cycle with { Stage = I.Review, IsRevision = false, LastNotes = "Done." }).Brief.Should().Contain(words).And.Contain("judge it by it");
+        I.StepFor(cycle with { LastNotes = "The build failed." }).Brief.Should().Contain(words);
+        I.StepFor(cycle with { Stage = I.Push, LastNotes = null }).Brief.Should().NotContain("## Direction for this work");
+        var part = cycle with { DelegatesCoding = true };
+        PartOf(part with { LastNotes = "The build failed." }).Summary.Should().Contain(words);
+        C.StepFor(coding with { LastNotes = "The build failed." }).Brief.Should().Contain(words);
+
+        // Many findings do not push it out.
+        var many = Enumerable.Range(0, 32).Select(i => new ReviewIssueRef { Id = $"finding-number-{i:00}-with-a-long-id", Severity = "major", Category = "acceptance" }).ToList();
+        var after = C.Advance(coding with { Stage = C.SelfReview }, W.OutcomeSucceeded, SelfReview(ReceiptStatus.Succeeded, approved: false, issues: many));
+        after.Stage.Should().Be(C.Green);
+        C.StepFor(after).Brief.Should().Contain(words);
 
         // A longer one says that it was cut.
         var longer = C.ApplyHumanResponse(CodingProposal(DesktopReviewProgressTests.Stuck()), false, "retry", words + words);
@@ -360,9 +405,11 @@ public class DesktopPersonAnswerTests
         (auto.PendingWait!.WaitId, auto.PendingWait.PersonOnly, auto.PendingWait.HandedOver).Should().Be((wait.WaitId, true, true));
         R.ApplyHumanResponse(auto, false, R.ChoiceApprove).Stage.Should().Be(R.Complete);
 
-        // A change of the Orchestrator's in between does not take it back from the person.
-        var between = Written(Assessed(Incorporated(R.ApplyHumanResponse(again, false, R.ChoiceChange, DesktopLoopSettle.ByOrchestrator)), R.VerdictProceed), OtherDocSha);
-        between.PendingWait!.ActionKey.Should().BeNull();
+        // Nor does the Orchestrator have it written again before the person has seen it.
+        Marked(again).Should().BeEmpty();
+        var change = R.ApplyHumanResponse(again, false, R.ChoiceChange, DesktopLoopSettle.ByOrchestrator);
+        (change.Stage, change.Changes, change.PendingWait!.HandedOver).Should().Be((R.Approve, again.Changes, true));
+        R.ApplyHumanResponse(change, false, R.ChoiceChange, DesktopLoopSettle.ByUnknown).Changes.Should().Be(again.Changes);
     }
 
     [Test]
@@ -416,12 +463,113 @@ public class DesktopPersonAnswerTests
     [Test]
     public void The_new_marks_are_left_out_of_a_state_that_does_not_need_them_and_read_as_unset()
     {
-        var names = new[] { "partStoppedAtCommit", "planRefusedByPerson", "acceptanceRefusedByPerson", "redTestsKeptByPerson", "refusedSha256", "needsPerson" };
+        var names = new[] { "gapsBesideWords", "planRefusedByPerson", "acceptanceRefusedByPerson", "redTestsKeptByPerson", "refusedSha256", "needsPerson" };
         foreach (var json in new[] { I.Serialize(AtImplement()), C.Serialize(AtGreen()), R.Serialize(R.Initial()) })
             foreach (var name in names) json.Should().NotContainEquivalentOf($"\"{name}\"");
         R.Deserialize(R.Serialize(R.Initial())).NeedsPerson.Should().BeFalse();
         C.Deserialize(C.Serialize(AtGreen())).RedTestsKeptByPerson.Should().BeFalse();
-        I.Deserialize(I.Serialize(AtImplement())).PartStoppedAtCommit.Should().BeFalse();
+        I.Deserialize(I.Serialize(AtImplement())).AcceptanceRefusedByPerson.Should().BeFalse();
+    }
+
+    /// <summary>The state as the engine before this one stored it.</summary>
+    private static string Older(string json, int? version = null)
+    {
+        var node = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
+        foreach (var name in new[] { "stateVersion", "gapsBesideWords", "planRefusedByPerson", "acceptanceRefusedByPerson", "redTestsKeptByPerson", "refusedSha256", "needsPerson" })
+            node.Remove(name);
+        if (version is { } v) node["stateVersion"] = v;
+        if (node["pendingWait"] is System.Text.Json.Nodes.JsonObject wait && version is null) { wait["personOnly"] = false; }
+        return node.ToJsonString();
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void A_commit_a_part_was_denied_before_the_engine_changed_still_leads_back_to_the_part(bool answered)
+    {
+        var asked = I.Advance(AtImplement(), W.OutcomeFailed, null, Children(new DesktopChildResult(
+            "coding-1", "escalated", ReasonCode: "action_denied", Message: "The commit was denied.", StageId: C.Green)));
+        var commits = answered
+            ? I.Deserialize(Older(I.Serialize(I.ApplyHumanResponse(asked, false, "approve", null))))
+            : I.ApplyHumanResponse(I.Deserialize(Older(I.Serialize(asked))), false, "approve", null);
+        var after = I.Advance(commits, W.OutcomeSucceeded, """{"status":"succeeded"}""");
+        (after.Stage, I.IsFanOutStage(after)).Should().Be((I.Implement, true));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void Requirements_sent_back_before_the_engine_changed_are_the_persons_to_approve(bool open)
+    {
+        var changed = R.ApplyHumanResponse(Written(Assessed(R.Initial(), R.VerdictProceed), DocSha), false, R.ChoiceChange);
+        var again = open
+            ? R.Deserialize(Older(R.Serialize(Written(Assessed(Incorporated(changed), R.VerdictProceed), OtherDocSha))))
+            : Written(Assessed(Incorporated(R.Deserialize(Older(R.Serialize(changed)))), R.VerdictProceed), OtherDocSha);
+        again.PendingWait!.PersonOnly.Should().BeTrue();
+        R.ApplyHumanResponse(again, false, R.ChoiceApprove, DesktopLoopSettle.ByOrchestrator).IsTerminal.Should().BeFalse();
+
+        // What only the Orchestrator had changed stays as it was.
+        var own = R.ApplyHumanResponse(Written(Assessed(R.Initial(), R.VerdictProceed), DocSha), false, R.ChoiceChange, DesktopLoopSettle.ByOrchestrator);
+        Written(Assessed(Incorporated(R.Deserialize(Older(R.Serialize(own)))), R.VerdictProceed), OtherDocSha).PendingWait!.PersonOnly.Should().BeFalse();
+    }
+
+    [Test]
+    public void What_the_person_sent_back_in_the_issue_cycle_before_the_engine_changed_waits_for_them()
+    {
+        var plan = PlanWait(I.Initial("""{"title":"Add CSV export","labels":["plan-approval"]}""", false, protocolVersion: "v2") with { Stage = I.Plan });
+        I.Deserialize(Older(I.Serialize(plan))).PendingWait!.PersonOnly.Should().BeFalse("nobody has answered yet");
+        var refused = I.ApplyHumanResponse(plan, false, "revise", null);
+        PlanWait(I.Deserialize(Older(I.Serialize(refused)))).PendingWait!.PersonOnly.Should().BeTrue();
+        I.Deserialize(Older(I.Serialize(PlanWait(refused)))).PendingWait!.PersonOnly.Should().BeTrue("also when the next one is open already");
+        I.Deserialize(Older(I.Serialize(I.ApplyHumanResponse(plan, false, "approve", null)))).PlanRefusedByPerson.Should().BeFalse();
+
+        var back = I.Deserialize(Older(I.Serialize(I.ApplyHumanResponse(AtAcceptBlocked(), false, "revise", null))));
+        I.Advance(back with { Stage = I.Accept }, W.OutcomeSucceeded, Passes).PendingWait!.ReasonCode.Should().Be(I.AcceptanceReview);
+        var untouched = I.Deserialize(Older(I.Serialize(AtAccept())));
+        I.Advance(untouched, W.OutcomeSucceeded, Passes).Stage.Should().Be(I.Push);
+    }
+
+    [Test]
+    public void Red_tests_restored_before_the_engine_changed_stay_the_persons_to_decide()
+    {
+        var asked = AtGreen(canAnswer: true);
+        for (var i = 0; i < 3; i++) asked = Green(asked, ChangedSha, reason: null);
+        var restored = C.Deserialize(Older(C.Serialize(C.ApplyHumanResponse(asked, false, C.ChoiceRestoreRedTests, null)), version: 1));
+        Green(restored, LaterSha, "Criterion 2 needs it.").PendingWait!.ReasonCode.Should().Be(C.RedTestsEdited);
+        Green(C.Deserialize(Older(C.Serialize(AtGreen(canAnswer: true)), version: 1)), LaterSha, "Criterion 2 needs it.").Stage.Should().Be(C.RedReview, "nobody was asked");
+    }
+
+    // ── the question about work that passes after it was sent back ──────
+
+    private const string Passes = """{"status":"succeeded","acceptance":{"criteria":2,"met":2,"unmet":0,"untested":0}}""";
+
+    private static DesktopCycleState AtAccept(string labels = "\"tamma:docs\"")
+        => I.Initial("{\"title\":\"Add CSV export\",\"labels\":[" + labels + "]}", false, protocolVersion: "v2", acceptanceSupported: true) with { Stage = I.Accept };
+
+    private static DesktopCycleState AtAcceptBlocked(string labels = "\"tamma:docs\"") => I.Advance(AtAccept(labels), W.OutcomeBlocked, null);
+
+    [Test]
+    public void The_question_about_work_sent_back_names_no_action_never_expires_and_tells_of_no_gaps()
+    {
+        var back = I.ApplyHumanResponse(AtAcceptBlocked("\"tamma:docs\",\"wait-timeout:60\""), false, "revise", "The header is missing.");
+        var again = I.Advance(back with { Stage = I.Accept }, W.OutcomeSucceeded, Passes);
+        again.PendingWait!.TimeoutSeconds.Should().Be(WaitForHumanResponseActivity.NoTimeout);
+        again.PendingWait.Options.Should().OnlyContain(o => o.ActionKey == null);
+        I.OnlyAPersonAnswers(I.RootWorkflowId, again.PendingWait.ReasonCode).Should().BeTrue();
+
+        // The check found no gaps, so the next step hears only what the person says, or nothing.
+        I.StepFor(I.ApplyHumanResponse(again, false, "revise", "Sort by date.")).Brief.Should().Contain("> Sort by date.").And.NotContain("acceptance.json").And.NotContain("found gaps");
+        I.StepFor(I.ApplyHumanResponse(again, false, "revise", null)).Brief.Should().NotContain("acceptance.json");
+    }
+
+    [Test]
+    public void Words_that_end_like_the_engines_own_note_stay_the_persons()
+    {
+        var words = "Look at this sentence:\n\n" + I.AcceptGapNote;
+        var s = I.ApplyHumanResponse(AtAcceptBlocked("\"tamma:feature\""), false, "revise", words);
+        PartOf(s).PersonSaid.Should().Equal(words);
+
+        var withGaps = I.ApplyHumanResponse(AcceptanceWithGaps(AtAccept("\"tamma:feature\"")), false, "revise", words);
+        PartOf(withGaps).PersonSaid.Should().Equal(words);
+        PartOf(withGaps).Summary.Should().Contain("also found gaps");
     }
 
     // ── helpers ─────────────────────────────────────────────────────────

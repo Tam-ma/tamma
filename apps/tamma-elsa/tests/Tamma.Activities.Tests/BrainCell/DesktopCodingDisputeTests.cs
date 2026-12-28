@@ -606,6 +606,30 @@ public class DesktopCodingDisputeTests
         (rejected.Stage, rejected.RedTestsSha256, rejected.Attempts[P.Green]).Should().Be((P.Green, RedSha, 2));
     }
 
+    /// <summary>The person had the tests restored: a dispute about a later change brings it to them, not to a reviewer.</summary>
+    [Test]
+    public void After_a_restore_a_disputed_edit_is_the_persons_to_decide()
+    {
+        var differs = Check(D.Upheld, new[] { Fact(D.BlobDiffers) }, All);
+        var s = Answer(DisputeWith(Edited(AtGreen() with { RedTestsKeptByPerson = true }), differs, reason: PlanSha), "tests_change", by: DesktopLoopSettle.ByOrchestrator);
+        (s.Stage, s.RedTestsSha256, s.ProposedRedTestsSha256).Should().Be((P.Green, RedSha, EditedSha));
+        s.PendingWait!.ReasonCode.Should().Be(P.RedTestsEdited);
+        var approved = P.ApplyHumanResponse(P.Deserialize(P.Serialize(s)), false, P.ChoiceApproveRedEdit, null);
+        approved.RedTestsSha256.Should().Be(EditedSha);
+    }
+
+    [Test]
+    public void A_persons_stop_in_a_part_ends_the_whole_issue()
+    {
+        var asked = DisputeWith(Edited(AtGreen(child: true)), Uphold());
+        asked.PendingWait!.Options.Single(o => o.Id == "abort").Label.Should().Be("Stop the whole issue");
+        var stopped = Answer(asked, "abort");
+        (stopped.Stage, stopped.ReasonCode).Should().Be((P.Halt, "cancelled"));
+        var tool = Ended(InFlow("tool_missing", child: true), "stopped_by_person", person: true);
+        (tool.Stage, tool.ReasonCode).Should().Be((P.Halt, "cancelled"));
+        Ended(InFlow("tool_missing", child: true), "stopped_by_person", person: false).ReasonCode.Should().NotBe("cancelled", "the cell has no person's choice on record");
+    }
+
     [Test]
     public void Accepting_the_edit_does_not_accept_a_result_that_did_not_count()
     {

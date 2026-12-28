@@ -76,6 +76,10 @@ public static partial class DesktopAssumptions
     private const int MaxSectionChars = 11_000;
     private const int ShortTextChars = 120;
     private const int ShortestTextChars = 50;
+    private const int TinyTextChars = 20;
+
+    /// <summary>The longest brief the engine writes. The gateway takes 32,000 characters.</summary>
+    public const int MaxBriefChars = 31_500;
     private const int MaxNamedChars = 700;
 
     /// <summary>The gateway refuses a question over 1,000 characters.</summary>
@@ -309,13 +313,14 @@ public static partial class DesktopAssumptions
     }
 
     /// <summary>The brief's section on the assumptions; empty when there are none.</summary>
-    /// <param name="taken">What the person's own words take of the room: those are never shortened, this is.</param>
-    public static string Section(IReadOnlyList<Assumption>? list, int taken = 0)
+    /// <param name="room">What the rest of the brief leaves. What a person wrote is never shortened, so these texts are.</param>
+    public static string Section(IReadOnlyList<Assumption>? list, int room = int.MaxValue)
     {
         if (list is not { Count: > 0 }) return string.Empty;
-        foreach (var max in new[] { MaxTextChars, ShortTextChars })
-            if (Render(list, max) is var section && section.Length <= MaxSectionChars - taken) return section;
-        return Render(list, taken == 0 ? ShortTextChars : ShortestTextChars);
+        if (Render(list, MaxTextChars) is var whole && whole.Length <= Math.Min(MaxSectionChars, room)) return whole;
+        foreach (var max in new[] { ShortTextChars, ShortestTextChars })
+            if (Render(list, max) is var section && section.Length <= room) return section;
+        return Render(list, TinyTextChars);
     }
 
     private static string Render(IReadOnlyList<Assumption> list, int max)
@@ -381,12 +386,23 @@ public static class DesktopAuthors
             : said.Append(new SaidAtWait(what, by, DesktopAssumptions.Text(text, MaxTextChars)))
                 .TakeLast(MaxKeptTexts).ToList();
 
+    private const int MaxQuoteMarks = 250;
+
+    /// <summary>A text as a quote. One of very many lines stands between marks instead: a mark on each line could double or triple it.</summary>
+    public static string Quote(string text)
+    {
+        text = text.Replace("\r\n", "\n");
+        return text.Count(c => c == '\n') <= MaxQuoteMarks
+            ? "> " + text.Replace("\n", "\n> ")
+            : "[start of the quote]\n" + text + "\n[end of the quote]";
+    }
+
     /// <summary>The brief's section with a person's own words: the newest whole, what they wrote before as context.</summary>
     public static string PersonsSection(IReadOnlyList<string>? said)
     {
         if (said is not { Count: > 0 }) return string.Empty;
-        var sb = new StringBuilder("\n## What the person wrote\n\nTheir own words, about the previous result. They count first.\n\n> ")
-            .Append(said[^1].Replace("\n", "\n> ")).Append('\n');
+        var sb = new StringBuilder("\n## What the person wrote\n\nTheir own words, about the previous result. They count first.\n\n")
+            .Append(Quote(said[^1])).Append('\n');
         if (said.Count > 1)
         {
             sb.Append("\nBefore that they wrote (where it differs, the words above count):\n\n");

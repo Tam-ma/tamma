@@ -55,6 +55,21 @@ public static class DesktopLoopSettle
             : words.Length <= MaxPersonsDirectionChars ? words
             : words[..(MaxPersonsDirectionChars - DirectionGoesOn.Length)] + DirectionGoesOn;
 
+    /// <summary>The direction the loop carries on with, for the reviewer.</summary>
+    internal static string DirectionForReview(string? direction, string? by)
+        => string.IsNullOrWhiteSpace(direction)
+            ? string.Empty
+            : IsTammasSentence(direction)
+            ? $" The {DesktopAuthors.Name(by)} said to carry on. The work was told: {direction}."
+            : $" The work carries on under this direction from the {DesktopAuthors.Name(by)}; judge it by it (a finding it drops as out of scope does not block): \""
+              + direction + "\".";
+
+    /// <summary>The same for the steps that do the work; empty when <paramref name="notes"/> have all of it.</summary>
+    internal static string DirectionSection(string? direction, string? by, string? notes)
+        => string.IsNullOrWhiteSpace(direction) || notes?.Contains(direction, StringComparison.Ordinal) == true
+            ? string.Empty
+            : $"\n## Direction for this work\n\nFrom the {DesktopAuthors.Name(by)}. Keep to it, except where the person wrote something newer.\n\n{DesktopAuthors.Quote(direction)}\n";
+
     /// <summary>The longest note that carries <paramref name="direction"/>: it comes on top of what a note may hold.</summary>
     public static int MaxNoteChars(string? direction) => 2_000 + (direction?.Length ?? 0);
 

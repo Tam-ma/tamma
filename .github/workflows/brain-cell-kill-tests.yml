@@ -8,7 +8,7 @@ on:
       - '.github/workflows/brain-cell-kill-tests.yml'
       - '.github/scripts/dotnet-test-run.sh'
   pull_request:
-    branches: [main, feat/wave-a]
+    branches: [main, feat/wave-a, release/engine-29]
     paths:
       - 'apps/tamma-elsa/**'
       - '.github/workflows/brain-cell-kill-tests.yml'

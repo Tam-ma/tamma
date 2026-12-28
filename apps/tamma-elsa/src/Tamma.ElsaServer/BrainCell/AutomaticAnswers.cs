@@ -71,7 +71,7 @@ public static class AutomaticAnswers
         => !context.WorkflowExecutionContext.Properties.TryGetValue(DesktopStepMailbox.KeepCountsOnAutoRetryProperty, out var raw)
            || DesktopStepMailbox.ExtractString(raw) != "false";
 
-    private static bool IsEscalate(string? choice) => string.Equals(choice?.Trim(), Escalate, StringComparison.OrdinalIgnoreCase);
+    internal static bool IsEscalate(string? choice) => string.Equals(choice?.Trim(), Escalate, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>True when <paramref name="by"/> may pick <paramref name="choice"/>. A missing author is not a person.</summary>
     public static bool Allows(IEnumerable<DesktopWaitOption>? options, AnsweredBy? by, string choice)

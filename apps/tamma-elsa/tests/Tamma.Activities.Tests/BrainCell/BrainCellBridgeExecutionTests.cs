@@ -306,7 +306,8 @@ public class BrainCellBridgeExecutionTests
         wait.Options.Should().OnlyContain(o => o.Orchestrator != true);
 
         foreach (var by in new AnsweredBy?[] { AnsweredBy.Auto, null })
-            (await Bridge(b => b.RespondAsync(RespondRequest(r, wait.WaitId, "accept", answeredBy: by), default))).StatusCode.Should().Be(400);
+            foreach (var choice in new[] { "accept", "revise", "abort" })
+                (await Bridge(b => b.RespondAsync(RespondRequest(r, wait.WaitId, choice, answeredBy: by), default))).StatusCode.Should().Be(400, choice);
 
         r = await RespondAsync(r, wait.WaitId, accepts ? "accept" : "revise", answeredBy: AnsweredBy.User);
         if (accepts)

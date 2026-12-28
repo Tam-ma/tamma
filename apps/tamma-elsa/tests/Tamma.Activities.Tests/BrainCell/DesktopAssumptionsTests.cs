@@ -341,6 +341,22 @@ public class DesktopAssumptionsTests
         coding = coding with { IssueJson = part };
         foreach (var stage in new[] { K.Design, K.Red, K.Green, K.RedReview, K.Refactor, K.Verify, K.SelfReview })
             K.StepFor(coding with { Stage = stage }).Brief.Should().Contain(new string('p', 4_000)).And.Subject.Length.Should().BeLessThanOrEqualTo(32_000, stage);
+
+        // The same with a line break after every letter, and as many findings as the rounds of a review can bring.
+        var lines = string.Concat(Enumerable.Repeat("p\n", 1_999)) + "pp";
+        var ids = Enumerable.Range(0, 640).Select(i => $"finding-{i:000}-" + new string('i', 20)).ToList();
+        var backInLines = C.ApplyHumanResponse(C.Advance(C.Initial(issue, isChild: false, protocolVersion: "v2", acceptanceSupported: true) with { Stage = C.Accept }, W.OutcomeBlocked, null), false, "revise", lines);
+        coding = coding with
+        {
+            IssueJson = System.Text.Json.JsonSerializer.Deserialize<List<DesktopChildRequest>>(C.FanOutJsonFor(backInLines)!, DesktopStepMailbox.Json)!.Single().IssueJson,
+            LastNotes = lines, LoopDirection = string.Concat(Enumerable.Repeat("z\n", 500)).Trim(), SelfReviewLoop = new ReviewLoop { SeenIds = ids },
+        };
+        foreach (var stage in new[] { K.Design, K.Red, K.Green, K.RedReview, K.Refactor, K.Verify, K.SelfReview })
+            K.StepFor(coding with { Stage = stage }).Brief.Should().Contain(lines).And.Contain("## Assumptions").And.Subject.Length.Should().BeLessThanOrEqualTo(32_000, stage);
+        K.StepFor(coding with { Stage = K.SelfReview }).Brief.Should().Contain(ids[^1]).And.Contain("older ones");
+        foreach (var stage in new[] { C.Plan, C.Implement, C.Verify, C.Repair, C.Review, C.Accept })
+            C.StepFor(cycle with { Stage = stage, LastNotes = lines, LastNotesBy = DesktopLoopSettle.ByPerson, LoopDirection = coding.LoopDirection, LoopDirectionBy = DesktopLoopSettle.ByPerson })
+                .Brief.Should().Contain(lines).And.Subject.Length.Should().BeLessThanOrEqualTo(32_000, stage);
     }
 
     [Test]
