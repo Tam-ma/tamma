@@ -126,7 +126,7 @@ public class AutomaticAnswersTests
         foreach (var wait in waits)
         {
             AutomaticAnswers.HandOver(wait, false, " Escalate ", DesktopLoopSettle.ByOrchestrator)
-                .Should().BeEquivalentTo(wait with { PersonOnly = true, HandedOver = true });
+                .Should().BeEquivalentTo(wait.ForThePerson() with { HandedOver = true });
             AutomaticAnswers.HandOver(wait, true, "escalate", DesktopLoopSettle.ByOrchestrator).Should().BeNull("it expired");
             foreach (var by in new[] { DesktopLoopSettle.ByPerson, DesktopLoopSettle.ByUnknown })
                 AutomaticAnswers.HandOver(wait, false, "escalate", by).Should().BeNull(by);
@@ -153,7 +153,7 @@ public class AutomaticAnswersTests
             var over = AutomaticAnswers.HandOver(wait, false, $" {option.ToUpperInvariant()} ", DesktopLoopSettle.ByOrchestrator);
             if (doneWithFindings)
             {
-                over.Should().BeEquivalentTo(wait with { PersonOnly = true, HandedOver = true }, because);
+                over.Should().BeEquivalentTo(wait.ForThePerson() with { HandedOver = true }, because);
                 AutomaticAnswers.HandOver(wait, false, option, DesktopLoopSettle.ByUnknown).Should().BeEquivalentTo(over, because);
                 answer(option).Should().BeNull(because);
                 handed.Add((wait.ReasonCode, option));

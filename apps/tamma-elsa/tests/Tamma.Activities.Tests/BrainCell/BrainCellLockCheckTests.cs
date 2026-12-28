@@ -145,6 +145,15 @@ public sealed class BrainCellLockCheckTests
             await store.SaveAsync(rInst);
         }
         (await ExpireAsync()).Should().BeFalse("under-lock root recheck must leave newer-engine roots open");
+        using (var sc = cell.Services.CreateScope())
+        {
+            var store = sc.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var rInst = (await store.FindAsync(new WorkflowInstanceFilter { Id = r.ElsaInstanceId }))!;
+            rInst.WorkflowState.Properties[ElsaBrainCellBridgeService.PropRequiresEngine] = BrainEngine.ApiVersion.ToString();
+            rInst.WorkflowState.Properties.Remove(ElsaBrainCellBridgeService.PropRunFormat);
+            await store.SaveAsync(rInst);
+        }
+        (await ExpireAsync()).Should().BeFalse("a run an earlier engine started stays as it is");
         (await LoadAsync(cell, r.ElsaInstanceId))!.Status.Should().Be(WorkflowStatus.Running);
         (await LoadAsync(cell, child.ElsaInstanceId))!.Status.Should().Be(WorkflowStatus.Running);
 
@@ -520,7 +529,7 @@ public sealed class BrainCellLockCheckTests
         public override DateTimeOffset GetUtcNow() => now;
     }
 
-    private sealed class BusyLockProvider : IDistributedLockProvider
+    internal sealed class BusyLockProvider : IDistributedLockProvider
     {
         private readonly HashSet<string> _held = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, SemaphoreSlim> _keys = new(StringComparer.Ordinal);

@@ -182,8 +182,8 @@ public sealed class BrainCellParkedRunService(
                 foreach (var instance in found.OrderBy(i => i.UpdatedAt))
                 {
                     if (!ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool) || !IsParkedAtClientStep(instance, idleBefore)) continue;
-                    // A run pinned to a flow version this cell cannot run waits for a newer cell, untouched.
-                    if (ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) > BrainFlows.BrainEngine.ApiVersion) continue;
+                    // A run for another engine waits for it, untouched.
+                    if (ElsaBrainCellBridgeService.IsLeftAsItIs(instance.WorkflowState)) continue;
                     var rootId = string.IsNullOrEmpty(instance.ParentWorkflowInstanceId) ? instance.Id : instance.ParentWorkflowInstanceId;
                     if (seen.Add(rootId) && roots.Count < MaxCandidatesPerSweep) roots.Add(rootId);
                 }

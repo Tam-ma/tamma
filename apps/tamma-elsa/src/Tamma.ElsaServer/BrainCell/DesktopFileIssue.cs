@@ -557,5 +557,5 @@ public static class DesktopFileIssue
         }, Stage);
     }
 
-    private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max];
+    private static string Truncate(string s, int max) => WireText.Cut(s, max);
 }

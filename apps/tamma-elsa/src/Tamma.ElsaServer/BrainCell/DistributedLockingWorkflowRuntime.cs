@@ -375,6 +375,9 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
                         // Elsa answers null when it could not read the saved state: that is a failure too.
                         var fresh = await _inner.ExportStateAsync(lockCt).ConfigureAwait(false)
                             ?? throw new InvalidOperationException("The saved workflow state could not be read; the resume must be tried again.");
+                        // Of a run an earlier engine started not even a timer moves anything. Its bookmark stays with it.
+                        if (ElsaBrainCellBridgeService.IsFromEarlierEngine(fresh))
+                            return new RunWorkflowInstanceResponse { WorkflowInstanceId = WorkflowInstanceId, Status = fresh.Status, SubStatus = fresh.SubStatus, Incidents = fresh.Incidents };
                         (fresh, _) = await StoredClaimFinisher.FinishIfPendingAsync(_inner, fresh, bookmarks: null, lockCt)
                             .ConfigureAwait(false);
 

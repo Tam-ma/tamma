@@ -90,6 +90,14 @@ public sealed record DesktopCodingState
     /// <summary>The person had the red tests restored: from then on a change to them is theirs to decide, not a reviewer's.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool RedTestsKeptByPerson { get; init; }
+
+    /// <summary>The person wanted a change before the commit: the next approval of one is theirs, whether the work changed or not.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CommitSentBack { get; init; }
+
+    /// <summary>The run ended at a question that is the person's alone; as part of an issue its parent asks it for them.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool EndNeedsPerson { get; init; }
     public bool IsRevisionRun { get; init; }
     public bool RedTestsChanged { get; init; }
 
@@ -1035,7 +1043,7 @@ public static partial class DesktopCodingPolicy
             return ApproveCommitWait(next);
         if (outcome == WaitForDesktopStepActivity.OutcomeNeedsApproval)
             return CanAsk(s)
-                ? AskPerson(next, s.Stage, ActionNeedsApproval, $"The {s.Stage} step's commit needs your approval. Approve it on this computer and continue, or stop?")
+                ? AskWait(next, s.Stage, ActionNeedsApproval, $"The {s.Stage} step's commit needs your approval. Approve it on this computer and continue, or stop?", personOnly: s.CommitSentBack)
                 : Terminal(next, Escalate, ActionNeedsApproval, $"The {s.Stage} step's commit needs approval.");
         if (outcome == WaitForDesktopStepActivity.OutcomeDenied)
             return s.ProgressRules && (CanAsk(s) || (s.ApprovalChanges && CommitsAt(s.Stage))) ? DeniedCommitWait(next) : Terminal(next, Escalate, "action_denied", $"The {s.Stage} step's commit was denied.");
@@ -1209,7 +1217,7 @@ public static partial class DesktopCodingPolicy
             return by == DesktopLoopSettle.ByPerson ? ChangeFirst(s, s.PendingWait) : s;
         if (s.PendingWait is { Kind: "action_approval", ActionKey: "commit" } && !commitDenied)
             return c == "approve"
-                ? cleared with { CommitApproved = true }
+                ? cleared with { CommitApproved = true, CommitSentBack = s.CommitSentBack && by != DesktopLoopSettle.ByPerson }
                 : DeniedCommitWait(cleared);
         // A client that cannot answer red_tests_edited was asked the general question. Going on puts the red tests back.
         if (c == "retry" && s.PendingWait.ReasonCode != RedTestsEdited && s is { Stage: Green, ProposedRedTestsSha256: not null, ProposedRedChangeReason: null })
@@ -1225,6 +1233,8 @@ public static partial class DesktopCodingPolicy
         cleared = cleared with { Said = DesktopAuthors.Add(s.Said, $"answer at {s.Stage}", by, answer) };
         if (s.PendingWait.ReasonCode == RedTestsEdited)
             return AfterRedChangeAnswer(cleared, c, by);
+        // After a no the next approval is the person's too; their yes gives it back.
+        if (commitDenied) cleared = cleared with { CommitSentBack = c != "approve" };
         if (commitDenied && c == "approve")
             return cleared with { IsRevision = false, CommitNote = DesktopCyclePolicy.CommitAfterAll(answer), LastNotes = null, LastNotesBy = null };
         // What the next brief says when the person said nothing.
@@ -1308,7 +1318,7 @@ public static partial class DesktopCodingPolicy
         _ => new DesktopStepDirective
         {
             Kind = DesktopDirectiveKinds.Escalate, StageId = s.LastStage ?? "done",
-            ReasonCode = s.ReasonCode ?? "escalated", Message = s.Message ?? "escalated",
+            ReasonCode = s.ReasonCode ?? "escalated", Message = s.Message ?? "escalated", NeedsPerson = s.EndNeedsPerson,
         },
     };
 
@@ -1375,7 +1385,7 @@ public static partial class DesktopCodingPolicy
     // ── Helpers ─────────────────────────────────────────────────────────
 
     /// <summary>Current persisted schema version for <see cref="DesktopCodingState"/>.</summary>
-    public const int CurrentStateVersion = 2;
+    public const int CurrentStateVersion = 1;
 
     public static string Serialize(DesktopCodingState s) => JsonSerializer.Serialize(s, StateJson);
 
@@ -1397,10 +1407,7 @@ public static partial class DesktopCodingPolicy
     {
         if (s.StateVersion >= CurrentStateVersion)
             return s;
-        // Versions 0 and 1 do not say whether the person had the red tests restored. Where they answered something they may
-        // have, so a change to those tests is asked about.
-        var versioned = s with { StateVersion = CurrentStateVersion, RedTestsKeptByPerson = s.WaitSeq > (s.PendingWait is null ? 0 : 1) };
-        if (s.StateVersion > 0) return versioned;
+        var versioned = s with { StateVersion = CurrentStateVersion };
         if (versioned.CommitNote is not null
             || versioned.LastNotesBy is not null
             || string.IsNullOrWhiteSpace(versioned.LastNotes))
@@ -1520,7 +1527,7 @@ public static partial class DesktopCodingPolicy
         };
         return CanAsk(s)
             ? AskAboutRedEdit(next, sha, "retries_exhausted", missing)
-            : Terminal(next, Escalate, RedTestsEdited, RedEditFact);
+            : Terminal(next, Escalate, RedTestsEdited, RedEditFact) with { EndNeedsPerson = true };
     }
 
     private const string RedEditFact = "The tests pass, but the tests written first were changed and no reason was given.";
@@ -1784,7 +1791,7 @@ public static partial class DesktopCodingPolicy
         var trigger = settle.Trigger!;
         if (settle.Decision == DesktopReviewSettle.Person && s.IsChild)
             return Terminal(s with { Settle = settle with { ResolvedBy = DesktopLoopSettle.ByPerson, Resolution = "handed_to_parent" } },
-                Escalate, trigger, LoopStopMessage(s, trigger) + " " + DesktopLoopSettle.WhyPerson(settle));
+                Escalate, trigger, LoopStopMessage(s, trigger) + " " + DesktopLoopSettle.WhyPerson(settle)) with { EndNeedsPerson = true };
         var tried = s.SelfReviewLoop is { } l
             ? $" Tried: {l.Rounds.ToString(CultureInfo.InvariantCulture)} fix round(s), then a different approach on the frontier tier; last result: {DesktopReviewProgress.Explain(l)}."
             : null;
@@ -2038,11 +2045,7 @@ public static partial class DesktopCodingPolicy
         string? originalReason = null)
     {
         var seq = s.WaitSeq + 1;
-        return s with
-        {
-            Stage = resumeAt,
-            WaitSeq = seq,
-            PendingWait = new PendingHumanWait
+        var wait = new PendingHumanWait
             {
                 WaitId = $"wait-{resumeAt}-{seq}",
                 Kind = "escalation",
@@ -2057,15 +2060,23 @@ public static partial class DesktopCodingPolicy
                 TimeoutSeconds = s.WaitTimeoutSeconds,
                 OriginalReasonCode = originalReason ?? reason,
                 AutomaticRound = automaticRound ?? (reason == "blocked" ? !s.AutoRetriedStages.Contains(resumeAt) : null),
-                PersonOnly = personOnly,
-            },
-        };
+            };
+        return s with { Stage = resumeAt, WaitSeq = seq, PendingWait = personOnly ? wait.ForThePerson() : wait };
     }
+
+    /// <summary>
+    /// Out of attempts: the question, or the end of a run that cannot ask one. Whether it is the person's alone goes up with the end,
+    /// so a parent that asks in its place asks them.
+    /// </summary>
+    private static DesktopCodingState AskOrHandUp(DesktopCodingState s, string resumeAt, string reason, string message, bool personOnly = false)
+        => CanAsk(s)
+            ? AskWait(s, resumeAt, reason, message + LastResult(s) + " What should Tamma do differently?", personOnly)
+            : Terminal(s, Escalate, reason, message) with { EndNeedsPerson = personOnly };
 
     /// <summary>The run's latest notes, named for what they are: a step's result, or somebody's answer.</summary>
     private static string LastResult(DesktopCodingState s)
         => string.IsNullOrWhiteSpace(s.LastNotes) ? string.Empty
-            : $" {(s.LastNotesBy is null ? "Last result" : $"Last answer from the {DesktopAuthors.Name(s.LastNotesBy)}")}: \"{Truncate(s.LastNotes.Trim(), 500)}\".";
+            : $" {(s.LastNotesBy is null ? "Last result" : $"Last answer from the {DesktopAuthors.Name(s.LastNotesBy)}")}: \"{WireText.Shorten(s.LastNotes.Trim(), 500)}\".";
 
     /// <summary>Too many results were refused for something other than a measured failure. There is nothing to debug: the person decides.</summary>
     private static DesktopCodingState OutOfRefusals(DesktopCodingState s, string resumeAt, int used)
@@ -2073,9 +2084,7 @@ public static partial class DesktopCodingPolicy
         // A run from before engine 21 may have failing tests in this count, so the text does not say why.
         var message = $"The implementation was not accepted {used.ToString(CultureInfo.InvariantCulture)} times, so it is out of attempts."
                       + (s.LastTestsPassed == true ? " Its last test run passed." : string.Empty);
-        return CanAsk(s)
-            ? AskPerson(s, resumeAt, "retries_exhausted", message + LastResult(s) + " What should Tamma do differently?")
-            : Terminal(s, Escalate, "retries_exhausted", message);
+        return AskOrHandUp(s, resumeAt, "retries_exhausted", message);
     }
 
     /// <summary>The budget of measured failures is spent: hand off to debugging, or report needs_debug.</summary>
@@ -2259,13 +2268,17 @@ public static partial class DesktopCodingPolicy
 
     private static bool IsSha256(string? s) => s is { Length: 64 } && s.All(Uri.IsHexDigit);
 
-    private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max];
+    private static string Truncate(string s, int max) => WireText.Cut(s, max);
+
+    private static bool HoldsPersonsWords(DesktopCodingState s)
+        => s.LastNotesBy == DesktopLoopSettle.ByPerson
+           || (s.LoopDirectionBy == DesktopLoopSettle.ByPerson && s.LoopDirection is { } words && s.LastNotes!.Contains(words, StringComparison.Ordinal));
 
     /// <summary>The step brief: the prompt to use, the goal, the checklist, the receipt, the task and any revision notes.</summary>
     private static string Brief(DesktopCodingState s, string promptRole, string prompt, string goal)
     {
         var issue = DesktopCyclePolicy.ParseIssue(s.IssueJson);
-        var sb = new StringBuilder();
+        var sb = new BriefText();
         sb.Append("# Coding: ").Append(s.Stage).Append("\n\n");
         sb.Append("Use the ").Append(promptRole).Append(" `").Append(prompt).Append("` prompt. ");
         sb.Append(goal).Append("\n\n");
@@ -2292,8 +2305,8 @@ public static partial class DesktopCodingPolicy
 
         if (issue.OriginalRequest is { } request) sb.Append("\n## Original request\n\n").Append(Truncate(request, 4_000)).Append('\n');
         sb.Append(DesktopAuthors.PersonsSection(issue.PersonSaid)).Append(DesktopAuthors.Section(s.Said));
-        var assumptionsAt = sb.Length;
-        if (s.Stage is Design or Green)
+        sb.AppendAssumptions(issue.Assumptions);
+        if (s.Stage is Design or Red or Green or Refactor)
             sb.Append(DesktopLoopSettle.DirectionSection(s.LoopDirection, s.LoopDirectionBy, s.IsRevision ? s.LastNotes : null));
 
         if (s.CommitApproved)
@@ -2309,8 +2322,11 @@ public static partial class DesktopCodingPolicy
             sb.Append("\n## Revision ").Append(Math.Max(1, attempt).ToString(CultureInfo.InvariantCulture)).Append("\n\n");
             sb.Append("The previous attempt was not accepted. Address this before anything else.\n");
             if (!string.IsNullOrWhiteSpace(s.LastNotes))
-                sb.Append(s.LastNotesBy is { } by ? $"\nAnswer from the {DesktopAuthors.Name(by)}:\n" : string.Empty).Append('\n').Append(DesktopAuthors.Quote(s.LastNotes)).Append('\n');
+            {
+                sb.Append(s.LastNotesBy is { } by ? $"\nAnswer from the {DesktopAuthors.Name(by)}:\n" : string.Empty).Append('\n');
+                (HoldsPersonsWords(s) ? sb.Append(DesktopAuthors.Quote(s.LastNotes)) : sb.AppendNotes(s.LastNotes)).Append('\n');
+            }
         }
-        return sb.Insert(assumptionsAt, DesktopAssumptions.Section(issue.Assumptions, DesktopAssumptions.MaxBriefChars - sb.Length)).ToString();
+        return sb.ToString();
     }
 }

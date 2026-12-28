@@ -42,7 +42,7 @@ public static class AutomaticAnswers
                || (by == DesktopLoopSettle.ByOrchestrator && wait.PersonOnly && !wait.HandedOver)
                || (by != DesktopLoopSettle.ByPerson && !wait.HandedOver && PersonsChoice(wait, choice))
                || (by == DesktopLoopSettle.ByUnknown && wait.PersonOnly && !wait.HandedOver && !IsStopChoice(choice) && !IsEscalate(choice)))
-            ? wait with { PersonOnly = true, HandedOver = true } : null;
+            ? wait.ForThePerson() with { HandedOver = true } : null;
 
     /// <summary>
     /// A choice that needs an answer naming the person, for every client: being done with open findings in a

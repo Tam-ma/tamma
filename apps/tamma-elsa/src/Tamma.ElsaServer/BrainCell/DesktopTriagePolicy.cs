@@ -807,27 +807,23 @@ public static class DesktopTriagePolicy
         string? originalReason = null)
     {
         var seq = s.WaitSeq + 1;
-        return s with
+        var wait = new PendingHumanWait
         {
-            WaitSeq = seq,
-            PendingWait = new PendingHumanWait
+            WaitId = $"wait-{s.Stage}-{seq}",
+            Kind = "escalation",
+            Purpose = WaitPurposes.TechnicalStop,
+            ReasonCode = reason,
+            Question = question ?? $"Triage cannot get past its {s.Stage} step. Fix what stops it on this computer and continue, or stop and mark the issue with an error label?",
+            Options = new[]
             {
-                WaitId = $"wait-{s.Stage}-{seq}",
-                Kind = "escalation",
-                Purpose = WaitPurposes.TechnicalStop,
-                ReasonCode = reason,
-                Question = question ?? $"Triage cannot get past its {s.Stage} step. Fix what stops it on this computer and continue, or stop and mark the issue with an error label?",
-                Options = new[]
-                {
-                    new DesktopWaitOption("retry", "Continue: I fixed what stops it"),
-                    new DesktopWaitOption("abort", "Stop triage"),
-                },
-                TimeoutSeconds = WaitForHumanResponseActivity.NoTimeout,
-                OriginalReasonCode = originalReason ?? reason,
-                PersonOnly = personOnly,
-                AutomaticRound = automaticRound,
+                new DesktopWaitOption("retry", "Continue: I fixed what stops it"),
+                new DesktopWaitOption("abort", "Stop triage"),
             },
+            TimeoutSeconds = WaitForHumanResponseActivity.NoTimeout,
+            OriginalReasonCode = originalReason ?? reason,
+            AutomaticRound = automaticRound,
         };
+        return s with { WaitSeq = seq, PendingWait = personOnly ? wait.ForThePerson() : wait };
     }
 
     private static DesktopTriageState AbortStage(DesktopTriageState s) => s.Stage switch
@@ -952,7 +948,7 @@ public static class DesktopTriagePolicy
     /// <summary>The step brief: the goal and the run's closed values. No issue text — the computer has the issue.</summary>
     private static string Brief(DesktopTriageState s, string goal)
     {
-        var sb = new StringBuilder();
+        var sb = new BriefText();
         sb.Append("# Triage: ").Append(s.Stage).Append("\n\n").Append(goal).Append("\n\n");
         sb.Append("Triage never starts work on the issue. Work on the issue this run was started for.\n");
         if (s.Assumed) sb.Append("\nThe clarifying questions were not answered: take the issue as written.\n");
@@ -960,7 +956,7 @@ public static class DesktopTriagePolicy
             sb.Append("\nDecision so far: kind `").Append(s.Kind).Append("`, priority `").Append(s.Priority)
               .Append("`, automation `").Append(s.Automation).Append("`, split `")
               .Append(s.Split ? "true" : "false").Append("`.\n");
-        sb.Append(DesktopAuthors.Section(s.Said)).Append(DesktopAssumptions.Section(s.Assumptions));
+        sb.Append(DesktopAuthors.Section(s.Said)).AppendAssumptions(s.Assumptions);
         if (s.IsRevision)
         {
             var attempt = Math.Max(Math.Max(s.ReviewRounds, s.SplitReviewRounds), s.Attempts.TryGetValue(s.Stage, out var a) ? a : 0);

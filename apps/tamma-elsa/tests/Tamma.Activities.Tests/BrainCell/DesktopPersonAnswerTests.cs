@@ -141,7 +141,7 @@ public class DesktopPersonAnswerTests
         foreach (var sha in new[] { ChangedSha, LaterSha })
         {
             var again = Green(restored, sha, "Criterion 2 needs it.");
-            again.Stage.Should().Be(C.Green, "no reviewer decides over the person's answer");
+            again.Stage.Should().Be(C.Green, "the question comes first");
             again.PendingWait!.ReasonCode.Should().Be(reason);
             again.RedTestsSha256.Should().Be(RedSha);
         }
@@ -287,7 +287,7 @@ public class DesktopPersonAnswerTests
     [TestCase("approve")]
     [TestCase("retry")]
     [TestCase("tech_debt")]
-    public void After_the_persons_direction_the_Orchestrator_neither_replaces_it_nor_approves_its_own(string choice)
+    public void The_next_loop_decision_waits_for_the_person(string choice)
     {
         var answer = choice == "retry" ? "direction document sha256:" + new string('0', 64) : null;
 
@@ -411,7 +411,7 @@ public class DesktopPersonAnswerTests
         (auto.PendingWait!.WaitId, auto.PendingWait.PersonOnly, auto.PendingWait.HandedOver).Should().Be((wait.WaitId, true, true));
         R.ApplyHumanResponse(auto, false, R.ChoiceApprove).Stage.Should().Be(R.Complete);
 
-        // Nor does the Orchestrator have it written again before the person has seen it.
+        // Another change waits for them as well.
         Marked(again).Should().BeEmpty();
         var change = R.ApplyHumanResponse(again, false, R.ChoiceChange, DesktopLoopSettle.ByOrchestrator);
         (change.Stage, change.Changes, change.PendingWait!.HandedOver).Should().Be((R.Approve, again.Changes, true));
@@ -464,83 +464,17 @@ public class DesktopPersonAnswerTests
         R.ApplyHumanResponse(asked, false, R.ChoiceAnswer, DesktopLoopSettle.ByOrchestrator).Stage.Should().Be(R.Incorporate);
     }
 
-    // ── states stored before ────────────────────────────────────────────
+    // ── what is stored ────────────────────────────────────────────
 
     [Test]
     public void The_new_marks_are_left_out_of_a_state_that_does_not_need_them_and_read_as_unset()
     {
-        var names = new[] { "gapsBesideWords", "planRefusedByPerson", "acceptanceRefusedByPerson", "redTestsKeptByPerson", "refusedSha256", "needsPerson" };
+        var names = new[] { "gapsBesideWords", "planRefusedByPerson", "acceptanceRefusedByPerson", "redTestsKeptByPerson", "refusedSha256", "needsPerson", "commitSentBack", "sentBackActions", "endNeedsPerson" };
         foreach (var json in new[] { I.Serialize(AtImplement()), C.Serialize(AtGreen()), R.Serialize(R.Initial()) })
             foreach (var name in names) json.Should().NotContainEquivalentOf($"\"{name}\"");
         R.Deserialize(R.Serialize(R.Initial())).NeedsPerson.Should().BeFalse();
         C.Deserialize(C.Serialize(AtGreen())).RedTestsKeptByPerson.Should().BeFalse();
         I.Deserialize(I.Serialize(AtImplement())).AcceptanceRefusedByPerson.Should().BeFalse();
-    }
-
-    /// <summary>The state as the engine before this one stored it.</summary>
-    private static string Older(string json, int? version = null)
-    {
-        var node = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
-        foreach (var name in new[] { "stateVersion", "gapsBesideWords", "planRefusedByPerson", "acceptanceRefusedByPerson", "redTestsKeptByPerson", "refusedSha256", "needsPerson" })
-            node.Remove(name);
-        if (version is { } v) node["stateVersion"] = v;
-        if (node["pendingWait"] is System.Text.Json.Nodes.JsonObject wait && version is null) { wait["personOnly"] = false; }
-        return node.ToJsonString();
-    }
-
-    [TestCase(false)]
-    [TestCase(true)]
-    public void A_commit_a_part_was_denied_before_the_engine_changed_still_leads_back_to_the_part(bool answered)
-    {
-        var asked = I.Advance(AtImplement(), W.OutcomeFailed, null, Children(new DesktopChildResult(
-            "coding-1", "escalated", ReasonCode: "action_denied", Message: "The commit was denied.", StageId: C.Green)));
-        var commits = answered
-            ? I.Deserialize(Older(I.Serialize(I.ApplyHumanResponse(asked, false, "approve", null))))
-            : I.ApplyHumanResponse(I.Deserialize(Older(I.Serialize(asked))), false, "approve", null);
-        var after = I.Advance(commits, W.OutcomeSucceeded, """{"status":"succeeded"}""");
-        (after.Stage, I.IsFanOutStage(after)).Should().Be((I.Implement, true));
-    }
-
-    [TestCase(true)]
-    [TestCase(false)]
-    public void Requirements_sent_back_before_the_engine_changed_are_the_persons_to_approve(bool open)
-    {
-        var changed = R.ApplyHumanResponse(Written(Assessed(R.Initial(), R.VerdictProceed), DocSha), false, R.ChoiceChange);
-        var again = open
-            ? R.Deserialize(Older(R.Serialize(Written(Assessed(Incorporated(changed), R.VerdictProceed), OtherDocSha))))
-            : Written(Assessed(Incorporated(R.Deserialize(Older(R.Serialize(changed)))), R.VerdictProceed), OtherDocSha);
-        again.PendingWait!.PersonOnly.Should().BeTrue();
-        R.ApplyHumanResponse(again, false, R.ChoiceApprove, DesktopLoopSettle.ByOrchestrator).IsTerminal.Should().BeFalse();
-
-        // What only the Orchestrator had changed stays as it was.
-        var own = R.ApplyHumanResponse(Written(Assessed(R.Initial(), R.VerdictProceed), DocSha), false, R.ChoiceChange, DesktopLoopSettle.ByOrchestrator);
-        Written(Assessed(Incorporated(R.Deserialize(Older(R.Serialize(own)))), R.VerdictProceed), OtherDocSha).PendingWait!.PersonOnly.Should().BeFalse();
-    }
-
-    [Test]
-    public void What_the_person_sent_back_in_the_issue_cycle_before_the_engine_changed_waits_for_them()
-    {
-        var plan = PlanWait(I.Initial("""{"title":"Add CSV export","labels":["plan-approval"]}""", false, protocolVersion: "v2") with { Stage = I.Plan });
-        I.Deserialize(Older(I.Serialize(plan))).PendingWait!.PersonOnly.Should().BeFalse("nobody has answered yet");
-        var refused = I.ApplyHumanResponse(plan, false, "revise", null);
-        PlanWait(I.Deserialize(Older(I.Serialize(refused)))).PendingWait!.PersonOnly.Should().BeTrue();
-        I.Deserialize(Older(I.Serialize(PlanWait(refused)))).PendingWait!.PersonOnly.Should().BeTrue("also when the next one is open already");
-        I.Deserialize(Older(I.Serialize(I.ApplyHumanResponse(plan, false, "approve", null)))).PlanRefusedByPerson.Should().BeFalse();
-
-        var back = I.Deserialize(Older(I.Serialize(I.ApplyHumanResponse(AtAcceptBlocked(), false, "revise", null))));
-        I.Advance(back with { Stage = I.Accept }, W.OutcomeSucceeded, Passes).PendingWait!.ReasonCode.Should().Be(I.AcceptanceReview);
-        var untouched = I.Deserialize(Older(I.Serialize(AtAccept())));
-        I.Advance(untouched, W.OutcomeSucceeded, Passes).Stage.Should().Be(I.Push);
-    }
-
-    [Test]
-    public void Red_tests_restored_before_the_engine_changed_stay_the_persons_to_decide()
-    {
-        var asked = AtGreen(canAnswer: true);
-        for (var i = 0; i < 3; i++) asked = Green(asked, ChangedSha, reason: null);
-        var restored = C.Deserialize(Older(C.Serialize(C.ApplyHumanResponse(asked, false, C.ChoiceRestoreRedTests, null)), version: 1));
-        Green(restored, LaterSha, "Criterion 2 needs it.").PendingWait!.ReasonCode.Should().Be(C.RedTestsEdited);
-        Green(C.Deserialize(Older(C.Serialize(AtGreen(canAnswer: true)), version: 1)), LaterSha, "Criterion 2 needs it.").Stage.Should().Be(C.RedReview, "nobody was asked");
     }
 
     // ── the question about work that passes after it was sent back ──────

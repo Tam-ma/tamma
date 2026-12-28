@@ -155,6 +155,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// <summary>The cell engine API version the run's flow version needs (<see cref="BrainEngine.ApiVersion"/>).</summary>
     public const string PropRequiresEngine = "Tamma:BrainCell:RequiresEngine";
 
+    /// <summary>What a run keeps about the person's decisions. A run that was started without it is left as it is (<see cref="IsFromEarlierEngine"/>).</summary>
+    public const string PropRunFormat = "Tamma:BrainCell:RunFormat";
+    public const string RunFormat = "2";
+
     /// <summary>SHA-256 of the definition file the run started on.</summary>
     public const string PropFlowSha256 = "Tamma:BrainCell:FlowSha256";
 
@@ -505,7 +509,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "run_id_conflict");
                 var existingClient = await _runtime.CreateClientAsync(existing.Id, ct).ConfigureAwait(false);
                 var existingState = await existingClient.ExportStateAsync(ct).ConfigureAwait(false);
-                if (NeedsNewerCell(existingState) is { } tooOld) return tooOld;
+                if (LeftAsItIs(existingState, "start") is { } tooOld) return tooOld;
                 if (PropString(existingState, PropForEach) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.ForEach))
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 if (PropString(existingState, PropCallsAndFill) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.CallsAndFill))
@@ -644,6 +648,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var handle = WorkflowDefinitionHandle.ByDefinitionVersionId(flowRow.Id);
             if (flow.Version is { } flowVersion) properties[DesktopStepMailbox.FlowVersionProperty] = flowVersion;
             properties[PropRequiresEngine] = flow.RequiresEngine.ToString(CultureInfo.InvariantCulture);
+            properties[PropRunFormat] = RunFormat;
             if (WorkflowSeeder.ReadCustomString(flowRow.CustomProperties, BrainFlowKeys.FileSha256) is { } flowSha256)
                 properties[PropFlowSha256] = flowSha256;
             var (needs, refused) = await CheckNeedsAsync(flows, flow, request.Capabilities, ct).ConfigureAwait(false);
@@ -932,7 +937,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 if (gone is null && LostTempRetryCapability(parent!, capabilities))
                     return (422, "client_update_required");
                 // It may have moved on before the lock. A run for a newer cell stays as it is.
-                if (gone is null && NeedsNewerCell(parent!) is null)
+                if (gone is null && LeftAsItIs(parent!, "parent") is null)
                 {
                     (parent, _) = await FinishStoredClaimAsync(parentClient!, parent!, ct).ConfigureAwait(false);
                     if (IsAtFlow(parent, childId) && LostBy(parent, capabilities) is var lost and not LostSupport.Nothing)
@@ -1040,7 +1045,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, lockCt)
                 .ConfigureAwait(false);
             // A run pinned to a flow version this cell cannot run is left as it is, for a newer cell.
-            if (error is null && NeedsNewerCell(state!) is { } tooOld) return tooOld;
+            if (error is null && LeftAsItIs(state!, "next-step") is { } tooOld) return tooOld;
             if (error is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(error.Value.Status, error.Value.Code);
 
             if (state!.Status == WorkflowStatus.Finished)
@@ -1254,7 +1259,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 var (_, preState, preError) = await LoadOwnedAsync(
                         request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
                     .ConfigureAwait(false);
-                if (preError is null && NeedsNewerCell(preState!) is { } preTooOld) return preTooOld;
+                if (preError is null && LeftAsItIs(preState!, "respond") is { } preTooOld) return preTooOld;
                 if (preError is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(preError.Value.Status, preError.Value.Code);
                 if (UnreadablePending(preState!, "respond") is { } preUnreadable)
                     return BrainCellResult<InternalCellDirectiveResponse>.RunUnreadable(preUnreadable);
@@ -1274,7 +1279,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, lockCt)
                 .ConfigureAwait(false);
             // A run pinned to a flow version this cell cannot run is left as it is, for a newer cell.
-            if (error is null && NeedsNewerCell(state!) is { } tooOld) return tooOld;
+            if (error is null && LeftAsItIs(state!, "respond") is { } tooOld) return tooOld;
             if (error is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(error.Value.Status, error.Value.Code);
             if (LacksApprovalChanges(state!, request.ApprovalChanges))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
@@ -1722,7 +1727,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return BrainCellResult<OrcDecideResponse>.Fail(409, "instance_finished");
         if (!TokenMatches(state, request.BookmarkToken))
             return BrainCellResult<OrcDecideResponse>.Fail(409, "stale_bookmark");
-        if (UnreadablePending(state, "orc") is { } unreadable)
+        if ((IsFromEarlierEngine(state) ? EarlierRun(state, "orc") : UnreadablePending(state, "orc")) is { } unreadable)
             return BrainCellResult<OrcDecideResponse>.RunUnreadable(unreadable);
 
         var directive = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty))!;
@@ -1927,7 +1932,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // An opted-in approval_changes run also omits its decision unless the caller explicitly declared the capability.
         InternalCellDecision? decision = null;
         UnreadableReason? unreadable = null;
-        if (waitingFor != "children" && !hideDecision)
+        if (waitingFor != "children" && !hideDecision && IsFromEarlierEngine(state))
+            unreadable = EarlierRun(state, "active");
+        else if (waitingFor != "children" && !hideDecision)
         {
             try
             {
@@ -2163,7 +2170,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (error is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(error.Value.Status, error.Value.Code);
             // As for a cancel, a run without a recorded seat is nobody's.
             if (string.IsNullOrEmpty(PropString(state!, PropSeat))) return BrainCellResult<InternalCellDirectiveResponse>.Fail(404, "unknown_instance");
-            if (NeedsNewerCell(state!) is { } tooOld) return tooOld;
+            if (LeftAsItIs(state!, "continue") is { } tooOld) return tooOld;
             if (LacksApprovalChanges(state!, request.ApprovalChanges))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
             if (UnreadablePending(state!, "continue") is { } unreadable) return BrainCellResult<InternalCellDirectiveResponse>.RunUnreadable(unreadable);
@@ -2282,7 +2289,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, lockCt)
                 .ConfigureAwait(false);
             // A run pinned to a flow version this cell cannot run is left as it is, for a newer cell.
-            if (error is null && NeedsNewerCell(state!) is { } tooOld) return tooOld;
+            if (error is null && LeftAsItIs(state!, "intervene") is { } tooOld) return tooOld;
             if (error is not null)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(error.Value.Status, error.Value.Code);
 
@@ -2522,7 +2529,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (root is null || root.Status != WorkflowStatus.Running
                 || !string.IsNullOrEmpty(root.ParentWorkflowInstanceId)
                 || !string.Equals(PropString(root.WorkflowState, PropPool), _options.Pool.ToWire(), StringComparison.Ordinal)
-                || RequiresEngineOf(root.WorkflowState) > BrainEngine.ApiVersion)
+                || IsLeftAsItIs(root.WorkflowState))
                 return false;
 
             var client = await _runtime.CreateClientAsync(rootId, lockCt).ConfigureAwait(false);
@@ -2542,7 +2549,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 children.AddRange(level.OrderBy(c => c.Id, StringComparer.Ordinal));
             if (children.Any(c => !IsIdleChild(c, idleBefore))) return false;
             // A run with any part pinned to a flow version this cell cannot run waits for a newer cell.
-            if (children.Any(c => RequiresEngineOf(c.WorkflowState) > BrainEngine.ApiVersion)) return false;
+            if (children.Any(c => IsLeftAsItIs(c.WorkflowState))) return false;
             if (BeforeChildLocksForTesting is { } hook) await hook().ConfigureAwait(false);
 
             // A child's next-step and respond lock only the child, so the root's lock does not
@@ -2786,7 +2793,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             StageId = directive.StageId,
             Kind = ParseWaitKind(directive.WaitKind),
             ReasonCode = ProjectReasonCode(directive.WaitReasonCode, IsTempRetryEligible(state), tempRetryOn, IsCatalogRun(state)),
-            Question = directive.Question ?? string.Empty,
+            Question = WireText.FitQuestion(directive.Question ?? string.Empty),
             Options = OptionsOf(state, directive)?
                 .Select(o => new WaitOption { Id = o.Id, Label = o.Label, Orchestrator = o.Orchestrator, Approves = o.Approves, ActionKey = o.ActionKey })
                 .ToList() ?? new List<WaitOption>(),
@@ -3039,6 +3046,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             Input = childInput,
             Properties = new Dictionary<string, object>(childFlow)
             {
+                [PropRunFormat] = RunFormat,
                 [PropFileIssue] = fileIssue ? "true" : string.Empty,
                 // A v3 parent's children are v3 with full_v3 too (intervene checks both).
                 [PropFullV3] = PropString(parentState, PropFullV3) == "true" ? "true" : string.Empty,
@@ -3312,7 +3320,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var deferralsJson = deferrals.Count == 0 ? null : BrainCellWire.Serialize(deferrals);
             results.Add(actual == "escalated" && final is { Kind: DesktopDirectiveKinds.Escalate }
                     || actual == "halted" && final is { Kind: DesktopDirectiveKinds.Halt, ReasonCode: CancelledCode }
-                ? new DesktopChildResult(child.ElsaInstanceId, claimed, final.ReasonCode, final.Message, final.StageId)
+                ? new DesktopChildResult(child.ElsaInstanceId, claimed, final.ReasonCode, final.Message, final.StageId, NeedsPerson: final.NeedsPerson)
                 : new DesktopChildResult(child.ElsaInstanceId, claimed, DeferralsJson: deferralsJson,
                     AssumptionsJson: actual == "completed" ? final?.AssumptionsJson : null));
         }
@@ -3727,7 +3735,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var timed = batch
                 .Where(i => i.Status == WorkflowStatus.Running
                             && i.SubStatus == WorkflowSubStatus.Suspended
-                            && IsRunOf(i.WorkflowState, _options.Pool)
+                            && IsRunOf(i.WorkflowState, _options.Pool) && !IsLeftAsItIs(i.WorkflowState)
                             && i.WorkflowState.Bookmarks.Any(b => string.Equals(b.Name, DelayBookmarkName, StringComparison.Ordinal)))
                 .ToList();
 
@@ -4075,6 +4083,29 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         => RequiresEngineOf(state) is var required && required > BrainEngine.ApiVersion
             ? BrainCellResult<InternalCellDirectiveResponse>.NeedsNewerCell(required)
             : null;
+
+    /// <summary>
+    /// An open run that an engine before this one started. It does not say which decisions were the person's, and guessing could take
+    /// one from them, so it is refused (409 <c>run_unreadable</c>): it is neither continued nor removed, not by a timer or a sweep
+    /// either. Its person can still cancel it. No engine is changed while a run is open, so this is the second lock on that door.
+    /// </summary>
+    internal static bool IsFromEarlierEngine(WorkflowState state)
+        => state.Status != WorkflowStatus.Finished && PropString(state, PropTenant) is { Length: > 0 } && PropString(state, PropPool) is { Length: > 0 }
+           && PropString(state, PropRunFormat) != RunFormat;
+
+    /// <summary>A run this cell does not touch: it needs a newer engine, or an earlier one started it.</summary>
+    internal static bool IsLeftAsItIs(WorkflowState state) => RequiresEngineOf(state) > BrainEngine.ApiVersion || IsFromEarlierEngine(state);
+
+    private BrainCellResult<InternalCellDirectiveResponse>? LeftAsItIs(WorkflowState state, string request)
+        => NeedsNewerCell(state) ?? (IsFromEarlierEngine(state) ? BrainCellResult<InternalCellDirectiveResponse>.RunUnreadable(EarlierRun(state, request)) : null);
+
+    private UnreadableReason EarlierRun(WorkflowState state, string request)
+    {
+        _logger.LogWarning(
+            "Brain cell leaves run {RunId} (instance {InstanceId}) as it is on {Request}: an earlier engine started it. It can be cancelled",
+            PropString(state, PropRunId) ?? state.CorrelationId, state.Id, request);
+        return UnreadableReason.NotReadable;
+    }
 
     /// <summary>
     /// The run, when it is there and the caller's. 404 <c>unknown_instance</c> tells the client that the run is gone, so

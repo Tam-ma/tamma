@@ -71,10 +71,6 @@ public sealed record DesktopRequirementsState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RefusedSha256 { get; init; }
 
-    /// <summary>Which decisions this state records. 0 before the person's refusals were kept.</summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public int StateVersion { get; init; }
-
     /// <summary>An assessment said that a person is needed, and no person has answered since.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool NeedsPerson { get; init; }
@@ -260,7 +256,6 @@ public static partial class DesktopRequirementsPolicy
         bool keepCountsOnAutoRetry = true)
         => new()
         {
-            StateVersion = CurrentStateVersion,
             Stage = Assess,
             Assumptions = assumptions,
             UntilAnswered = untilAnswered,
@@ -575,10 +570,10 @@ public static partial class DesktopRequirementsPolicy
     private static DesktopRequirementsState? LeftToThePerson(DesktopRequirementsState s, string choice)
     {
         if (s.PendingWait is { ReasonCode: ReasonUnsettled, AutomaticRound: false } open)
-            return choice == ChoiceEscalate ? s with { PendingWait = open with { PersonOnly = true } } : s;
+            return choice == ChoiceEscalate ? s with { PendingWait = open.ForThePerson() } : s;
         if (choice == ChoiceAnswer) return null;
         var left = PauseForAnswers(s with { Stalls = MaxStalls }, s.OpenQuestions, unsettled: true);
-        return left with { PendingWait = left.PendingWait! with { PersonOnly = true } };
+        return left with { PendingWait = left.PendingWait!.ForThePerson() };
     }
 
     /// <summary>The answer at <c>ask</c> or <c>approve</c>, given by <paramref name="by"/>, or the wait's expiry.</summary>
@@ -593,7 +588,7 @@ public static partial class DesktopRequirementsPolicy
         var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
         // No client decides this for the person: one that tries gets the same wait back, now theirs.
         if (!timedOut && by != DesktopLoopSettle.ByPerson && c is ChoiceApprove or ChoiceChange && s is { Stage: Approve, PendingWait: { } held } && ApprovalIsThePersons(s))
-            return s with { PendingWait = held with { PersonOnly = true, HandedOver = true } };
+            return s with { PendingWait = held.ForThePerson() with { HandedOver = true } };
         var cleared = s with { PendingWait = null };
         if (timedOut)
             return Terminal(cleared, Halt, "wait_expired", "Nobody answered in time.");
@@ -685,24 +680,9 @@ public static partial class DesktopRequirementsPolicy
 
     public static string Serialize(DesktopRequirementsState s) => JsonSerializer.Serialize(s, StateJson);
 
-    public const int CurrentStateVersion = 1;
-
     public static DesktopRequirementsState Deserialize(string json)
-        => WithEarlierRefusals(JsonSerializer.Deserialize<DesktopRequirementsState>(json, StateJson)
-                               ?? throw new InvalidOperationException("Empty desktop requirements state."));
-
-    /// <summary>
-    /// A state saved before refusals were kept has only who asked for each change. A change nobody is known for counts as the
-    /// person's: a question too many, never an approval without them.
-    /// </summary>
-    private static DesktopRequirementsState WithEarlierRefusals(DesktopRequirementsState s)
-    {
-        if (s.StateVersion >= CurrentStateVersion) return s;
-        s = s with { StateVersion = CurrentStateVersion };
-        var orchestrators = s.Said.Count(w => w.By == DesktopLoopSettle.ByOrchestrator && w.What.StartsWith(RequestedChange, StringComparison.Ordinal));
-        if (s.Changes <= orchestrators) return s;
-        return s with { RefusedSha256 = "", PendingWait = s is { Stage: Approve, PendingWait: { } open } ? open with { PersonOnly = true, AutomaticRound = false } : s.PendingWait };
-    }
+        => JsonSerializer.Deserialize<DesktopRequirementsState>(json, StateJson)
+           ?? throw new InvalidOperationException("Empty desktop requirements state.");
 
     private const string RequestedChange = "requested change ";
 
@@ -776,28 +756,23 @@ public static partial class DesktopRequirementsPolicy
         string? originalReason = null)
     {
         var seq = s.WaitSeq + 1;
-        return s with
+        var wait = new PendingHumanWait
         {
-            Stage = resumeAt,
-            WaitSeq = seq,
-            PendingWait = new PendingHumanWait
+            WaitId = $"wait-{resumeAt}-{seq}",
+            Kind = "escalation",
+            Purpose = WaitPurposes.TechnicalStop,
+            ReasonCode = reason,
+            Question = question,
+            Options = new[]
             {
-                WaitId = $"wait-{resumeAt}-{seq}",
-                Kind = "escalation",
-                Purpose = WaitPurposes.TechnicalStop,
-                ReasonCode = reason,
-                Question = question,
-                Options = new[]
-                {
-                    new DesktopWaitOption(ChoiceRetry, "Continue: I added what is needed on this computer"),
-                    new DesktopWaitOption(ChoiceStop, "Stop this work"),
-                },
-                TimeoutSeconds = s.WaitTimeoutSeconds,
-                OriginalReasonCode = originalReason ?? reason,
-                PersonOnly = personOnly,
-                AutomaticRound = automaticRound,
+                new DesktopWaitOption(ChoiceRetry, "Continue: I added what is needed on this computer"),
+                new DesktopWaitOption(ChoiceStop, "Stop this work"),
             },
+            TimeoutSeconds = s.WaitTimeoutSeconds,
+            OriginalReasonCode = originalReason ?? reason,
+            AutomaticRound = automaticRound,
         };
+        return s with { Stage = resumeAt, WaitSeq = seq, PendingWait = personOnly ? wait.ForThePerson() : wait };
     }
 
 
@@ -896,7 +871,7 @@ public static partial class DesktopRequirementsPolicy
     /// <summary>The step brief: the prompt to use, the goal and the run's counters. No request text.</summary>
     private static string Brief(DesktopRequirementsState s, string prompt, string goal)
     {
-        var sb = new StringBuilder();
+        var sb = new BriefText();
         sb.Append("# Requirements: ").Append(s.Stage).Append("\n\n");
         sb.Append("Use the product_owner `").Append(prompt).Append("` prompt on the request this run was started for. ");
         sb.Append(goal).Append('\n');
@@ -911,7 +886,7 @@ public static partial class DesktopRequirementsPolicy
         if (s.Stage == Ask && s.AskAgain)
             sb.Append("\nSomething is still open: the assessment of the request said so, and the last reply asked nothing. ")
               .Append("Turn the open point into a question.\n");
-        sb.Append(DesktopAuthors.Section(s.Said)).Append(DesktopAssumptions.Section(s.Assumptions));
+        sb.Append(DesktopAuthors.Section(s.Said)).AppendAssumptions(s.Assumptions);
         if (s.IsRevision)
         {
             var attempt = s.Attempts.TryGetValue(s.Stage, out var a) ? a : 0;

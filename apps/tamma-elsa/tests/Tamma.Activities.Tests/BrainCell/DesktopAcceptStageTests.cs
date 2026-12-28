@@ -226,6 +226,10 @@ public class DesktopAcceptStageTests
         var revised = DesktopCyclePolicy.ApplyHumanResponse(s, false, "revise", null);
         revised.Stage.Should().Be(DesktopCyclePolicy.Implement);
         revised.IsRevision.Should().BeTrue();
+        // The check met everything, so there are no gaps to tell of; what the person says is all there is.
+        DesktopCyclePolicy.StepFor(revised).Brief.Should().NotContain("acceptance.json");
+        var said = DesktopCyclePolicy.ApplyHumanResponse(s, false, "revise", "Sort by date.");
+        DesktopCyclePolicy.StepFor(said).Brief.Should().Contain("> Sort by date.").And.NotContain("acceptance.json");
         DesktopCyclePolicy.ApplyHumanResponse(s, false, "abort", null).Stage.Should().Be(DesktopCyclePolicy.Escalate);
     }
 
