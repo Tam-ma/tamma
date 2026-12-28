@@ -129,11 +129,24 @@ builder.Services.AddSingleton(distributedLockProvider);
 // advisory lock before the cell reports healthy) checked inside the exact EF Core save/delete
 // transactions so a cell whose advisory lock dropped cannot write stale state, bookmarks,
 // child instances, or events after another cell took over.
-var runClaimFence = new Tamma.ElsaServer.BrainCell.PostgresRunClaimFence(connectionString);
+var runClaimFence = new Tamma.ElsaServer.BrainCell.PostgresRunClaimFence(
+    connectionString,
+    allowLazyInit: !brainCell.Enabled);
 var runClaimSaveInterceptor = new Tamma.ElsaServer.BrainCell.RunClaimFencingSaveChangesInterceptor();
 var runClaimCommandInterceptor = new Tamma.ElsaServer.BrainCell.RunClaimFencingCommandInterceptor();
 builder.Services.AddSingleton<Tamma.ElsaServer.BrainCell.IRunClaimFence>(runClaimFence);
 builder.Services.AddSingleton(runClaimFence);
+
+// Register seat-erasure coordination for enabled Brain cells.
+if (brainCell.Enabled)
+{
+    builder.Services.AddSingleton(sp => new Tamma.ElsaServer.BrainCell.PostgresSeatErasureStore(
+        connectionString,
+        logger: sp.GetService<ILogger<Tamma.ElsaServer.BrainCell.PostgresSeatErasureStore>>()));
+    builder.Services.AddSingleton<Tamma.ElsaServer.BrainCell.ISeatErasureStore>(
+        sp => sp.GetRequiredService<Tamma.ElsaServer.BrainCell.PostgresSeatErasureStore>());
+    builder.Services.AddHostedService<Tamma.ElsaServer.BrainCell.BrainCellSeatErasureMaintenanceService>();
+}
 
 // Add ELSA services
 builder.Services.AddElsa(elsa =>
@@ -236,6 +249,8 @@ builder.Services.AddElsa(elsa =>
 
 // Every pool: Elsa's own scheduler can end the process on an overdue wait and lose the wait.
 Tamma.ElsaServer.Scheduling.SingleFireSchedulerExtensions.AddSingleFireScheduler(builder.Services);
+Tamma.ElsaServer.BrainCell.ErasedRunSkippingWorkflowResumerExtensions.AddErasedRunSkippingWorkflowResumer(builder.Services);
+Tamma.ElsaServer.BrainCell.StartupSchemaGateExtensions.AddSchemaGatedBackgroundExecution(builder.Services);
 
 // Story 43-14 (D5) — decorate IWorkflowDispatcher so every dispatched
 // sub-workflow inherits the run correlation (the cycle instance id) from the
@@ -706,14 +721,19 @@ if (ScriptedProviderPosture.AssertAllowed(builder.Configuration))
 // RecordDiagnostics* and the tenant-lifecycle cleanup path. ProviderAllowlist is
 // KEPT — LlmCallWorkflow still filters the provider chain through it; no key.)
 
-// Health checks: a Brain cell does not report healthy until its claim-fence schema is ready,
-// so a permission or schema failure stops a rolling deploy at the first cell.
-builder.Services.AddHealthChecks()
+// Health checks: no cell reports healthy until its claim-fence schema is ready, and a Brain cell also
+// waits for its seat-erasure schema and triggers, so a permission or schema failure stops a rolling
+// deploy at the first cell.
+var healthChecks = builder.Services.AddHealthChecks()
     .AddCheck("claim-fence", () =>
-        !brainCell.Enabled || runClaimFence.IsReady
+        runClaimFence.IsReady
             ? Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Healthy()
             : Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Unhealthy(
                 runClaimFence.FailureReason ?? "Claim fence schema is not initialized."));
+if (brainCell.Enabled)
+{
+    healthChecks.AddTypeActivatedCheck<Tamma.ElsaServer.BrainCell.SeatErasureHealthCheck>("seat-erasure");
+}
 
 // Seed workflow definitions from code / JSON at startup (serialized across pool cells via Postgres advisory lock)
 builder.Services.AddHostedService<Tamma.ElsaServer.WorkflowSeeder>();

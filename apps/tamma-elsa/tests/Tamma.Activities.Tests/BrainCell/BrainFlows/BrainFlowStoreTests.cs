@@ -903,6 +903,8 @@ public class BrainFlowStoreTests
             Enabled = true, Pool = CellPool.Desktop, CellId = "desktop-cell-1", Key = new byte[32], PackVersion = "tamma-elsa@9.9.9",
         });
         services.AddSingleton<BrainCellInstanceLocks>();
+        Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions
+            .TryAddSingleton<ISeatErasureStore, InMemorySeatErasureStore>(services);
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         services.AddSingleton(new Elsa.Common.Services.MemoryStore<Elsa.KeyValues.Entities.SerializedKeyValuePair>());
         services.AddSingleton<IBrainFlowObjectStore>(_store);
@@ -914,11 +916,14 @@ public class BrainFlowStoreTests
             method == nameof(IWorkflowDefinitionStore.FindManyAsync) && args.Length == 2 && _onFind is { } hook
                 ? AfterAsync((Task<IEnumerable<Elsa.Workflows.Management.Entities.WorkflowDefinition>>)next()!, () => hook(((WorkflowDefinitionFilter)args[0]!).DefinitionId))
                 : next());
-        // Elsa's in-memory stores are the database here.
+        // Elsa's in-memory stores and the seat-erasure owner store are the database here.
         if (database is not null)
+        {
             foreach (var table in services.Select(d => d.ServiceType)
                          .Where(t => t is { IsGenericType: true, ContainsGenericParameters: false } && t.GetGenericTypeDefinition() == typeof(Elsa.Common.Services.MemoryStore<>)).Distinct().ToList())
                 services.AddSingleton(table, database.GetRequiredService(table));
+            services.AddSingleton(database.GetRequiredService<ISeatErasureStore>());
+        }
         return await ElsaRuntimeHarness.StartHostAsync(services);
     }
 

@@ -1286,10 +1286,10 @@ public class BrainCellResumeAfterKillTests
         freed.Value!.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>();
     }
 
-    // ── (11) Round 3 Point 4: eraser & retention claims, tombstones, unknown ids ──
+    // ── (11) Erase and retention delayed-write refusal and unknown ids ──
 
     [Test]
-    public async Task Seat_eraser_and_retention_take_claims_keep_tombstones_and_skip_unknown_ids()
+    public async Task Erase_and_retention_refuse_delayed_writes_and_skip_unknown_instances()
     {
         var clock = new MutableClock(DateTimeOffset.UtcNow);
         IServiceProvider? providerRef = null;
@@ -1304,6 +1304,7 @@ public class BrainCellResumeAfterKillTests
         {
             services.AddSingleton<TimeProvider>(clock);
             services.AddSingleton<IRunClaimFence>(fence);
+            services.AddSingleton<ISeatErasureStore>(new InMemorySeatErasureStore(clock));
             services.AddSingleton<DesktopCellRetentionMetrics>();
             services.AddScoped<BrainCellSeatEraser>();
         });
@@ -1324,8 +1325,7 @@ public class BrainCellResumeAfterKillTests
         }
         fence.Contains("does-not-exist-916").Should().BeFalse("unknown ids must never create claim rows");
 
-        // Start a run, take a prior writer generation, then erase the seat: eraser bumps generation
-        // (invalidating the prior writer) and leaves a tombstone behind.
+        // Check delayed writes after erasure.
         InternalCellDirectiveResponse run;
         using (var scope = sp.CreateScope())
         {
@@ -1349,23 +1349,43 @@ public class BrainCellResumeAfterKillTests
             erased.Value!.Deleted.Should().Be(1);
         }
 
-        (await fence.IsCurrentAsync(run.ElsaInstanceId, priorWriter.Generation, default)).Should().BeFalse(
-            "erasing must bump the run's claim generation so a late writer is fenced out");
-        fence.Contains(run.ElsaInstanceId).Should().BeTrue(
-            "erasing must leave a tombstone claim row behind until no late writer is possible");
+        (await fence.IsCurrentAsync(run.ElsaInstanceId, priorWriter.Generation, default)).Should().BeFalse();
+        fence.Contains(run.ElsaInstanceId).Should().BeFalse("seat erasure removes claim rows too");
 
-        // Tombstone retention is 7 days (DefaultTombstoneRetention).
-        PostgresRunClaimFence.DefaultTombstoneRetention.Should().Be(TimeSpan.FromDays(7));
-        (await fence.PruneExpiredTombstonesAsync(clock.GetUtcNow() - PostgresRunClaimFence.DefaultTombstoneRetention, default))
-            .Should().Be(0);
-        clock.Advance(PostgresRunClaimFence.DefaultTombstoneRetention + TimeSpan.FromMinutes(1));
-        (await fence.PruneExpiredTombstonesAsync(clock.GetUtcNow() - PostgresRunClaimFence.DefaultTombstoneRetention, default))
-            .Should().Be(1);
-        fence.Contains(run.ElsaInstanceId).Should().BeFalse();
+        // Retention deletes the instance, claim row, and owner row in one step.
+        var retCaller = new InternalCaller { TenantId = "tenant-ret", SeatId = "seat-ret", SeatTier = SeatTier.Pro, Pool = Pool };
+        InternalCellDirectiveResponse retRun;
+        using (var scope = sp.CreateScope())
+        {
+            var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            retRun = (await bridge.StartAsync(new InternalCellStartRequest
+            {
+                RunId = "run-ret-fence",
+                Caller = retCaller,
+                WorkflowId = DesktopCyclePolicy.RootWorkflowId,
+                Issue = new IssueContext { Title = "Retention fence", Summary = string.Empty, Labels = new() { "tamma:chore" }, Language = "csharp" },
+                ProtocolVersion = "v2",
+            }, default)).Value!;
+        }
+
+        var priorRetWriter = (await fence.AcquireAsync(retRun.ElsaInstanceId, createIfMissing: false, default))!;
+        clock.Advance(TimeSpan.FromHours(BrainCellOptions.DefaultRunRetentionHours + 2));
+        var retention = new DesktopCellRetentionService(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            sp.GetRequiredService<BrainCellOptions>(),
+            clock,
+            sp.GetRequiredService<DesktopCellRetentionMetrics>(),
+            NullLogger<DesktopCellRetentionService>.Instance);
+        (await retention.SweepOnceAsync(default)).Should().Be(1);
+
+        (await fence.IsCurrentAsync(retRun.ElsaInstanceId, priorRetWriter.Generation, default)).Should().BeFalse(
+            "retention removes the claim row so a late writer is fenced out");
+        fence.Contains(retRun.ElsaInstanceId).Should().BeFalse(
+            "retention deletes the claim row together with the instance and owner row");
     }
 
     [Test]
-    public async Task Eraser_and_retention_pass_claim_into_BulkDelete_and_fail_when_another_writer_bumps_claim()
+    public async Task Retention_checks_the_current_claim_and_erase_removes_the_run()
     {
         var clock = new MutableClock(DateTimeOffset.UtcNow);
         IServiceProvider? providerRef = null;
@@ -1383,6 +1403,7 @@ public class BrainCellResumeAfterKillTests
         {
             services.AddSingleton<TimeProvider>(clock);
             services.AddSingleton<IRunClaimFence>(fence);
+            services.AddSingleton<ISeatErasureStore>(new InMemorySeatErasureStore(clock));
             services.AddSingleton<DesktopCellRetentionMetrics>();
             services.AddScoped<BrainCellSeatEraser>();
 
@@ -1425,22 +1446,8 @@ public class BrainCellResumeAfterKillTests
             }, default)).Value!;
         }
 
-        // 1. Eraser: another writer takes a newer claim before BulkDeleteAsync -> erase fails (503 seat_busy), run stays!
+        // 1. Retention: advance past retention window; another writer bumps claim before delete -> delete fails, run stays!
         bumpBeforeDelete = true;
-        using (var scope = sp.CreateScope())
-        {
-            var eraser = scope.ServiceProvider.GetRequiredService<BrainCellSeatEraser>();
-            var erased = await eraser.EraseAsync(caller, default);
-            (erased.Ok, erased.StatusCode, erased.Error).Should().Be((false, 503, "seat_busy"));
-        }
-        observedLeasesInBulkDelete.Should().Be(1, "AsyncLocal claim lease must reach BrainCellSeatEraser's BulkDeleteAsync");
-        using (var scope = sp.CreateScope())
-        {
-            (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
-                .FindAsync(new WorkflowInstanceFilter { Id = run.ElsaInstanceId })).Should().NotBeNull();
-        }
-
-        // 2. Retention: advance past retention window; another writer bumps claim before BulkDeleteAsync -> delete fails, run stays!
         clock.Advance(TimeSpan.FromHours(BrainCellOptions.DefaultRunRetentionHours + 2));
         var retention = new DesktopCellRetentionService(
             sp.GetRequiredService<IServiceScopeFactory>(),
@@ -1450,11 +1457,29 @@ public class BrainCellResumeAfterKillTests
             NullLogger<DesktopCellRetentionService>.Instance);
         var deleted = await retention.SweepOnceAsync(default);
         deleted.Should().Be(0);
-        observedLeasesInBulkDelete.Should().Be(2, "AsyncLocal claim lease must reach DesktopCellRetentionService's BulkDeleteAsync");
+        observedLeasesInBulkDelete.Should().Be(1, "AsyncLocal claim lease must reach DesktopCellRetentionService's delete");
         using (var scope = sp.CreateScope())
         {
             (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
                 .FindAsync(new WorkflowInstanceFilter { Id = run.ElsaInstanceId })).Should().NotBeNull();
+        }
+
+        // 2. Eraser: deletes the run and its claim row.
+        bumpBeforeDelete = false;
+        var priorWriter = (await fence.AcquireAsync(run.ElsaInstanceId, createIfMissing: false, default))!;
+        using (var scope = sp.CreateScope())
+        {
+            var eraser = scope.ServiceProvider.GetRequiredService<BrainCellSeatEraser>();
+            var erased = await eraser.EraseAsync(caller, default);
+            erased.Ok.Should().BeTrue($"{erased.StatusCode} {erased.Error}");
+            erased.Value!.Deleted.Should().Be(1);
+        }
+        (await fence.IsCurrentAsync(run.ElsaInstanceId, priorWriter.Generation, default)).Should().BeFalse();
+        fence.Contains(run.ElsaInstanceId).Should().BeFalse();
+        using (var scope = sp.CreateScope())
+        {
+            (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                .FindAsync(new WorkflowInstanceFilter { Id = run.ElsaInstanceId })).Should().BeNull();
         }
     }
 
@@ -4799,8 +4824,8 @@ public class BrainCellResumeAfterKillTests
 
             // Compute the exact deterministic SubFlowChildId for curDir.BookmarkId and store an owned child
             // row with a corrupt directive at that id so SpawnSubFlowAsync encounters it directly.
-            expectedSpawnChildId = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-                System.Text.Encoding.UTF8.GetBytes($"{rootWait.ElsaInstanceId}:{curDir.BookmarkId}")))[..32].ToLowerInvariant();
+            expectedSpawnChildId = $"{SeatErasureKeys.BrainInstanceIdPrefix}{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes($"{rootWait.ElsaInstanceId}:{curDir.BookmarkId}")))[..32].ToLowerInvariant()}";
             var corruptChild = new Elsa.Workflows.Management.Entities.WorkflowInstance
             {
                 Id = expectedSpawnChildId,
@@ -5390,19 +5415,19 @@ public class BrainCellResumeAfterKillTests
                     },
                 },
             };
-            await store.SaveAsync(MakeOld("mmm-root", null));
-            await store.SaveAsync(MakeOld("zzz-mid", "mmm-root"));
-            await store.SaveAsync(MakeOld("aaa-leaf", "zzz-mid"));
+            await store.SaveAsync(MakeOld("tbr-mmm-root", null));
+            await store.SaveAsync(MakeOld("tbr-zzz-mid", "tbr-mmm-root"));
+            await store.SaveAsync(MakeOld("tbr-aaa-leaf", "tbr-zzz-mid"));
         }
 
         acquiredLocks.Clear();
         (await retention.SweepOnceAsync(default)).Should().Be(3);
-        var treeLocks = acquiredLocks.Where(k => k.Contains("mmm-root") || k.Contains("zzz-mid") || k.Contains("aaa-leaf")).ToList();
+        var treeLocks = acquiredLocks.Where(k => k.Contains("tbr-mmm-root") || k.Contains("tbr-zzz-mid") || k.Contains("tbr-aaa-leaf")).ToList();
         treeLocks.Should().Equal(new[]
         {
-            WorkflowInstanceLock.KeyForInstance("mmm-root"),
-            WorkflowInstanceLock.KeyForInstance("zzz-mid"),
-            WorkflowInstanceLock.KeyForInstance("aaa-leaf"),
+            WorkflowInstanceLock.KeyForInstance("tbr-mmm-root"),
+            WorkflowInstanceLock.KeyForInstance("tbr-zzz-mid"),
+            WorkflowInstanceLock.KeyForInstance("tbr-aaa-leaf"),
         }, "retention must lock parent before child (root -> mid -> leaf), even when leaf id sorts before mid id");
 
         // (d) Half-cancelled child under a finished/half-cancelled parent is STILL protected from retention.
@@ -5412,13 +5437,13 @@ public class BrainCellResumeAfterKillTests
             var oldTime = clock.GetUtcNow().AddDays(-10);
             await store.SaveAsync(new Elsa.Workflows.Management.Entities.WorkflowInstance
             {
-                Id = "hc-root", DefinitionId = "wait-flow", DefinitionVersionId = "wait-flow:1", Version = 1,
+                Id = "tbr-hc-root", DefinitionId = "wait-flow", DefinitionVersionId = "wait-flow:1", Version = 1,
                 ParentWorkflowInstanceId = null, CorrelationId = "run-ret-hc",
                 Status = WorkflowStatus.Finished, SubStatus = WorkflowSubStatus.Finished,
                 CreatedAt = oldTime, UpdatedAt = oldTime,
                 WorkflowState = new Elsa.Workflows.State.WorkflowState
                 {
-                    Id = "hc-root", DefinitionId = "wait-flow", DefinitionVersionId = "wait-flow:1", DefinitionVersion = 1,
+                    Id = "tbr-hc-root", DefinitionId = "wait-flow", DefinitionVersionId = "wait-flow:1", DefinitionVersion = 1,
                     Status = WorkflowStatus.Finished, SubStatus = WorkflowSubStatus.Finished,
                     Properties = new Dictionary<string, object>
                     {
@@ -5430,20 +5455,20 @@ public class BrainCellResumeAfterKillTests
             });
             await store.SaveAsync(new Elsa.Workflows.Management.Entities.WorkflowInstance
             {
-                Id = "hc-child", DefinitionId = "wait-flow", DefinitionVersionId = "wait-flow:1", Version = 1,
-                ParentWorkflowInstanceId = "hc-root", CorrelationId = "run-ret-hc",
+                Id = "tbr-hc-child", DefinitionId = "wait-flow", DefinitionVersionId = "wait-flow:1", Version = 1,
+                ParentWorkflowInstanceId = "tbr-hc-root", CorrelationId = "run-ret-hc",
                 Status = WorkflowStatus.Finished, SubStatus = WorkflowSubStatus.Cancelled,
                 CreatedAt = oldTime, UpdatedAt = oldTime,
                 WorkflowState = new Elsa.Workflows.State.WorkflowState
                 {
-                    Id = "hc-child", DefinitionId = "wait-flow", DefinitionVersionId = "wait-flow:1", DefinitionVersion = 1,
+                    Id = "tbr-hc-child", DefinitionId = "wait-flow", DefinitionVersionId = "wait-flow:1", DefinitionVersion = 1,
                     Status = WorkflowStatus.Finished, SubStatus = WorkflowSubStatus.Cancelled,
                     Properties = new Dictionary<string, object>
                     {
                         [ElsaBrainCellBridgeService.PropTenant] = req.Caller.TenantId,
                         [ElsaBrainCellBridgeService.PropSeat] = req.Caller.SeatId,
                         [ElsaBrainCellBridgeService.PropPool] = CellPool.Desktop.ToWire(),
-                        [ElsaBrainCellBridgeService.PropParentInstance] = "hc-root",
+                        [ElsaBrainCellBridgeService.PropParentInstance] = "tbr-hc-root",
                     },
                 },
             });
@@ -5578,8 +5603,8 @@ public class BrainCellResumeAfterKillTests
             var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
             var rInst = (await store.FindAsync(new WorkflowInstanceFilter { Id = rootWait.ElsaInstanceId }))!;
             var curDir = DesktopStepMailbox.Read(rInst.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty])!;
-            expectedChildId = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-                System.Text.Encoding.UTF8.GetBytes($"{rootWait.ElsaInstanceId}:{curDir.BookmarkId}")))[..32].ToLowerInvariant();
+            expectedChildId = $"{SeatErasureKeys.BrainInstanceIdPrefix}{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes($"{rootWait.ElsaInstanceId}:{curDir.BookmarkId}")))[..32].ToLowerInvariant()}";
             await store.SaveAsync(new Elsa.Workflows.Management.Entities.WorkflowInstance
             {
                 Id = expectedChildId, DefinitionId = "sample-child", DefinitionVersionId = "sample-child:1", Version = 1,
@@ -5745,6 +5770,7 @@ public class BrainCellResumeAfterKillTests
         public bool IsReady => Ready;
         public string? FailureReason => Ready ? null : "claim_fence_failed";
         public Task EnsureSchemaAsync(CancellationToken ct = default) => _inner.EnsureSchemaAsync(ct);
+        public Task WaitUntilReadyAsync(CancellationToken ct = default) => _inner.WaitUntilReadyAsync(ct);
         public Task<RunClaimAcquisition?> AcquireAsync(string instanceId, bool createIfMissing, CancellationToken ct) => _inner.AcquireAsync(instanceId, createIfMissing, ct);
         public Task<BookmarkClaimResult> TryClaimBookmarkAsync(string instanceId, long generation, string bookmarkId, string inputJson, bool allowUnclaimedRecovery, Func<CancellationToken, Task<bool>>? deleteBookmarkFallback, CancellationToken ct)
             => _inner.TryClaimBookmarkAsync(instanceId, generation, bookmarkId, inputJson, allowUnclaimedRecovery, deleteBookmarkFallback, ct);
@@ -7530,7 +7556,7 @@ public class BrainCellResumeAfterKillTests
 
                 for (var i = 0; i < 500; i++)
                 {
-                    var idI = $"blocked-idle-{i:D4}";
+                    var idI = $"tbr-blocked-idle-{i:D4}";
                     var stI = serializer.Deserialize(idleJson);
                     stI.Id = idI;
                     await store.SaveAsync(new Elsa.Workflows.Management.Entities.WorkflowInstance
@@ -7592,7 +7618,7 @@ public class BrainCellResumeAfterKillTests
 
                 for (var i = 0; i < 500; i++)
                 {
-                    var idC = $"blocked-cancel-{i:D4}";
+                    var idC = $"tbr-blocked-cancel-{i:D4}";
                     var stC = serializer.Deserialize(cancelJson);
                     stC.Id = idC;
                     await store.SaveAsync(new Elsa.Workflows.Management.Entities.WorkflowInstance
@@ -7933,29 +7959,33 @@ public class BrainCellResumeAfterKillTests
         (await cell.Bridge(b => b.OpenRunsAsync(new InternalCellOpenRunsRequest { Caller = otherCaller }, default))).Value!.More
             .Should().BeTrue("a running retired catalog Brain root with unrelated properties and no owner marks /open incomplete");
 
-        // Case 3: Non-Brain workflow with a real matching non-Brain definition row does not mark Brain lists incomplete.
+        // Case 3: Non-Brain workflow (unprefixed instance id) does not mark Brain lists incomplete.
         using (var scope = cell.Services.CreateScope())
         {
-            var defs = scope.ServiceProvider.GetRequiredService<Elsa.Workflows.Management.IWorkflowDefinitionStore>();
-            await defs.SaveAsync(new Elsa.Workflows.Management.Entities.WorkflowDefinition
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            await store.DeleteAsync(new WorkflowInstanceFilter { Id = codedRoot.ElsaInstanceId });
+            const string nonBrainId = "non-brain-instance-1";
+            await store.SaveAsync(new Elsa.Workflows.Management.Entities.WorkflowInstance
             {
-                Id = "non-brain-ver-1",
+                Id = nonBrainId,
                 DefinitionId = "non-brain-background-workflow",
+                DefinitionVersionId = "non-brain-ver-1",
                 Version = 1,
-                IsPublished = true,
-                IsLatest = true,
-                CustomProperties = new Dictionary<string, object> { ["Custom:Key"] = "value" },
+                Status = WorkflowStatus.Running,
+                SubStatus = WorkflowSubStatus.Suspended,
+                CreatedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = DateTimeOffset.UtcNow,
+                WorkflowState = new Elsa.Workflows.State.WorkflowState
+                {
+                    Id = nonBrainId,
+                    DefinitionId = "non-brain-background-workflow",
+                    DefinitionVersionId = "non-brain-ver-1",
+                    Status = WorkflowStatus.Running,
+                    SubStatus = WorkflowSubStatus.Suspended,
+                    Properties = new Dictionary<string, object> { ["Elsa:CustomMarker"] = "value" },
+                },
             });
         }
-        await MutateInstanceAsync(cell, codedRoot.ElsaInstanceId, inst =>
-        {
-            inst.DefinitionId = "non-brain-background-workflow";
-            inst.DefinitionVersionId = "non-brain-ver-1";
-            inst.WorkflowState.DefinitionId = "non-brain-background-workflow";
-            inst.WorkflowState.DefinitionVersionId = "non-brain-ver-1";
-            inst.WorkflowState.Properties.Clear();
-            inst.WorkflowState.Properties["Elsa:CustomMarker"] = "value";
-        });
 
         (await cell.Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = otherCaller }, default))).Value!.More
             .Should().BeFalse("an unrelated non-Brain workflow must not mark /active incomplete");
@@ -8654,12 +8684,10 @@ public class BrainCellResumeAfterKillTests
         (await cell.Bridge(b => b.OpenRunsAsync(new InternalCellOpenRunsRequest { Caller = otherCaller }, default))).Value!.More
             .Should().BeTrue("a retired Init-only seeded Brain root with unrelated properties and no owner marks /open incomplete");
 
-        recordedFilters.Should().NotBeEmpty();
-        recordedFilters.Should().OnlyContain(
-            f => f.Ids != null && f.Ids.SequenceEqual(new[] { "retired-init-ver-2" }) && f.DefinitionIds == null,
-            "owner check must load only the exact pinned definition version ids needed, never other versions");
+        recordedFilters.Should().BeEmpty(
+            "prefix-based owner check identifies Brain roots by the tbr- prefix without scanning workflow definitions");
 
-        // Missing pinned definition version in the store marks both lists incomplete.
+        // Prefixed root with missing pinned definition version still marks both lists incomplete.
         await MutateInstanceAsync(cell, root.ElsaInstanceId, inst =>
         {
             inst.DefinitionId = "non-brain-plain-wf";
@@ -8672,13 +8700,12 @@ public class BrainCellResumeAfterKillTests
 
         recordedFilters.Clear();
         (await cell.Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = otherCaller }, default))).Value!.More
-            .Should().BeTrue("an ownerless root whose pinned definition version is missing must mark /active incomplete");
+            .Should().BeTrue("an ownerless prefixed root whose pinned definition version is missing must mark /active incomplete");
         (await cell.Bridge(b => b.OpenRunsAsync(new InternalCellOpenRunsRequest { Caller = otherCaller }, default))).Value!.More
-            .Should().BeTrue("an ownerless root whose pinned definition version is missing must mark /open incomplete");
-        recordedFilters.Should().OnlyContain(
-            f => f.Ids != null && f.Ids.SequenceEqual(new[] { "missing-version-id" }) && f.DefinitionIds == null);
+            .Should().BeTrue("an ownerless prefixed root whose pinned definition version is missing must mark /open incomplete");
+        recordedFilters.Should().BeEmpty();
 
-        // Resolved definition version whose DefinitionId does not match the root marks both lists incomplete.
+        // Prefixed root whose definition version belongs to another definition id still marks both lists incomplete.
         await MutateInstanceAsync(cell, root.ElsaInstanceId, inst =>
         {
             inst.DefinitionId = "other-workflow-id";
@@ -8691,22 +8718,38 @@ public class BrainCellResumeAfterKillTests
 
         recordedFilters.Clear();
         (await cell.Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = otherCaller }, default))).Value!.More
-            .Should().BeTrue("an ownerless root whose pinned version belongs to another definition id must mark /active incomplete");
+            .Should().BeTrue("an ownerless prefixed root whose pinned version belongs to another definition id must mark /active incomplete");
         (await cell.Bridge(b => b.OpenRunsAsync(new InternalCellOpenRunsRequest { Caller = otherCaller }, default))).Value!.More
-            .Should().BeTrue("an ownerless root whose pinned version belongs to another definition id must mark /open incomplete");
-        recordedFilters.Should().OnlyContain(
-            f => f.Ids != null && f.Ids.SequenceEqual(new[] { "non-brain-def-ver-1" }) && f.DefinitionIds == null);
+            .Should().BeTrue("an ownerless prefixed root whose pinned version belongs to another definition id must mark /open incomplete");
+        recordedFilters.Should().BeEmpty();
 
-        // Unrelated non-Brain workflow with its own matching version row still does not set more=true.
-        await MutateInstanceAsync(cell, root.ElsaInstanceId, inst =>
+        // Unrelated non-Brain workflow (unprefixed id) does not set more=true.
+        using (var scope = cell.Services.CreateScope())
         {
-            inst.DefinitionId = "non-brain-plain-wf";
-            inst.DefinitionVersionId = "non-brain-def-ver-1";
-            inst.WorkflowState.DefinitionId = "non-brain-plain-wf";
-            inst.WorkflowState.DefinitionVersionId = "non-brain-def-ver-1";
-            inst.WorkflowState.Properties.Clear();
-            inst.WorkflowState.Properties["Elsa:CustomMarker"] = "value";
-        });
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            await store.DeleteAsync(new WorkflowInstanceFilter { Id = root.ElsaInstanceId });
+            const string plainNonBrainId = "non-brain-plain-inst-1";
+            await store.SaveAsync(new Elsa.Workflows.Management.Entities.WorkflowInstance
+            {
+                Id = plainNonBrainId,
+                DefinitionId = "non-brain-plain-wf",
+                DefinitionVersionId = "non-brain-def-ver-1",
+                Version = 1,
+                Status = WorkflowStatus.Running,
+                SubStatus = WorkflowSubStatus.Suspended,
+                CreatedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = DateTimeOffset.UtcNow,
+                WorkflowState = new Elsa.Workflows.State.WorkflowState
+                {
+                    Id = plainNonBrainId,
+                    DefinitionId = "non-brain-plain-wf",
+                    DefinitionVersionId = "non-brain-def-ver-1",
+                    Status = WorkflowStatus.Running,
+                    SubStatus = WorkflowSubStatus.Suspended,
+                    Properties = new Dictionary<string, object> { ["Elsa:CustomMarker"] = "value" },
+                },
+            });
+        }
 
         (await cell.Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = otherCaller }, default))).Value!.More
             .Should().BeFalse("an unrelated non-Brain workflow must not mark /active incomplete");
@@ -8913,7 +8956,7 @@ public class BrainCellResumeAfterKillTests
             var stateJson = serializer.Serialize(src.WorkflowState);
             await store.DeleteAsync(new WorkflowInstanceFilter { Id = template.ElsaInstanceId });
 
-            foreach (var id in new[] { "a_1", "a-2" })
+            foreach (var id in new[] { "tbr-a_1", "tbr-a-2" })
             {
                 var st = serializer.Deserialize(stateJson);
                 st.Id = id;
@@ -8926,10 +8969,10 @@ public class BrainCellResumeAfterKillTests
             }
         }
 
-        // In locale order: "a_1" comes first (blocked), "a-2" comes second (healthy, UpperBound).
-        lockProvider.BlockKey(WorkflowInstanceLock.KeyForInstance("a_1"));
-        customOrderedIds.Add(("a_1", past));
-        customOrderedIds.Add(("a-2", past));
+        // In locale order: "tbr-a_1" comes first (blocked), "tbr-a-2" comes second (healthy, UpperBound).
+        lockProvider.BlockKey(WorkflowInstanceLock.KeyForInstance("tbr-a_1"));
+        customOrderedIds.Add(("tbr-a_1", past));
+        customOrderedIds.Add(("tbr-a-2", past));
 
         var svc = new BrainCellParkedRunService(
             cell.Services.GetRequiredService<IServiceScopeFactory>(),
@@ -8943,12 +8986,12 @@ public class BrainCellResumeAfterKillTests
             InitialOffsetPicker = _ => 0,
         };
 
-        // Sweep 1 visits "a_1" (blocked); must NOT mistake "a_1" >= "a-2" as reaching the ceiling.
+        // Sweep 1 visits "tbr-a_1" (blocked); must NOT mistake "tbr-a_1" >= "tbr-a-2" as reaching the ceiling.
         (await svc.SweepOnceAsync(default)).Should().Be(0);
-        // Sweep 2 advances to "a-2" and closes it.
+        // Sweep 2 advances to "tbr-a-2" and closes it.
         (await svc.SweepOnceAsync(default)).Should().Be(1,
             "ceiling check must not rely on .NET ordinal comparison against database collation order");
-        (await ReadStateAsync(cell, "a-2")).Status.Should().Be(WorkflowStatus.Finished);
+        (await ReadStateAsync(cell, "tbr-a-2")).Status.Should().Be(WorkflowStatus.Finished);
     }
 
     [Test]
@@ -9277,6 +9320,7 @@ public class BrainCellResumeAfterKillTests
         public bool IsReady => _inner.IsReady;
         public string? FailureReason => _inner.FailureReason;
         public Task EnsureSchemaAsync(CancellationToken ct = default) => _inner.EnsureSchemaAsync(ct);
+        public Task WaitUntilReadyAsync(CancellationToken ct = default) => _inner.WaitUntilReadyAsync(ct);
         public Task<RunClaimAcquisition?> AcquireAsync(string instanceId, bool createIfMissing, CancellationToken ct)
             => _inner.AcquireAsync(instanceId, createIfMissing, ct);
         public Task<bool> IsCurrentAsync(string instanceId, long generation, CancellationToken ct)

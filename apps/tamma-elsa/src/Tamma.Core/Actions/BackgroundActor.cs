@@ -227,6 +227,9 @@ public enum BackgroundActor
     /// <summary><c>Tamma.Api.Services.PromptStore.Published.PublishedPromptRefresher</c> — 2026-12-22:
     /// checks the signed prompt store on an interval and keeps its last good set in Postgres.</summary>
     [Wire("published-prompt-refresher")] PublishedPromptRefresher,
+
+    /// <summary>Runs the scheduled second cleanup pass and expires completed marks.</summary>
+    [Wire("brain-cell-seat-erasure-maintenance-service")] BrainCellSeatErasureMaintenanceService,
 }
 
 /// <summary><see cref="BackgroundActor"/> wire helper.</summary>

@@ -226,7 +226,9 @@ public class ActionWirePinTests
             // 2026-12-15 (review of #758) — re-queues saved document decisions after a restart.
             "early-document-decision-sweep",
             // 2026-12-22 — reads the signed prompt store.
-            "published-prompt-refresher");
+            "published-prompt-refresher",
+            // Register scheduled seat-erasure maintenance.
+            "brain-cell-seat-erasure-maintenance-service");
     }
 
     [Test]

@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Tamma.ElsaServer;
 using Tamma.ElsaServer.BrainCell;
@@ -24,7 +25,10 @@ internal static class SampleFlowCell
 
     /// <summary>What the bridge needs to know its flows.</summary>
     public static IServiceCollection AddSampleFlows(this IServiceCollection services)
-        => services.AddBrainFlowState(new BrainFlowStoreOptions());
+    {
+        services.TryAddSingleton<ISeatErasureStore, InMemorySeatErasureStore>();
+        return services.AddBrainFlowState(new BrainFlowStoreOptions());
+    }
 
     /// <summary>Seeds <paramref name="flows"/> (default: the sample flows) as the set new runs start on.</summary>
     public static Task SeedAsync(IServiceProvider cell, params BrainFlowFile[] flows)

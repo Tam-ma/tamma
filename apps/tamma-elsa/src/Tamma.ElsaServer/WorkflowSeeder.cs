@@ -69,7 +69,9 @@ public class WorkflowSeeder : BackgroundService
     private readonly BrainFlowStoreReader? _flowStore;
     private readonly TimeProvider _time;
     private readonly IRunClaimFence? _claimFence;
+    private readonly ISeatErasureStore? _seatErasureStore;
     private volatile bool _permanentFailure;
+    private string? _lastSchemaFailureReason;
 
     public WorkflowSeeder(
         IServiceScopeFactory scopeFactory,
@@ -80,11 +82,13 @@ public class WorkflowSeeder : BackgroundService
         IDistributedLockProvider? distributedLocks = null,
         BrainFlowStoreReader? flowStore = null,
         TimeProvider? time = null,
-        IRunClaimFence? claimFence = null)
+        IRunClaimFence? claimFence = null,
+        ISeatErasureStore? seatErasureStore = null)
     {
         _flowStore = flowStore;
         _time = time ?? TimeProvider.System;
         _claimFence = claimFence;
+        _seatErasureStore = seatErasureStore;
         _scopeFactory = scopeFactory;
         _config = config;
         _logger = logger;
@@ -117,9 +121,9 @@ public class WorkflowSeeder : BackgroundService
 
             if (hasFlowStore)
                 await CheckFlowStoreAsync(ct).ConfigureAwait(false);
-            // Retry transient startup failures (e.g. DB momentarily unavailable) even without a flow store.
-            if (_readiness is { HasFailed: true } && !_permanentFailure
-                && (!hasFlowStore || _flowStore!.State.Active is not null || _claimFence is { IsReady: false }))
+            // Retry any transient startup failure (unready schema store, DB blip during kept-flow load,
+            // or seeding failure) even when no flow store is configured or the remote flow store is offline.
+            if (_readiness is { HasFailed: true } && !_permanentFailure)
                 await RunSeedLoopAsync(maxAttempts: 1, retryDelay: TimeSpan.Zero, ct).ConfigureAwait(false);
         }
     }
@@ -287,12 +291,18 @@ public class WorkflowSeeder : BackgroundService
             {
                 return;
             }
-            catch (Npgsql.PostgresException ex) when (ex.SqlState == "42501" && _claimFence is { IsReady: false })
+            catch (Npgsql.PostgresException ex) when (ex.SqlState == "42501"
+                && (_claimFence is { IsReady: false } || _seatErasureStore is { IsReady: false }))
             {
                 _permanentFailure = true;
+                var reason = _lastSchemaFailureReason
+                    ?? (_claimFence is { IsReady: false }
+                        ? (_claimFence.FailureReason ?? "claim_fence_failed")
+                        : (_seatErasureStore?.FailureReason ?? "seat_erasure_store_failed"));
                 _logger.LogError(ex,
-                    "Brain cell claim-fence schema initialization failed in schema \"Elsa\" (permission denied, SQLSTATE 42501); cell will remain unhealthy (503) so rollout stops");
-                _readiness?.MarkFailed("claim_fence_failed");
+                    "Brain cell schema initialization failed in schema \"Elsa\" (permission denied, SQLSTATE 42501, reason={Reason}); cell will remain unhealthy (503) so rollout stops",
+                    reason);
+                _readiness?.MarkFailed(reason);
                 return;
             }
             catch (Exception ex) when (attempt < maxAttempts)
@@ -304,7 +314,12 @@ public class WorkflowSeeder : BackgroundService
             }
             catch (Exception ex)
             {
-                var reason = _claimFence is { IsReady: false } ? (_claimFence.FailureReason ?? "claim_fence_failed") : null;
+                var reason = _lastSchemaFailureReason
+                    ?? (_claimFence is { IsReady: false }
+                        ? (_claimFence.FailureReason ?? "claim_fence_failed")
+                        : _seatErasureStore is { IsReady: false }
+                            ? (_seatErasureStore.FailureReason ?? "seat_erasure_store_failed")
+                            : null);
                 _logger.LogError(ex,
                     "Workflow seeding failed after {Max} attempts (reason={Reason}); cell will remain not-ready (503)",
                     maxAttempts, reason ?? "seeding_failed");
@@ -317,8 +332,34 @@ public class WorkflowSeeder : BackgroundService
     /// <summary>Seeds the cell's first flow set, and the JSON workflows on hosts other than Desktop cells.</summary>
     public async Task SeedAllAsync(bool force = false, CancellationToken ct = default)
     {
+        _lastSchemaFailureReason = null;
+        Exception? schemaFailure = null;
         if (_claimFence is not null)
-            await _claimFence.EnsureSchemaAsync(ct).ConfigureAwait(false);
+        {
+            try { await _claimFence.EnsureSchemaAsync(ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex)
+            {
+                schemaFailure = ex;
+                _lastSchemaFailureReason = _claimFence.FailureReason ?? "claim_fence_failed";
+            }
+        }
+        if (_brainCell is { Enabled: true } && _seatErasureStore is not null)
+        {
+            try { await _seatErasureStore.EnsureSchemaAsync(ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex)
+            {
+                if (schemaFailure is null || (ex is Npgsql.PostgresException { SqlState: "42501" }
+                                              && schemaFailure is not Npgsql.PostgresException { SqlState: "42501" }))
+                {
+                    schemaFailure = ex;
+                    _lastSchemaFailureReason = _seatErasureStore.FailureReason ?? "seat_erasure_store_failed";
+                }
+            }
+        }
+        if (schemaFailure is not null)
+            throw schemaFailure;
 
         if (_flowStore is not null)
             await SeedFirstFlowSetAsync(ct).ConfigureAwait(false);

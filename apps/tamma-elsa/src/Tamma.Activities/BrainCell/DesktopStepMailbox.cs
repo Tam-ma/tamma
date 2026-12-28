@@ -94,6 +94,16 @@ public static class DesktopStepMailbox
     /// </summary>
     public const string AcceptedChecksAbsentProperty = "Tamma:BrainCell:AcceptedChecksAbsent";
 
+    /// <summary>
+    /// Deterministic fingerprint of the request that transitioned this run to a <c>SpawnRequest</c>
+    /// directive; cleared as soon as the spawn moves to <c>AwaitChildren</c> so retrying the exact
+    /// same request after a retryable fan-out conflict completes the spawn instead of returning 409.
+    /// </summary>
+    public const string SpawnRequestFingerprintProperty = "Tamma:BrainCell:SpawnRequestFingerprint";
+
+    /// <summary>Per-call resume input: deterministic fingerprint of the incoming request.</summary>
+    public const string InputRequestFingerprint = "brainCellRequestFingerprint";
+
     /// <summary>Per-call resume input: <c>"true"</c> when the current request declared <c>temporary_error_retry</c> AND the run is eligible.</summary>
     public const string InputTemporaryErrorRetry = "brainCellTemporaryErrorRetry";
 

@@ -1841,10 +1841,26 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
 
         var baseJson = JsonNode.Parse(data)!.AsObject();
         var baseProps = baseJson["properties"]!.AsObject();
-        baseProps[ElsaBrainCellBridgeService.PropTenant] = "00000000-0000-0000-0000-00000000f111";
-        baseProps[ElsaBrainCellBridgeService.PropSeat] = "seat-rk-filler";
+        const string fillerTenant = "00000000-0000-0000-0000-00000000f111";
+        const string fillerSeat = "seat-rk-filler";
+        var fillerPool = baseProps[ElsaBrainCellBridgeService.PropPool]?.GetValue<string>() ?? CellPool.Desktop.ToWire();
+        var fillerSeatHash = SeatErasureKeys.ComputeSeatHash(fillerPool, fillerTenant, fillerSeat);
+        baseProps[ElsaBrainCellBridgeService.PropTenant] = fillerTenant;
+        baseProps[ElsaBrainCellBridgeService.PropSeat] = fillerSeat;
 
         await using var tx = await conn.BeginTransactionAsync().ConfigureAwait(false);
+        await using var insOwner = new NpgsqlCommand($"""
+            INSERT INTO "Elsa"."{PostgresSeatErasureStore.OwnersTableName}"
+                (instance_id, root_id, pool, tenant_id, seat_id, seat_hash, created_at)
+            VALUES (@id, @id, @pool, @tenant, @seat, @hash, NOW())
+            ON CONFLICT (instance_id) DO NOTHING;
+            """, conn, tx);
+        var pOwnerId = insOwner.Parameters.Add("id", NpgsqlTypes.NpgsqlDbType.Text);
+        insOwner.Parameters.AddWithValue("pool", fillerPool);
+        insOwner.Parameters.AddWithValue("tenant", fillerTenant);
+        insOwner.Parameters.AddWithValue("seat", fillerSeat);
+        insOwner.Parameters.AddWithValue("hash", fillerSeatHash);
+
         await using var ins = new NpgsqlCommand("""
             INSERT INTO "Elsa"."WorkflowInstances"
             SELECT * FROM jsonb_populate_record(
@@ -1869,6 +1885,11 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         for (var i = 0; i < count; i++)
         {
             var fid = $"{idPrefix}{i:D3}";
+            if (SeatErasureKeys.IsBrainInstanceId(fid))
+            {
+                pOwnerId.Value = fid;
+                await insOwner.ExecuteNonQueryAsync().ConfigureAwait(false);
+            }
             baseJson["id"] = fid;
             pId.Value = fid;
             pCorr.Value = $"rk-filler-{i:D3}";

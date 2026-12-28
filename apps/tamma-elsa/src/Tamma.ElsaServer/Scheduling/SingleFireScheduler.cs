@@ -1,8 +1,10 @@
+using System.Reflection;
 using Elsa.Scheduling;
 using Elsa.Scheduling.Schedules;
 using Elsa.Scheduling.Tasks;
 using Elsa.Workflows.Runtime.Exceptions;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Tamma.ElsaServer.BrainCell;
 using ITask = Elsa.Scheduling.ITask;
 
 namespace Tamma.ElsaServer.Scheduling;
@@ -32,6 +34,7 @@ public sealed class SingleFireScheduler(
 
     private readonly object _gate = new();
     private readonly Dictionary<string, Job> _jobs = new(StringComparer.Ordinal);
+    private readonly CancellationTokenSource _disposeCts = new();
     private bool _disposed;
 
     /// <summary>Wait before the first retry of a failed resume; doubles up to 5 minutes.</summary>
@@ -94,6 +97,8 @@ public sealed class SingleFireScheduler(
             _disposed = true;
             foreach (var name in _jobs.Keys.ToList()) Remove(name);
         }
+        try { _disposeCts.Cancel(); } catch { }
+        _disposeCts.Dispose();
     }
 
     /// <summary>Stops the timer. A task that already started runs to its end.</summary>
@@ -138,19 +143,78 @@ public sealed class SingleFireScheduler(
         _ = RunAsync(job);
     }
 
+    private static readonly FieldInfo? ResumeRequestField =
+        typeof(ResumeWorkflowTask).GetField("_request", BindingFlags.Instance | BindingFlags.NonPublic);
+
+    private static string? TryGetResumeInstanceId(ITask task)
+        => task is ResumeWorkflowTask
+            && ResumeRequestField?.GetValue(task) is ScheduleExistingWorkflowInstanceRequest req
+                ? req.WorkflowInstanceId
+                : null;
+
+    private static async Task<bool> IsPositivelyErasedBrainRunAsync(IServiceProvider sp, ITask task)
+    {
+        var instanceId = TryGetResumeInstanceId(task);
+        if (!SeatErasureKeys.IsBrainInstanceId(instanceId))
+            return false;
+        var seatStore = sp.GetService<ISeatErasureStore>();
+        if (seatStore is null)
+            return false;
+        try
+        {
+            return await seatStore.IsInstanceErasedAsync(instanceId!, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private async Task RunAsync(Job job)
     {
+        CancellationToken disposeToken;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            disposeToken = _disposeCts.Token;
+        }
         var startedAt = time.GetUtcNow();
         bool retry = false, gone = false;
         try
         {
             await using var scope = scopes.CreateAsyncScope();
-            await job.Task.ExecuteAsync(new TaskExecutionContext(scope.ServiceProvider, CancellationToken.None)).ConfigureAwait(false);
+            await StartupSchemaReadiness.WaitAsync(scope.ServiceProvider, disposeToken).ConfigureAwait(false);
+            lock (_gate)
+            {
+                if (_disposed || _jobs.GetValueOrDefault(job.Name) != job)
+                    return;
+                startedAt = time.GetUtcNow();
+            }
+            try
+            {
+                await job.Task.ExecuteAsync(new TaskExecutionContext(scope.ServiceProvider, CancellationToken.None)).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (SeatErasureErrors.IsInstanceErased(ex))
+            {
+                if (await IsPositivelyErasedBrainRunAsync(scope.ServiceProvider, job.Task).ConfigureAwait(false))
+                {
+                    gone = true;
+                    logger.LogInformation("Scheduled task stopped: its run no longer exists.");
+                }
+                else
+                {
+                    throw;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (disposeToken.IsCancellationRequested)
+        {
+            return;
         }
         catch (WorkflowInstanceNotFoundException)
         {
             gone = true;
-            logger.LogInformation("Scheduled task {Name}: its run no longer exists", job.Name);
+            logger.LogInformation("Scheduled task stopped: its run no longer exists.");
         }
         catch (Exception ex)
         {

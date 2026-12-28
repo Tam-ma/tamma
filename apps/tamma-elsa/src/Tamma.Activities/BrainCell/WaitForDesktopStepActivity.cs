@@ -141,6 +141,11 @@ public class WaitForDesktopStepActivity : Activity
         if (children.Count > 0)
         {
             context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.StepRequestsActionOutcomeProperty);
+            if (ReadString(context.WorkflowInput, DesktopStepMailbox.InputRequestFingerprint) is { Length: > 0 } requestFp)
+                context.WorkflowExecutionContext.Properties[DesktopStepMailbox.SpawnRequestFingerprintProperty] = requestFp;
+            else
+                context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.SpawnRequestFingerprintProperty);
+
             var spawn = context.CreateBookmark(new CreateBookmarkArgs
             {
                 BookmarkName = SpawnBookmarkName,
@@ -914,6 +919,7 @@ public class WaitForDesktopStepActivity : Activity
     {
         var stage = StageId.Get(context);
         if (await ExpiredAsync(context, stage)) return;
+        context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.SpawnRequestFingerprintProperty);
 
         var ids = ParseStringArray(ReadString(context.WorkflowInput, DesktopStepMailbox.InputSpawnedChildIds));
         if (ids.Count == 0)
