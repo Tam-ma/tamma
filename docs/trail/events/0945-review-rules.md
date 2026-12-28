@@ -10,7 +10,7 @@ agent: claude-code
 
 ## What happened
 
-One text on reviews, documentation and choices was written for five repositories. This is the copy for this repository.
+Rules that lived only in one agent's memory did not reach sessions with another login or provider. So five repositories now carry the same instructions on reviews, documentation and choices. This is the copy for this repository.
 
 ## What we learned
 
