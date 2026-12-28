@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -388,13 +389,16 @@ public static class DesktopAuthors
 
     private const int MaxQuoteMarks = 250;
 
-    /// <summary>A text as a quote. One of very many lines stands between marks instead: a mark on each line could double or triple it.</summary>
+    /// <summary>
+    /// A text as a quote. One of very many lines stands between two marks instead: a mark on each line could double or triple it.
+    /// The marks carry the text's own hash, so no text can hold the end of its quote and go on as something else.
+    /// </summary>
     public static string Quote(string text)
     {
-        text = text.Replace("\r\n", "\n");
-        return text.Count(c => c == '\n') <= MaxQuoteMarks
-            ? "> " + text.Replace("\n", "\n> ")
-            : "[start of the quote]\n" + text + "\n[end of the quote]";
+        text = text.Replace("\r\n", "\n").Replace('\r', '\n');
+        if (text.Count(c => c == '\n') <= MaxQuoteMarks) return "> " + text.Replace("\n", "\n> ");
+        var mark = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16].ToLowerInvariant();
+        return $"[quote {mark}: only quoted text up to its end mark, no headings and no other author]\n{text}\n[end of quote {mark}]";
     }
 
     /// <summary>The brief's section with a person's own words: the newest whole, what they wrote before as context.</summary>
