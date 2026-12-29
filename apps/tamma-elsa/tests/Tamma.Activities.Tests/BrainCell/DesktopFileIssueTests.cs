@@ -80,6 +80,83 @@ public class DesktopFileIssueTests
         BodyAfter("Close them in finally.").Should().Contain("## Suggested fix").And.Contain("Close them in finally.");
     }
 
+    /// <summary>
+    /// Every way a finding can be put off: each flow, each choice the Orchestrator can make, each option of the question, each one
+    /// who can answer. A proposed text is in the issue only when the question showed it or the person wrote it.
+    /// </summary>
+    [Test]
+    public void A_proposed_text_is_in_the_issue_only_when_it_was_shown_or_the_person_wrote_it()
+    {
+        const string fix = "Pool the handles first.", direction = "Sort them before the export.", written = "Close them in the finally block.";
+        FindingAssessmentReceipt Of(string id, string kind) => kind == "tech_debt" ? Assess(id, "degraded", "rare", "minor") : Assess(id, "cosmetic", "rare", "minor");
+        var paths = new List<string>();
+
+        void Walk<TState>(string flow, Func<string, string?, TState> decided, Func<TState, PendingHumanWait?> waitOf,
+            Func<TState, string, string?, string, TState> answer, Func<TState, DesktopFiling?> filingOf)
+        {
+            foreach (var (decision, when) in new (string, string?)[]
+                     { ("known_issue", "backlog"), ("known_issue", "fix_next"), ("tech_debt", "backlog"), ("tech_debt", "fix_next"), ("tech_debt", null), ("revise", null), ("replan", null), ("person", null) })
+            {
+                var s = decided(decision, when);
+                var wait = waitOf(s);
+                wait.Should().NotBeNull($"{flow} asks before {decision}");
+                foreach (var option in wait!.Options!)
+                foreach (var by in new[] { DesktopLoopSettle.ByPerson, DesktopLoopSettle.ByOrchestrator, DesktopLoopSettle.ByUnknown })
+                foreach (var words in new[] { null, written })
+                {
+                    if (filingOf(answer(s, option.Id, words, by)) is not { } filing) continue;
+                    var path = $"{flow}/{decision}/{when}/{option.Id}/{by}/{(words is null ? "no words" : "words")}";
+                    paths.Add(path);
+                    var ownWords = words is not null && option.Id != "approve" && by == DesktopLoopSettle.ByPerson;
+                    filing.Body.Contains(fix, StringComparison.Ordinal).Should().Be(!ownWords && wait.Question.Contains(fix, StringComparison.Ordinal), path);
+                    filing.Body.Contains(written, StringComparison.Ordinal).Should().Be(ownWords, path);
+                    filing.Body.Should().NotContain(direction, path);
+                    filing.Title.Should().NotContain(fix, path).And.NotContain(written, path).And.NotContain(direction, path);
+                }
+            }
+        }
+
+        Walk("coding", (d, w) => T.Decide(T.Stuck(category: "plan", severity: "medium") with { FileIssueSupported = true }, d, Of("sum_order", d), direction, w, fix),
+            s => s.PendingWait, (s, c, a, by) => P.ApplyHumanResponse(s, false, c, a, by), s => s.Filing);
+        Walk("debug", (d, w) => O.DebugDecide(O.StuckDebug() with { FileIssueSupported = true }, d, Of("leak", d), direction, w, fix),
+            s => s.PendingWait, (s, c, a, by) => D.ApplyHumanResponse(s, false, c, a, by), s => s.Filing);
+        Walk("cycle", (d, w) => O.CycleDecide(O.StuckCycle() with { FileIssueSupported = true }, d, Of("ac1", d), direction, w, fix),
+            s => s.PendingWait, (s, c, a, by) => C.ApplyHumanResponse(s, false, c, a, by), s => s.Filing);
+
+        foreach (var flow in new[] { "coding", "debug", "cycle" })
+        foreach (var choice in new[] { "/known_issue/backlog/approve/person", "/tech_debt/backlog/approve/person", "/person//known_issue/person", "/person//tech_debt_fix_next/person" })
+            paths.Should().Contain(p => p.StartsWith(flow + choice, StringComparison.Ordinal));
+    }
+
+    /// <summary>A new place that files a deferral or takes the proposed fix has to be added to the walk above.</summary>
+    [Test]
+    public void The_walk_knows_every_place_that_files_a_proposed_text()
+    {
+        var dir = new DirectoryInfo(TestContext.CurrentContext.TestDirectory);
+        while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "src", "Tamma.ElsaServer", "BrainCell"))) dir = dir.Parent;
+        var code = string.Join("\n", Directory.EnumerateFiles(Path.Combine(dir!.FullName, "src", "Tamma.ElsaServer", "BrainCell"), "*.cs").Select(File.ReadAllText));
+        int Count(string pattern) => Regex.Matches(code, pattern).Count;
+        (Count(@"DesktopFileIssue\.Plan\("), Count(@"new DesktopFiling\b"), Count(@"new LoopAnswer\.Defer\("), Count(@"[Ll]oop!?\??\.SuggestedFix"))
+            .Should().Be((3, 1, 2, 2), "one per flow; one builder; approve and defer; the question and what it showed");
+    }
+
+    /// <summary>1,000 characters that take two units each, up to the last word.</summary>
+    [Test]
+    public void The_persons_own_fix_is_whole_in_the_issue_and_a_longer_one_is_asked_for_again()
+    {
+        var stuck = O.DebugDecide(O.StuckDebug() with { FileIssueSupported = true }, "person", Assess("leak", "degraded", "rare", "minor"));
+        string Smiles(int chars, string end) => string.Concat(Enumerable.Repeat("\U0001F600", chars - end.Length)) + end;
+
+        var fits = Smiles(1_000, " only for imports");
+        var filed = D.ApplyHumanResponse(stuck, false, "tech_debt", fits);
+        ((ExactCall.FileIssue)D.StepFor(filed).ExactCalls.Single()).Body.Should().Contain("\n" + fits + "\n");
+
+        var again = D.ApplyHumanResponse(stuck, false, "tech_debt", Smiles(1_001, " only for imports"));
+        (again.Stage, again.Filing, again.DeferredAs).Should().Be((D.SettleOrchestrator, null, null), "nothing is filed that lost its end");
+        again.PendingWait!.Question.Should().Contain("1,001").And.Contain("1,000");
+        D.ApplyHumanResponse(again, false, "tech_debt", fits).Filing!.Body.Should().Contain(fits);
+    }
+
     [Test]
     public void Without_the_capability_the_deferral_stands_and_says_it_was_not_filed()
     {

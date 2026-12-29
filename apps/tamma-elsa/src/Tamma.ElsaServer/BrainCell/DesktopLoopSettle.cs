@@ -264,7 +264,7 @@ public static class DesktopLoopSettle
                 return outcome switch
                 {
                     SettleOutcome.Accept when updated.Loop?.DoneKind is { } kind
-                        => new LoopAnswer.Defer(updated, kind, updated.Loop.When ?? DesktopFindingRisk.WhenBacklog, ByOrchestrator, updated.Loop.SuggestedFix),
+                        => new LoopAnswer.Defer(updated, kind, updated.Loop.When ?? DesktopFindingRisk.WhenBacklog, ByOrchestrator, ShownFix(updated, wait)),
                     SettleOutcome.Revise when !string.IsNullOrWhiteSpace(updated.Loop?.Direction)
                         => new LoopAnswer.Continue(updated, updated.Loop!.Direction!, updated.Loop.Replan, ByOrchestrator),
                     SettleOutcome.AskAgain => new LoopAnswer.AskAgain(updated, string.Empty),
@@ -288,11 +288,15 @@ public static class DesktopLoopSettle
                 return new LoopAnswer.Continue(settle, PersonsWordsAreLocal, Replan: false, by);
             case ChoiceRetry:
                 return new LoopAnswer.AskAgain(settle with { EmptyAnswers = settle.EmptyAnswers + 1 }, "A direction needs text: write it as the answer. ");
+            case ChoiceKnownIssue or ChoiceKnownIssueFixNext or ChoiceTechDebt or ChoiceTechDebtFixNext
+                when by == ByPerson && DesktopReviewSettle.Text(answer, int.MaxValue) is { } fix && WireText.Length(fix) > MaxPersonsDirectionChars:
+                return new LoopAnswer.AskAgain(settle, string.Create(CultureInfo.InvariantCulture,
+                    $"The suggested fix has {WireText.Length(fix):N0} characters and an issue takes {MaxPersonsDirectionChars:N0}: shorten it. Nothing was filed. "));
             case ChoiceKnownIssue or ChoiceKnownIssueFixNext or ChoiceTechDebt or ChoiceTechDebtFixNext:
                 return new LoopAnswer.Defer(settle,
                     c.StartsWith(DesktopFindingRisk.TechDebt, StringComparison.Ordinal) ? DesktopFindingRisk.TechDebt : DesktopFindingRisk.KnownIssue,
                     c.EndsWith(DesktopFindingRisk.WhenFixNext, StringComparison.Ordinal) ? DesktopFindingRisk.WhenFixNext : DesktopFindingRisk.WhenBacklog,
-                    by, (by == ByPerson ? PersonsWords(answer) : DesktopReviewSettle.Text(answer)) ?? ShownFix(settle, wait));
+                    by, (by == ByPerson ? PersonsWords(answer) : null) ?? ShownFix(settle, wait));
             case ChoiceAbort:
                 return new LoopAnswer.Cancel(settle with { ResolvedBy = by, Resolution = "cancel" });
             default:
@@ -305,7 +309,7 @@ public static class DesktopLoopSettle
         }
     }
 
-    /// <summary>The Orchestrator's fix, when this question showed it. One that nobody was shown goes nowhere, not into an issue either.</summary>
+    /// <summary>The Orchestrator's fix, when this question showed it. One that nobody was shown goes nowhere, not into an issue either. Every deferral takes it from here.</summary>
     private static string? ShownFix(ReviewSettle settle, PendingHumanWait wait)
         => wait.Kind == "action_approval" && settle.Loop is { DoneKind: DesktopFindingRisk.TechDebt } loop ? loop.SuggestedFix : null;
 

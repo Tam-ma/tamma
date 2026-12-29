@@ -566,6 +566,31 @@ public class DesktopPersonAnswerTests
         its.PendingWait!.PersonOnly.Should().BeFalse();
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public void A_second_question_about_their_change_is_theirs_too(bool untilAnswered)
+    {
+        DesktopRequirementsState NextQuestion(DesktopRequirementsState s, string text)
+        {
+            s = Step(R.ApplyHumanResponse(s, false, R.ChoiceAnswer), R.Incorporate,
+                new StepReceipt { Status = ReceiptStatus.Succeeded, Requirements = new RequirementsReceipt { NewQuestions = true } });
+            return Step(Assessed(s, R.VerdictClarify), R.Ask,
+                new StepReceipt { Status = ReceiptStatus.Succeeded, Requirements = new RequirementsReceipt { Questions = new() { new WaitQuestion { Text = text } } } });
+        }
+
+        var first = Written(Assessed(R.Initial() with { UntilAnswered = untilAnswered }, R.VerdictProceed), DocSha);
+        var second = NextQuestion(Asked(Assessed(Incorporated(R.ApplyHumanResponse(first, false, R.ChoiceChange)), R.VerdictClarify)), "Do acting managers count?");
+        second.PendingWait!.PersonOnly.Should().BeTrue();
+        R.ApplyHumanResponse(second, false, R.ChoiceAnswer, DesktopLoopSettle.ByOrchestrator).Stage.Should().Be(R.Ask);
+
+        var approval = Written(Assessed(Incorporated(R.ApplyHumanResponse(second, false, R.ChoiceAnswer)), R.VerdictProceed), OtherDocSha);
+        R.ApplyHumanResponse(approval, false, R.ChoiceApprove).Stage.Should().Be(R.Complete);
+
+        // Without a change of the person both questions stay open to both.
+        var its = Asked(Assessed(Incorporated(R.ApplyHumanResponse(first, false, R.ChoiceChange, DesktopLoopSettle.ByOrchestrator)), R.VerdictClarify));
+        NextQuestion(its, "Do acting managers count?").PendingWait!.PersonOnly.Should().BeFalse();
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────
 
     private const string DocSha = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";

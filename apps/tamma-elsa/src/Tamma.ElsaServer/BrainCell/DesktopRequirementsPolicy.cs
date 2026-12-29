@@ -607,7 +607,8 @@ public static partial class DesktopRequirementsPolicy
                 : cleared with { IsRevision = true, AnsweredResultCode = answeredResult, SameResultAutoAnswered = answeredResult };
         }
         if (s.Stage == Ask && by == DesktopLoopSettle.ByPerson)
-            cleared = cleared with { NeedsPerson = false };
+            // A further question about a change they asked for is theirs, too.
+            cleared = cleared with { NeedsPerson = s.RefusedSha256 is not null };
         if (s.UntilAnswered && by == DesktopLoopSettle.ByPerson)
             cleared = cleared with { FewestAsked = null, Stalls = 0 };
         else if (s.UntilAnswered && s.PendingWait.ReasonCode is ReasonQuestions or ReasonUnsettled && LeftToThePerson(s, c) is { } left)

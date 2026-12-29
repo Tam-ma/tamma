@@ -167,16 +167,14 @@ public class DesktopQuestionTextTests
     }
 
     [Test]
-    public void The_persons_own_fix_is_kept_whole_or_says_that_it_was_cut()
+    public void The_persons_own_fix_is_kept_whole_or_asked_for_again()
     {
         var settle = Proposal("word", 60, findings: 1, assessed: 1) with { Decision = DesktopReviewSettle.Person };
-        string FixOf(string words) => DesktopLoopSettle.Answer(settle, Ask(settle), "tech_debt", words).Should().BeOfType<LoopAnswer.Defer>().Subject.SuggestedFix!;
+        LoopAnswer Say(string words) => DesktopLoopSettle.Answer(settle, Ask(settle), "tech_debt", words);
 
         var fits = Words("word", 900) + " end.";
-        FixOf(fits).Should().Be(fits);
-        var cut = FixOf(Words("word", 1_200) + " end.");
-        Chars(cut).Should().BeLessThanOrEqualTo(1_000);
-        cut.Should().EndWith("[cut here: the person wrote more]");
+        Say(fits).Should().BeOfType<LoopAnswer.Defer>().Which.SuggestedFix.Should().Be(fits);
+        Say(Words("word", 1_200) + " end.").Should().BeOfType<LoopAnswer.AskAgain>().Which.Prefix.Should().Contain("1,205").And.Contain("1,000");
     }
 
     [Test]
