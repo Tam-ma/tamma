@@ -580,6 +580,14 @@ public static partial class DesktopRequirementsPolicy
     public static DesktopRequirementsState ApplyHumanResponse(
         DesktopRequirementsState s, bool timedOut, string? choice, string by = DesktopLoopSettle.ByPerson)
     {
+        var next = Answered(s, timedOut, choice, by);
+        var wait = AutomaticAnswers.StaysWith(s.PendingWait, next.PendingWait, sameStage: next.Stage == s.Stage, by);
+        return ReferenceEquals(wait, next.PendingWait) ? next : next with { PendingWait = wait };
+    }
+
+    private static DesktopRequirementsState Answered(
+        DesktopRequirementsState s, bool timedOut, string? choice, string by)
+    {
         if (s.IsTerminal) return s;
         // Without a round limit the open questions have their own way to the person (LeftToThePerson).
         if ((!(s.UntilAnswered && s.PendingWait?.ReasonCode is ReasonQuestions or ReasonUnsettled) || s is { NeedsPerson: true, Stage: Ask })

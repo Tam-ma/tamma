@@ -1483,6 +1483,14 @@ public static class DesktopCyclePolicy
         string? answer,
         string by = DesktopLoopSettle.ByPerson)
     {
+        var next = Answered(s, timedOut, choice, answer, by);
+        var wait = AutomaticAnswers.StaysWith(s.PendingWait, next.PendingWait, sameStage: next.Stage == s.Stage, by);
+        return ReferenceEquals(wait, next.PendingWait) ? next : next with { PendingWait = wait };
+    }
+
+    private static DesktopCycleState Answered(
+        DesktopCycleState s, bool timedOut, string? choice, string? answer, string by)
+    {
         if (s.IsTerminal) return s;
         if (AutomaticAnswers.HandOver(s.PendingWait, timedOut, choice, by) is { } handed) return s with { PendingWait = handed };
         if (s.Stage == FileIssue && s.Filing is { } filing && DesktopFileIssue.IsApprovalWait(s.PendingWait))

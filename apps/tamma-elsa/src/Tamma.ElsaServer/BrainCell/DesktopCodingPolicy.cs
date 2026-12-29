@@ -1190,6 +1190,14 @@ public static partial class DesktopCodingPolicy
     public static DesktopCodingState ApplyHumanResponse(
         DesktopCodingState s, bool timedOut, string? choice, string? answer, string by = DesktopLoopSettle.ByPerson, bool keepCounters = false)
     {
+        var next = Answered(s, timedOut, choice, answer, by, keepCounters);
+        var wait = AutomaticAnswers.StaysWith(s.PendingWait, next.PendingWait, sameStage: next.Stage == s.Stage, by);
+        return ReferenceEquals(wait, next.PendingWait) ? next : next with { PendingWait = wait };
+    }
+
+    private static DesktopCodingState Answered(
+        DesktopCodingState s, bool timedOut, string? choice, string? answer, string by, bool keepCounters)
+    {
         if (s.IsTerminal) return s;
         if (AutomaticAnswers.HandOver(s.PendingWait, timedOut, choice, by) is { } handed)
             return s with { PendingWait = UpgradeExhaustedNeedsDebug(handed) };
@@ -1224,7 +1232,7 @@ public static partial class DesktopCodingPolicy
                 : DeniedCommitWait(cleared);
         // A client that cannot answer red_tests_edited was asked the general question. Going on puts the red tests back.
         if (c == "retry" && s.PendingWait.ReasonCode != RedTestsEdited && s is { Stage: Green, ProposedRedTestsSha256: not null, ProposedRedChangeReason: null })
-            return ApplyHumanResponse(s with
+            return Answered(s with
                 {
                     ProposedRedTestsSha256 = null, RedEditMissing = null,
                     RedTestsKeptByPerson = s.RedTestsKeptByPerson || by == DesktopLoopSettle.ByPerson,

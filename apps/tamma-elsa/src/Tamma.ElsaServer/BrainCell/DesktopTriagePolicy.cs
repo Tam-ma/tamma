@@ -631,6 +631,14 @@ public static class DesktopTriagePolicy
     public static DesktopTriageState ApplyHumanResponse(
         DesktopTriageState s, bool timedOut, string? choice, string by = DesktopLoopSettle.ByPerson)
     {
+        var next = Answered(s, timedOut, choice, by);
+        var wait = AutomaticAnswers.StaysWith(s.PendingWait, next.PendingWait, sameStage: next.Stage == s.Stage, by);
+        return ReferenceEquals(wait, next.PendingWait) ? next : next with { PendingWait = wait };
+    }
+
+    private static DesktopTriageState Answered(
+        DesktopTriageState s, bool timedOut, string? choice, string by)
+    {
         if (s.IsTerminal) return s;
         if (AutomaticAnswers.HandOver(s.PendingWait, timedOut, choice, by) is { } handed)
             return s with { PendingWait = handed };

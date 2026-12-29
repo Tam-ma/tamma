@@ -156,7 +156,9 @@ public class ApprovalChangesTests
     {
         var asked = Ask(At(P.Push));
         P.ApplyHumanResponse(asked, false, "request_changes", null, Orchestrator).Should().BeSameAs(asked);
-        P.ApplyHumanResponse(asked, false, "request_changes", null, DesktopLoopSettle.ByUnknown).Should().BeSameAs(asked);
+        // An answer that names nobody changes nothing either, but it may have been the person's: the question is theirs from then on.
+        var unnamed = P.ApplyHumanResponse(asked, false, "request_changes", null, DesktopLoopSettle.ByUnknown);
+        (unnamed.Stage, unnamed.Rework, unnamed.PendingWait!.WaitId, unnamed.PendingWait.PersonOnly).Should().Be((asked.Stage, asked.Rework, asked.PendingWait!.WaitId, true));
     }
 
     // ── a commit ────────────────────────────────────────────────────────

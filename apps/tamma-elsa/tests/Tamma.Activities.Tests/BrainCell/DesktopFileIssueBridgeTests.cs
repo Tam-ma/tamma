@@ -362,7 +362,90 @@ public class DesktopFileIssueBridgeTests
         cancelled.Value.DoneActions.Should().BeNull();
     }
 
+    /// <summary>
+    /// The person puts the finding off with a fix that is too long. The question to shorten it is theirs: nobody else answers it, whatever
+    /// they pick, and their next answer files the issue as they decided.
+    /// </summary>
+    [Test]
+    public async Task The_question_to_shorten_a_fix_is_answered_by_the_person_only(
+        [Values(P.WorkflowId, DesktopCyclePolicy.RootWorkflowId)] string flow, [Values] bool markedAnswers, [Values] bool handedOverFirst)
+    {
+        var capabilities = new List<string> { BrainCellCapabilities.FileIssue };
+        if (markedAnswers) capabilities.Add(BrainCellCapabilities.MarkedAnswers);
+        var cycle = flow == DesktopCyclePolicy.RootWorkflowId;
+        var r = await StartAsync(Start(capabilities, workflowId: flow, labels: cycle ? new() { "tamma:chore" } : null));
+        r = cycle ? await StuckCycleAsync(r) : await StuckFromAsync(r);
+        r = await NextAsync(r, DesktopReviewSettle.OrchestratorStage, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Settle = new SettleReceipt
+            {
+                Decision = "revise", Reason = "because", Direction = "Sort NaN keys last.", Rationale = "the reason",
+                Assessment = new() { DesktopReviewProgressTests.Assess(cycle ? "ac1" : "sum_order", "degraded", "rare", "minor") },
+            },
+        });
+        InternalAwaitHuman WaitOf(InternalCellDirectiveResponse at) => at.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        Task<BrainCellResult<InternalCellDirectiveResponse>> Answer(InternalCellDirectiveResponse at, string choice, AnsweredBy? by, string? words = null)
+            => Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+            {
+                RunId = "run", Caller = Caller(), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken,
+                WaitId = WaitOf(at).WaitId, Choice = choice, Answer = words, AnsweredBy = by,
+            }, default));
+        if (handedOverFirst && !markedAnswers)
+        {
+            var handed = await Answer(r, "tech_debt", AnsweredBy.Auto);
+            handed.Ok.Should().BeTrue(handed.Error);
+            r = handed.Value!;
+        }
+
+        var first = WaitOf(r);
+        var asked = await Answer(r, "tech_debt", AnsweredBy.User, string.Concat(Enumerable.Repeat("fix ", 250)) + "x");
+        asked.Ok.Should().BeTrue(asked.Error);
+        r = asked.Value!;
+        var again = WaitOf(r);
+        again.WaitId.Should().NotBe(first.WaitId);
+        again.Question.Should().StartWith("The suggested fix has 1,001 characters");
+        // The levels 75, 95 and 100 are the client's: it answers by itself only what names an action or is marked for the Orchestrator.
+        again.Options.Should().NotContain(o => o.Orchestrator || o.ActionKey != null);
+        again.Options.Select(o => o.Id).Should().Contain("tech_debt");
+
+        foreach (var option in again.Options)
+        foreach (var by in new AnsweredBy?[] { AnsweredBy.Auto, null })
+        {
+            var refused = await Answer(r, option.Id, by, "Do it my way.");
+            (refused.StatusCode, refused.Error).Should().Be((400, "approval_requires_user"), $"{option.Id} by {by}");
+        }
+
+        var filed = await Answer(r, "tech_debt", AnsweredBy.User, "Close them in finally.");
+        filed.Ok.Should().BeTrue(filed.Error);
+        var call = Execute(filed.Value!, F.Stage).ExactCalls.Should().ContainSingle().Which.Should().BeOfType<ExactCall.FileIssue>().Subject;
+        call.Kind.Should().Be(F.TechDebtLabel);
+        call.Body.Should().Contain("Close them in finally.").And.NotContain("Sort NaN keys last.");
+        (await EventsAsync(r.ElsaInstanceId)).Should().NotContain(e => e.ToStage == DesktopCyclePolicy.Implement && e.FromStage == DesktopReviewSettle.OrchestratorStage);
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────
+
+    /// <summary>The issue cycle to the same finding again and again, until the Orchestrator settles.</summary>
+    private async Task<InternalCellDirectiveResponse> StuckCycleAsync(InternalCellDirectiveResponse r)
+    {
+        for (var i = 0; i < 14 && StageOf(r) != DesktopCyclePolicy.SettleOrchestrator; i++)
+        {
+            r = StageOf(r) switch
+            {
+                DesktopCyclePolicy.Review => await NextAsync(r, DesktopCyclePolicy.Review, new StepReceipt
+                {
+                    Status = ReceiptStatus.NeedsRevision, ReviewApproved = false,
+                    ReviewIssues = new() { new ReviewIssueRef { Id = "ac1", Severity = "medium", Category = "plan" } },
+                }),
+                DesktopCyclePolicy.Verify => await NextAsync(r, DesktopCyclePolicy.Verify,
+                    new StepReceipt { Status = ReceiptStatus.Succeeded, TestsPassed = true, LintPassed = true }),
+                DesktopCyclePolicy.Sync => await NextAsync(r, DesktopCyclePolicy.Sync, new StepReceipt { Status = ReceiptStatus.Succeeded, Changed = false }),
+                var stage => await NextAsync(r, stage!, Plain()),
+            };
+        }
+        return r;
+    }
 
     private async Task RefusedAsync(string parentRunId, long issue)
     {

@@ -1382,6 +1382,14 @@ public static partial class DesktopDebugPolicy
     public static DesktopDebugState ApplyHumanResponse(
         DesktopDebugState s, bool timedOut, string? choice, string? answer = null, string by = DesktopLoopSettle.ByPerson, bool keepCounters = false)
     {
+        var next = Answered(s, timedOut, choice, answer, by, keepCounters);
+        var wait = AutomaticAnswers.StaysWith(s.PendingWait, next.PendingWait, sameStage: next.Stage == s.Stage, by);
+        return ReferenceEquals(wait, next.PendingWait) ? next : next with { PendingWait = wait };
+    }
+
+    private static DesktopDebugState Answered(
+        DesktopDebugState s, bool timedOut, string? choice, string? answer, string by, bool keepCounters)
+    {
         if (s.IsTerminal) return s;
         // The wait after a settle without an answer is the person's.
         if (!timedOut && by != DesktopLoopSettle.ByPerson && IsPersonOnlySettleWait(s, s.PendingWait))
