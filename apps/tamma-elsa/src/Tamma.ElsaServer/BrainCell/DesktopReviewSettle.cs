@@ -226,6 +226,10 @@ public sealed record ReviewSettle
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public int EmptyAnswers { get; init; }
 
+    /// <summary>The loop was following a direction the person gave: what comes after it is theirs to decide.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AfterPersonsDirection { get; init; }
+
     [JsonIgnore] public bool IsDecided => DecidedBy is not null;
 }
 
@@ -457,8 +461,8 @@ public static partial class DesktopReviewSettle
         {
             Decision = ChoiceOrInvalid(st.Decision),
             Reason = Given(st.Reason),
-            Direction = Text(st.Direction),
-            SuggestedFix = Text(st.SuggestedFix),
+            Direction = Whole(st.Direction),
+            SuggestedFix = Whole(st.SuggestedFix),
             Rationale = Text(st.Rationale),
             When = st.When is { } w ? (DesktopFindingRisk.Whens.Contains(w.Trim().ToLowerInvariant()) ? w.Trim().ToLowerInvariant() : Invalid) : null,
             Assessment = st.Assessment?.Select(a => new FindingAssessmentReceipt
@@ -518,6 +522,10 @@ public static partial class DesktopReviewSettle
         var t = Redactor.Redact(raw.Trim()).Trim();
         return t.Length <= max ? t : t[..max];
     }
+
+    /// <summary>What is carried out is kept whole or not at all: a proposal cut short would be approved without its end.</summary>
+    private static string? Whole(string? raw)
+        => WireText.Length((raw ?? string.Empty).Trim()) <= MaxReasonChars && Text(raw, int.MaxValue) is { } text && WireText.Length(text) <= MaxReasonChars ? text : null;
 
     /// <summary>
     /// The review's issue list as the bridge stores it: the normalized list, or null when it is
@@ -739,14 +747,15 @@ public static partial class DesktopReviewSettle
     /// The wait for a decided settle: an <c>action_approval</c> on the settle's action (the run's
     /// dial decides whether the person is asked), or an escalation when the person decides.
     /// </summary>
-    public static PendingHumanWait WaitFor(ReviewSettle s, string stage, int seq, int timeoutSeconds, string reviewLabel)
+    public static PendingHumanWait WaitFor(ReviewSettle s, string stage, int seq, int timeoutSeconds, string reviewLabel, bool isPart = false)
     {
+        var stop = new DesktopWaitOption(ChoiceEscalate, isPart ? DesktopLoopSettle.AbortWholeIssueLabel : "Stop: a person takes over");
         var options = new List<DesktopWaitOption>();
         if (s.Decision == Person)
         {
             options.Add(new DesktopWaitOption(ChoiceAccept, "Accept it with the open issues as follow-ups", ActionKey: AcceptKeyFor(s)));
             if (s.ReviseAllowed) options.Add(new DesktopWaitOption(ChoiceRevise, "One more revision round", ActionKey: ActionRevise));
-            options.Add(new DesktopWaitOption(ChoiceEscalate, "Stop: a person takes over"));
+            options.Add(stop);
             return new PendingHumanWait
             {
                 WaitId = $"wait-{stage}-{seq.ToString(CultureInfo.InvariantCulture)}",
@@ -765,7 +774,7 @@ public static partial class DesktopReviewSettle
         options.Add(new DesktopWaitOption(ChoiceApprove, s.Decision == Revise ? "Go ahead with one more revision round" : "Accept it with the open issues as follow-ups",
             ActionKey: s.Decision == Revise ? ActionRevise : AcceptKeyFor(s)));
         if (s.Decision == Accept && s.ReviseAllowed) options.Add(new DesktopWaitOption(ChoiceRevise, "One more revision round instead", ActionKey: ActionRevise));
-        options.Add(new DesktopWaitOption(ChoiceEscalate, "Stop: a person takes over"));
+        options.Add(stop);
         return new PendingHumanWait
         {
             WaitId = $"wait-{stage}-{seq.ToString(CultureInfo.InvariantCulture)}",

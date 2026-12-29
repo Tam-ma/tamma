@@ -15,10 +15,11 @@ namespace Tamma.ElsaServer.BrainCell;
 /// <summary>One Desktop workflow instance as the retention rules see it.</summary>
 /// <param name="RootId">The run's root instance: itself, or the one at the top of its parents.</param>
 /// <param name="OpenEndedWait">Waits for as long as it takes: for a person or for a pull request's checks, without a deadline.</param>
+/// <param name="LeftAsItIs">An open run an earlier engine started: never removed here.</param>
 /// <param name="AnsweredAt">When such a wait last ended, or when the deadline of the wait for checks it is at is or was over; the later of the two.</param>
 public sealed record RetentionInstance(
     string Id, string RootId, DateTimeOffset CreatedAt, DateTimeOffset LastUpdated, int RequiresEngine = 1,
-    bool OpenEndedWait = false, DateTimeOffset? AnsweredAt = null)
+    bool OpenEndedWait = false, DateTimeOffset? AnsweredAt = null, bool LeftAsItIs = false)
 {
     public static RetentionInstance From(WorkflowInstance i, string rootId)
     {
@@ -32,7 +33,8 @@ public sealed record RetentionInstance(
             ElsaBrainCellBridgeService.RequiresEngineOf(i.WorkflowState),
             forever,
             // A run at a wait with a deadline is no older than that deadline, or than the end of a person's card at that step.
-            forever ? null : new[] { waitEnds, ElsaBrainCellBridgeService.AnsweredAtOf(i.WorkflowState) }.Max());
+            forever ? null : new[] { waitEnds, ElsaBrainCellBridgeService.AnsweredAtOf(i.WorkflowState) }.Max(),
+            ElsaBrainCellBridgeService.IsFromEarlierEngine(i.WorkflowState));
     }
 }
 
@@ -512,7 +514,7 @@ public sealed class DesktopCellRetentionService(
             if (run.Any(i => !locked.Contains(i.Id))) return null;
             if (!DesktopRunRetention.IsExpired(run, cutoffs)) return 0;
             // A run pinned to a flow version this cell cannot run belongs to a newer cell: leave it whole.
-            if (run.Any(i => i.RequiresEngine > BrainFlows.BrainEngine.ApiVersion)) return 0;
+            if (run.Any(i => i.LeftAsItIs || i.RequiresEngine > BrainFlows.BrainEngine.ApiVersion)) return 0;
 
             var manager = sp.GetRequiredService<IWorkflowInstanceManager>();
             var deleted = await manager.BulkDeleteAsync(

@@ -32,7 +32,10 @@ public sealed record PendingHumanWait
     public required string? Purpose { get; init; }
 
     public string? ReasonCode { get; init; }
-    public required string Question { get; init; }
+
+    /// <summary>Never longer than the gateway takes (<see cref="WireText.FitQuestion"/>), however it was put together.</summary>
+    public required string Question { get => _question; init => _question = WireText.FitQuestion(value); }
+    private readonly string _question = string.Empty;
     public IReadOnlyList<DesktopWaitOption> Options { get; init; } = Array.Empty<DesktopWaitOption>();
     public string? ActionKey { get; init; }
     public int TimeoutSeconds { get; init; } = WaitForHumanResponseActivity.DefaultTimeoutSeconds;
@@ -59,6 +62,18 @@ public sealed record PendingHumanWait
     /// <summary>The Orchestrator chose to hand it to the person (<see cref="AutomaticAnswers.HandOver"/>). Then no client answers it without one.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool HandedOver { get; init; }
+
+    /// <summary>
+    /// The same question for the person alone. No round without them is left, and nothing names an action: a client answers by itself
+    /// only what does. An approval still says what it approves.
+    /// </summary>
+    public PendingHumanWait ForThePerson() => this with
+    {
+        PersonOnly = true,
+        AutomaticRound = false,
+        ActionKey = Kind == "action_approval" ? ActionKey : null,
+        Options = Options.Select(o => o.ActionKey is null ? o : o with { ActionKey = null }).ToList(),
+    };
 }
 
 /// <summary>
@@ -156,6 +171,22 @@ public sealed record DesktopCycleState
 
     /// <summary>True once a plan decision wait has been approved.</summary>
     public bool PlanApproved { get; init; }
+
+    /// <summary>The person sent a plan back: every later one waits for them, until they approve one.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool PlanRefusedByPerson { get; init; }
+
+    /// <summary>The person sent the finished work back at final acceptance: the next one that passes waits for them too.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AcceptanceRefusedByPerson { get; init; }
+
+    /// <summary>The person's words in <see cref="LastNotes"/> are followed by the pointer to the gaps the acceptance check found.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool GapsBesideWords { get; init; }
+
+    /// <summary>The actions the person wanted a change before: the next approval of each is theirs, whether the work changed or not.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? SentBackActions { get; init; }
 
     /// <summary>Action key most recently approved via <c>/respond</c>, stamped onto the re-issued step brief.</summary>
     public string? ApprovedActionKey { get; init; }
@@ -334,7 +365,7 @@ public static class DesktopCyclePolicy
     public static bool OnlyAPersonAnswers(string workflowId, string? reasonCode, bool keepCountsOnAutoRetry = true)
         => workflowId switch
         {
-            RootWorkflowId or ChildWorkflowId => reasonCode is UnverifiedChange or CommitDenied
+            RootWorkflowId or ChildWorkflowId => reasonCode is UnverifiedChange or CommitDenied or AcceptanceReview
                 || (!keepCountsOnAutoRetry && reasonCode == SameResultAfterAnswer),
             DesktopCodingPolicy.WorkflowId => reasonCode is DesktopCodingPolicy.RedTestsEdited or CommitDenied,
             DesktopDebugPolicy.WorkflowId => reasonCode is CommitDenied,
@@ -409,6 +440,7 @@ public static class DesktopCyclePolicy
             Stage = isChild ? Implement : Plan,
             IsChild = isChild,
             IssueJson = BrainCellWire.Serialize(issue),
+            SentBackActions = isChild && issue.CommitSentBack ? With(null, "commit") : null,
             FanOutWidth = isChild ? 0 : FanOutWidthFor(issue.Labels, fanOutLabels, fanOutDefaultWidth),
             DelegatesCoding = !isChild && DesktopCodingPolicy.IsCodeTask(issue.Labels),
             HumanWaitTimeoutSeconds = labelTimeout ?? defaultTimeout,
@@ -507,12 +539,13 @@ public static class DesktopCyclePolicy
                          + "Change only what this part needs and keep the other parts' work intact.\n\n";
             var childIssue = new IssueContext
             {
-                Title = Truncate($"Part {k}/{s.FanOutWidth}: {issue.Title}", 256),
-                Summary = Truncate(prefix + issue.Summary, 4_000),
+                Title = Truncate(DesktopRequest.Titled($"Part {k}/{s.FanOutWidth}", issue), 256),
+                Summary = Truncate(prefix + DesktopRequest.TextOf(issue), 4_000),
                 Labels = issue.Labels.Where(l => FanOutWidthFor(new[] { l }, s.FanOutLabels, DefaultFanOutWidth) == 0).ToList(),
                 Language = issue.Language,
                 Assumptions = issue.Assumptions,
                 OriginalRequest = CutOff(issue, prefix),
+                CommitSentBack = s.SentBackActions?.Contains("commit") == true,
             };
             return new DesktopChildRequest(ChildWorkflowId, ChildRoleOf(ChildWorkflowId), BrainCellWire.Serialize(childIssue));
         }).ToList();
@@ -530,38 +563,70 @@ public static class DesktopCyclePolicy
     private static List<DesktopChildRequest> CodingRequests(DesktopCycleState s, IssueContext issue)
     {
         var labels = issue.Labels.Where(l => FanOutWidthFor(new[] { l }, s.FanOutLabels, DefaultFanOutWidth) == 0).ToList();
-        DesktopChildRequest Request(string title, string prefix, bool revision = false)
+        DesktopChildRequest Request(string title, string prefix, bool revision = false, List<string>? personSaid = null, bool crowded = false)
             => new(DesktopCodingPolicy.WorkflowId, ChildRoleOf(DesktopCodingPolicy.WorkflowId), BrainCellWire.Serialize(new IssueContext
             {
                 Title = Truncate(title, 256),
-                Summary = Truncate(prefix + issue.Summary, 4_000),
+                // The person's words take room in every brief, so a request that is there whole is not also there cut off.
+                Summary = personSaid is not null && CutOff(issue, prefix) is not null ? prefix + "The request is below, as the original request."
+                    : Truncate(prefix + DesktopRequest.TextOf(issue), MaxSummaryChars),
                 Labels = revision ? labels.Append(DesktopCodingPolicy.RevisionLabel).ToList() : labels,
                 Language = issue.Language,
                 Assumptions = issue.Assumptions,
-                OriginalRequest = CutOff(issue, prefix),
+                OriginalRequest = crowded && !string.IsNullOrWhiteSpace(issue.Summary) ? issue.Summary : CutOff(issue, prefix),
+                PersonSaid = personSaid,
+                CommitSentBack = s.SentBackActions?.Contains("commit") == true,
             }));
 
-        if (s.FannedOut || s.IsRevision)
-        {
-            var notes = string.IsNullOrWhiteSpace(s.LastNotes) ? string.Empty : $"\n\n{(s.LastNotesBy is null ? "Findings to address" : $"Answer from the {DesktopAuthors.Name(s.LastNotesBy)}")}:\n\n> " + s.LastNotes.Replace("\n", "\n> ");
+        if ((s.FannedOut || s.IsRevision) && PersonsWords(s) is { } words)
             return new List<DesktopChildRequest>
             {
-                Request($"Revise: {issue.Title}",
-                    "The previous change was not accepted. Fix every finding below, with tests where the finding changes behaviour, and change nothing else."
-                    + notes + "\n\n", revision: true),
+                Request(DesktopRequest.Titled("Revise", issue),
+                    "The previous change was not accepted. Do what the person wrote, with tests where it changes behaviour, and change nothing else."
+                    + (words.Gaps ? " " + AcceptGapsToo : string.Empty) + "\n"
+                    + DesktopLoopSettle.DirectionSection(s.LoopDirection, s.LoopDirectionBy, words.Text) + "\n", revision: true, personSaid: EarlierWords(s).Append(words.Text).ToList()),
+            };
+        if (s.FannedOut || s.IsRevision)
+        {
+            // The direction comes first: what has no room at the end is a step's text, and says so. The request then stands by itself.
+            var crowded = false;
+            var intro = "The previous change was not accepted. Fix every finding below, with tests where the finding changes behaviour, and change nothing else.\n"
+                        + DesktopLoopSettle.DirectionSection(s.LoopDirection, s.LoopDirectionBy, notes: null);
+            if (!string.IsNullOrWhiteSpace(s.LastNotes))
+            {
+                intro += $"\n{(s.LastNotesBy is null ? "Findings to address" : $"Answer from the {DesktopAuthors.Name(s.LastNotesBy)}")}:\n\n";
+                var quote = DesktopAuthors.QuoteIn(s.LastNotes, MaxSummaryChars - WireText.Length(intro) - 2);
+                crowded = quote != DesktopAuthors.Quote(s.LastNotes);
+                intro += quote;
+            }
+            return new List<DesktopChildRequest>
+            {
+                Request(DesktopRequest.Titled("Revise", issue), intro + "\n\n", revision: true, crowded: crowded),
             };
         }
         if (s.FanOutWidth == 0)
-            return new List<DesktopChildRequest> { Request(issue.Title, string.Empty) };
+            return new List<DesktopChildRequest> { Request(DesktopRequest.TitleOf(issue), string.Empty) };
         return Enumerable.Range(1, s.FanOutWidth).Select(k => Request(
-            $"Part {k}/{s.FanOutWidth}: {issue.Title}",
+            DesktopRequest.Titled($"Part {k}/{s.FanOutWidth}", issue),
             $"Implement part {k} of {s.FanOutWidth} of the accepted plan for this issue. "
             + "Change only what this part needs and keep the other parts' work intact.\n\n")).ToList();
     }
 
+    /// <summary>What the person wrote about the previous result, whole, and whether the acceptance check found gaps besides; null when the notes are not theirs.</summary>
+    private static (string Text, bool Gaps)? PersonsWords(DesktopCycleState s)
+        => s.LastNotesBy != DesktopLoopSettle.ByPerson || string.IsNullOrWhiteSpace(s.LastNotes) ? null
+            : (s.GapsBesideWords ? s.LastNotes[..^GapNoteAfterWords.Length] : s.LastNotes, s.GapsBesideWords);
+
+    /// <summary>What the person wrote before that, shortened, as kept for the briefs. A direction that still holds is there whole.</summary>
+    private static IEnumerable<string> EarlierWords(DesktopCycleState s)
+        => s.Said.Where(w => w is { By: DesktopLoopSettle.ByPerson, Text: not null }).SkipLast(1)
+            .Where(w => w.Text != DesktopAuthors.Kept(s.LoopDirection)).TakeLast(3).Select(w => w.Text!);
+
     /// <summary>The request, when a child's instructions leave no room for all of it in its summary. The reviewers there need it whole.</summary>
     private static string? CutOff(IssueContext issue, string prefix)
-        => prefix.Length + issue.Summary.Length > 4_000 ? issue.Summary : null;
+        => WireText.Length(prefix) + WireText.Length(DesktopRequest.TextOf(issue)) > MaxSummaryChars ? DesktopRequest.TextOf(issue) : null;
+
+    private const int MaxSummaryChars = 4_000;
 
     /// <summary>The wire <c>InternalStep</c> JSON for the current stage (null for fan-out / wait / terminal).</summary>
     public static string? StepJsonFor(DesktopCycleState s)
@@ -735,8 +800,11 @@ public static class DesktopCyclePolicy
     {
         if (s.IsTerminal) return s;
         if (abortedByPerson)
-            return Terminal(s with { Steps = s.Steps + 1, PendingWait = null }, Escalate, "user_aborted",
-                $"Escalation at stage '{s.Stage}' ended with choice 'abort'.");
+            // The parent would ask the same question again.
+            return s.IsChild
+                ? Terminal(s with { Steps = s.Steps + 1, PendingWait = null }, Halt, "cancelled", $"The person stopped this part at its {s.Stage} stage.")
+                : Terminal(s with { Steps = s.Steps + 1, PendingWait = null }, Escalate, "user_aborted",
+                    $"Escalation at stage '{s.Stage}' ended with choice 'abort'.");
         if (s.Stage == FileIssue && s.Filing is { } filing)
             return AfterFiling(s with { Steps = s.Steps + 1, PendingWait = null, LastNotes = null, LastNotesBy = null }, filing, outcome, receiptJson);
         var wasFanOut = IsFanOutStage(s);
@@ -750,10 +818,12 @@ public static class DesktopCyclePolicy
                 return AdvanceResult(s, WaitForDesktopStepActivity.OutcomeNeedsRevision, receiptJson, null);
         }
         // The cell never holds acceptance gap text: the next brief points at the local file, but
-        // only when the client judged something (gaps, or counts). A receipt without counts judged
-        // nothing, so there is no gap file to point at.
+        // only when the client found gaps. A receipt without counts judged nothing, and one where
+        // every criterion is met has none, so there is no gap file to point at.
         var notes = s.Stage == Accept
-            ? (outcome == WaitForDesktopStepActivity.OutcomeNeedsRevision || AcceptanceCountsOf(receiptJson) is not null
+            ? (outcome == WaitForDesktopStepActivity.OutcomeNeedsRevision
+               || (outcome != WaitForDesktopStepActivity.OutcomeSucceeded && AcceptanceCountsOf(receiptJson) is { } judged
+                   && (judged.Unmet > 0 || judged.Untested > 0 || judged.Met < judged.Criteria))
                 ? AcceptGapNote
                 : null)
             : NotesOf(receiptJson);
@@ -762,6 +832,7 @@ public static class DesktopCyclePolicy
             Steps = s.Steps + 1,
             LastNotes = notes,
             LastNotesBy = null,
+            GapsBesideWords = false,
             IssueJson = DesktopAssumptions.Add(s.IssueJson, s.Stage == Accept ? null : receiptJson, childResultsJson),
             // The answered stage succeeded: its answered result is no longer remembered.
             AnsweredResultCode = outcome == WaitForDesktopStepActivity.OutcomeSucceeded
@@ -793,6 +864,11 @@ public static class DesktopCyclePolicy
 
         if (wasFanOut)
         {
+            next = next with
+            {
+                SentBackActions = CommitSentBackAfter(s.SentBackActions?.Contains("commit") == true, childResultsJson)
+                    ? With(s.SentBackActions, "commit") : Without(s.SentBackActions, "commit"),
+            };
             if (outcome == WaitForDesktopStepActivity.OutcomeSucceeded)
                 return Passed(next, Implement) with { Stage = Verify };
             // Blocked at fan-in means a child was halted. "Cancel the run" there ends the issue, as the person's decision.
@@ -808,7 +884,9 @@ public static class DesktopCyclePolicy
             // design and throw away the stages it finished, so the person decides, with the reason.
             if (s.ProgressRules && ChildOf(childResultsJson, c => c is { Outcome: "escalated", ReasonCode: CommitDenied or CommitDeniedInChild }) is not null)
                 return DeniedCommitWait(next);
-            if (ChildOf(childResultsJson, c => c.Outcome == "escalated" && !string.IsNullOrWhiteSpace(c.ReasonCode)) is { } escalated)
+            // One question for all of them: a part whose end only the person can settle comes first.
+            if ((ChildOf(childResultsJson, c => c is { Outcome: "escalated", NeedsPerson: true } && !string.IsNullOrWhiteSpace(c.ReasonCode))
+                 ?? ChildOf(childResultsJson, c => c.Outcome == "escalated" && !string.IsNullOrWhiteSpace(c.ReasonCode))) is { } escalated)
                 return PauseForChildEscalation(next, escalated);
             // Otherwise (every child completed, the parent's own receipt failed): implement again.
             return NotDone(s, next with { LastNotes = ChildNotCompletedNote }, "child_not_completed");
@@ -826,14 +904,15 @@ public static class DesktopCyclePolicy
                         kind: "plan_decision",
                         reasonCode: "plan_decision_required",
                         actionKey: null,
-                        question: $"Approve the plan for '{Truncate(issue.Title, 120)}'?",
+                        question: DesktopRequest.TitleOf(issue) is { Length: > 0 } title ? $"Approve the plan for '{Truncate(title, 120)}'?" : "Approve the plan?",
                         options: new[]
                         {
                             new DesktopWaitOption("approve", "Approve plan", ActionKey: WaitActions.AcceptPlan),
                             new DesktopWaitOption("revise", "Revise plan"),
                             new DesktopWaitOption("abort", "Abort run"),
                         },
-                        originalReason: "plan_rejected");
+                        originalReason: "plan_rejected",
+                        personOnly: s.PlanRefusedByPerson);
                 }
 
                 if (s.Stage == Sync && ChangedOf(receiptJson))
@@ -869,6 +948,25 @@ public static class DesktopCyclePolicy
                         : counted with { Stage = Verify };
                 }
 
+                // The commit is in, but the part that asked for it had stopped there: its later stages are still to come. Where parts
+                // do the coding, this stage commits by itself for no other reason: approved as it was, or after the change the person wanted first.
+                if (s is { Stage: Implement, DelegatesCoding: true } && (s.ApprovedActionKey == "commit" || s.Rework is not null))
+                    return next with { IsRevision = true, Rework = null, LastNotes = PartGoesOnNote, LastNotesBy = null };
+
+                if (s is { Stage: Accept, AcceptanceRefusedByPerson: true })
+                    return PauseForDecision(
+                        next,
+                        kind: "escalation",
+                        reasonCode: AcceptanceReview,
+                        actionKey: null,
+                        question: "You were asked about this work before, and it now passes final acceptance. Accept it, send it back, or stop?",
+                        // No action key anywhere: a client answers by itself only what names one.
+                        options: EscalationOptionsFor(Accept, canAccept: true).Select(o => o with { ActionKey = null }).ToList(),
+                        originalReason: AcceptanceReview,
+                        personOnly: true,
+                        purpose: WaitPurposes.Approval,
+                        timeoutSeconds: WaitForHumanResponseActivity.NoTimeout);
+
                 var skipsAccept = s.Stage == Review && !s.AcceptanceSupported;
                 var nextStage = skipsAccept
                     ? NextStageAfterSuccess(Accept, s.IsChild, s.IsAtLeastV2, s.LocalDeliveryOnly)
@@ -901,7 +999,7 @@ public static class DesktopCyclePolicy
                 }
                 if (s.IsChild && !s.ApprovalChanges)
                 {
-                    return Terminal(next, Escalate, "needs_approval_in_child",
+                    return Terminal(next, Escalate, NeedsApprovalInChild,
                         $"Subtask stage '{s.Stage}' requested approval for '{actionKey}'.");
                 }
 
@@ -1106,7 +1204,7 @@ public static class DesktopCyclePolicy
                 return OutOfAttempts(s, looped, trigger, loop.Rounds);
             var settle = DesktopReviewSettle.Begin(
                 (s.Settle?.Seq ?? 0) + 1, Review, DesktopReviewSettle.Orchestrator, issues, reviewers: 1, s.SettleExtraRounds, documentSha256: null)
-                with { Trigger = trigger };
+                with { Trigger = trigger, AfterPersonsDirection = s.LoopDirectionBy == DesktopLoopSettle.ByPerson };
             return looped with { Settle = settle, Stage = SettleOrchestrator, IsRevision = false };
         }
         var prefix = verdict == ReviewRoundVerdict.TryDifferent ? DesktopReviewProgress.DifferentApproachNote(loop) + " " : string.Empty;
@@ -1116,7 +1214,7 @@ public static class DesktopCyclePolicy
             Stage = Implement,
             LastNotes = Truncate(prefix + FixWholeClassNote
                                  + (string.IsNullOrWhiteSpace(s.LoopDirection) ? string.Empty : $" Keep to this direction from the {DesktopAuthors.Name(s.LoopDirectionBy)}: " + s.LoopDirection)
-                                 + (string.IsNullOrWhiteSpace(next.LastNotes) ? string.Empty : " " + next.LastNotes), 2_000),
+                                 + (string.IsNullOrWhiteSpace(next.LastNotes) ? string.Empty : " " + next.LastNotes), DesktopLoopSettle.MaxNoteChars(s.LoopDirection)),
         };
     }
 
@@ -1210,7 +1308,7 @@ public static class DesktopCyclePolicy
             LastNotes = Truncate(
                 $"The review loop was stuck. Direction from the {who}: {c.Direction}.{open} "
                 + (c.Replan ? "Write a new plan that follows it; keep the work that is already good." : FixWholeClassNote),
-                2_000),
+                DesktopLoopSettle.MaxNoteChars(c.Direction)),
         };
     }
 
@@ -1238,7 +1336,7 @@ public static class DesktopCyclePolicy
             ? $"{l.Rounds.ToString(CultureInfo.InvariantCulture)} review round(s); last result: {DesktopReviewProgress.Explain(l)}."
             : null;
         var filing = DesktopFileIssue.Plan(RootWorkflowId, ReviewLabel, d.Settle, d.Kind, d.When, d.By, d.SuggestedFix,
-            ParseIssue(s.IssueJson).Title, tried);
+            DesktopRequest.TitleOf(ParseIssue(s.IssueJson)), tried);
         // The client files the issue first, then the cycle goes on as if the review passed.
         return s.IsAtLeastV2 && s.FileIssueSupported
             ? deferred with { Filing = filing, AfterFilingStage = deferred.Stage, Stage = FileIssue }
@@ -1318,18 +1416,28 @@ public static class DesktopCyclePolicy
     /// without a recorded reason (an older stored result) keeps the old route: implement again.
     /// </summary>
     private static DesktopChildResult? ChildOf(string? childResultsJson, Func<DesktopChildResult, bool> which)
+        => ChildrenOf(childResultsJson).FirstOrDefault(which);
+
+    private static IReadOnlyList<DesktopChildResult> ChildrenOf(string? childResultsJson)
     {
-        if (string.IsNullOrWhiteSpace(childResultsJson)) return null;
+        if (string.IsNullOrWhiteSpace(childResultsJson)) return Array.Empty<DesktopChildResult>();
         try
         {
-            return JsonSerializer.Deserialize<List<DesktopChildResult>>(childResultsJson, DesktopStepMailbox.Json)?
-                .FirstOrDefault(which);
+            return JsonSerializer.Deserialize<List<DesktopChildResult>>(childResultsJson, DesktopStepMailbox.Json) ?? new();
         }
         catch (JsonException)
         {
-            return null;
+            return Array.Empty<DesktopChildResult>();
         }
     }
+
+    /// <summary>
+    /// Whether the next approval of the commit is the person's after the parts ended. A part starts with what its parent knew
+    /// (<paramref name="before"/>), so only when all of them completed without it has the person approved one since.
+    /// </summary>
+    internal static bool CommitSentBackAfter(bool before, string? childResultsJson)
+        => ChildrenOf(childResultsJson) is { Count: > 0 } children
+            ? children.Any(c => c.CommitSentBack) || (before && children.Any(c => c.Outcome != "completed")) : before;
 
     /// <summary>
     /// A v2 root whose child escalated: ask the person, quoting the child's reason and the stage it
@@ -1338,7 +1446,7 @@ public static class DesktopCyclePolicy
     private static DesktopCycleState PauseForChildEscalation(DesktopCycleState next, DesktopChildResult child)
     {
         var stage = string.IsNullOrWhiteSpace(child.StageId) ? "a" : $"its {child.StageId}";
-        var message = string.IsNullOrWhiteSpace(child.Message) ? string.Empty : $" \"{Truncate(child.Message.Trim(), 500)}\"";
+        var message = string.IsNullOrWhiteSpace(child.Message) ? string.Empty : $" \"{WireText.Shorten(child.Message.Trim(), 500)}\"";
         return PauseForDecision(
             next with { LastNotes = ChildNotCompletedNote },
             kind: "escalation",
@@ -1347,7 +1455,8 @@ public static class DesktopCyclePolicy
             question: $"A part of the work stopped at {stage} stage ({child.ReasonCode}).{message} "
                       + "Continue with your guidance, or stop?",
             options: EscalationOptionsFor(Implement),
-            originalReason: "child_not_completed");
+            originalReason: "child_not_completed",
+            personOnly: child.NeedsPerson);
     }
 
     public const string ChildNotCompletedNote =
@@ -1357,7 +1466,7 @@ public static class DesktopCyclePolicy
     private static string LastResult(string? notes)
         => string.IsNullOrWhiteSpace(notes) || notes == AcceptGapNote
             ? string.Empty
-            : $" Last result: \"{Truncate(notes.Trim(), 500)}\".";
+            : $" Last result: \"{WireText.Shorten(notes.Trim(), 500)}\".";
 
     // ── Where a human/auto response (or expiry) leads ───────────────────
 
@@ -1374,6 +1483,14 @@ public static class DesktopCyclePolicy
         string? answer,
         string by = DesktopLoopSettle.ByPerson)
     {
+        var next = Answered(s, timedOut, choice, answer, by);
+        var wait = AutomaticAnswers.StaysWith(s.PendingWait, next.PendingWait, sameStage: next.Stage == s.Stage, by);
+        return ReferenceEquals(wait, next.PendingWait) ? next : next with { PendingWait = wait };
+    }
+
+    private static DesktopCycleState Answered(
+        DesktopCycleState s, bool timedOut, string? choice, string? answer, string by)
+    {
         if (s.IsTerminal) return s;
         if (AutomaticAnswers.HandOver(s.PendingWait, timedOut, choice, by) is { } handed) return s with { PendingWait = handed };
         if (s.Stage == FileIssue && s.Filing is { } filing && DesktopFileIssue.IsApprovalWait(s.PendingWait))
@@ -1388,6 +1505,7 @@ public static class DesktopCyclePolicy
             PendingWait = null,
             LastNotes = NotesAfterAnswer(s, answer),
             LastNotesBy = string.IsNullOrWhiteSpace(answer) ? s.LastNotesBy : by,
+            GapsBesideWords = string.IsNullOrWhiteSpace(answer) ? s.GapsBesideWords : HasGapNote(s),
             Said = DesktopAuthors.Add(s.Said, $"answer at {s.Stage}", by, answer),
         };
 
@@ -1415,7 +1533,7 @@ public static class DesktopCyclePolicy
                 {
                     "approve" => cleared with
                     {
-                        ApprovedActionKey = wait.ActionKey, IsRevision = true, LastNotes = CommitAfterAll(answer), LastNotesBy = null,
+                        ApprovedActionKey = wait.ActionKey, SentBackActions = Without(s.SentBackActions, wait.ActionKey), IsRevision = true, LastNotes = CommitAfterAll(answer), LastNotesBy = null,
                     },
                     // The person changed the task: the counters start over, as after any answer.
                     "retry" => cleared with
@@ -1423,6 +1541,7 @@ public static class DesktopCyclePolicy
                         Attempts = new Dictionary<string, int>(),
                         Replanned = false,
                         HumanEscalations = s.HumanEscalations + 1,
+                        SentBackActions = With(s.SentBackActions, wait.ActionKey),
                         IsRevision = true,
                         AnsweredResultCode = null,
                         LastNotes = string.IsNullOrWhiteSpace(answer) ? CommitDeniedNote + DesktopLoopSettle.PersonsWordsAreLocal : cleared.LastNotes,
@@ -1440,6 +1559,7 @@ public static class DesktopCyclePolicy
                     "approve" => cleared with
                     {
                         ApprovedActionKey = wait.ActionKey ?? ActionKeyForStage(s.Stage) ?? s.Stage,
+                        SentBackActions = by == DesktopLoopSettle.ByPerson ? Without(s.SentBackActions, wait.ActionKey) : s.SentBackActions,
                         IsRevision = false,
                     },
                     "skip" when IsSkippableActionStage(s.Stage) => ApplyActionDeniedFallback(cleared),
@@ -1452,12 +1572,14 @@ public static class DesktopCyclePolicy
                     "approve" => cleared with
                     {
                         PlanApproved = true,
+                        PlanRefusedByPerson = false,
                         IsRevision = false,
                         Stage = Implement,
                     },
                     "revise" => cleared with
                     {
                         PlanApproved = false,
+                        PlanRefusedByPerson = s.PlanRefusedByPerson || by == DesktopLoopSettle.ByPerson,
                         IsRevision = true,
                         Stage = Plan,
                     },
@@ -1480,6 +1602,7 @@ public static class DesktopCyclePolicy
                         IsRevision = false, AnsweredResultCode = null, Stage = NextStageAfterSuccess(Accept, s.IsChild, s.IsAtLeastV2, s.LocalDeliveryOnly),
                         LocalDeliveryOnly = false,
                         Acceptance = AcceptanceAcceptedByPerson,
+                        AcceptanceRefusedByPerson = false,
                     };
                 // Only the person's retry starts the budgets over (#910); an automatic retry keeps the counts
                 // (while still remembering the answered result; the Orchestrator may answer the same result at most once).
@@ -1499,7 +1622,7 @@ public static class DesktopCyclePolicy
                     SameResultAutoAnswered = s.KeepCountsOnAutoRetry && by != DesktopLoopSettle.ByPerson ? remembered : null,
                 };
                 if (s.Stage == Accept && normalized == "revise")
-                    return answered with { Stage = Implement };
+                    return answered with { Stage = Implement, AcceptanceRefusedByPerson = s.AcceptanceRefusedByPerson || by == DesktopLoopSettle.ByPerson };
                 if (normalized == "retry")
                     return answered with
                     {
@@ -1528,10 +1651,18 @@ public static class DesktopCyclePolicy
     private static string? NotesAfterAnswer(DesktopCycleState s, string? answer)
     {
         if (string.IsNullOrWhiteSpace(answer)) return s.LastNotes;
-        if (s.Stage == Accept && s.LastNotes == AcceptGapNote)
-            return Truncate(answer.Trim(), 4_000 - AcceptGapNote.Length - 2) + "\n\n" + AcceptGapNote;
-        return Truncate(answer, 4_000);
+        if (HasGapNote(s))
+            return answer.Trim() + GapNoteAfterWords;
+        return s.Stage == Accept ? answer.Trim() : Truncate(answer, 4_000);
     }
+
+    /// <summary>The acceptance check's own note is there, and nobody's words.</summary>
+    private static bool HasGapNote(DesktopCycleState s) => s.Stage == Accept && s.LastNotesBy is null && s.LastNotes == AcceptGapNote;
+
+    private const string GapNoteAfterWords = "\n\n" + AcceptGapNote;
+
+    /// <summary>The reason code of the question about work that passes after the person sent it back.</summary>
+    public const string AcceptanceReview = "acceptance_review";
 
     /// <summary>The reason code on <c>acceptance.not_judged</c>.</summary>
     public const string AcceptanceNotJudgedReason = "client_cannot_report_acceptance";
@@ -1606,12 +1737,17 @@ public static class DesktopCyclePolicy
     public const string CommitDenied = "action_denied";
     private const string CommitDeniedInChild = "action_denied_in_child";
 
+    /// <summary>What the next coding part is told when the part before it stopped at a commit the person then let through.</summary>
+    private const string PartGoesOnNote =
+        "The part before this one stopped when its commit was denied. That work is now committed. Check what is there and finish what is still open, "
+        + "with its tests, verification and self-review. Keep what is done.";
+
     public const string CommitDeniedNote = "The commit was denied. The work is still there. ";
 
     /// <summary>The next brief when the person lets a denied commit through.</summary>
     public static string CommitAfterAll(string? answer)
         => "The person let the commit go in after all. The work is already there: commit it as it is, change nothing else, and report this step again in full."
-           + (string.IsNullOrWhiteSpace(answer) ? string.Empty : " They said: " + Truncate(answer.Trim(), 1_500));
+           + (string.IsNullOrWhiteSpace(answer) ? string.Empty : " They said: " + Truncate(answer.Trim(), DesktopAuthors.MaxAnswerChars(DesktopLoopSettle.ByPerson)));
 
     /// <summary>
     /// The question about a denied commit: nothing is thrown away, and only the person says what it means. It is an approval of
@@ -1622,7 +1758,7 @@ public static class DesktopCyclePolicy
     /// <param name="timeoutSeconds">How long it stays open.</param>
     /// <param name="approvalChanges">The run's client knows <see cref="ApprovalChanges.Choice"/>, which then says "change something" here too.</param>
     /// <param name="isPart">True when the run is part of an issue cycle, where <c>abort</c> ends the parent too.</param>
-    internal static PendingHumanWait DeniedCommit(string stage, int seq, int timeoutSeconds, bool approvalChanges = false, bool isPart = false) => new()
+    internal static PendingHumanWait DeniedCommit(string stage, int seq, int timeoutSeconds, bool approvalChanges = false, bool isPart = false) => new PendingHumanWait
     {
         WaitId = $"wait-{stage}-{seq}",
         Kind = "action_approval",
@@ -1638,8 +1774,7 @@ public static class DesktopCyclePolicy
         ActionKey = "commit",
         TimeoutSeconds = timeoutSeconds,
         OriginalReasonCode = CommitDenied,
-        PersonOnly = true,
-    };
+    }.ForThePerson();
 
     private static DesktopCycleState DeniedCommitWait(DesktopCycleState s)
         => s with { WaitSeq = s.WaitSeq + 1, PendingWait = DeniedCommit(s.Stage, s.WaitSeq + 1, s.HumanWaitTimeoutSeconds, s.ApprovalChanges, isPart: s.IsChild) };
@@ -1654,7 +1789,8 @@ public static class DesktopCyclePolicy
             // Only of the stage's own action is it clear which work goes back.
             options: s.ApprovalChanges && actionKey == ActionKeyForStage(s.Stage)
                 ? ApprovalChanges.With(ActionApprovalOptionsFor(s.Stage, actionKey)) : ActionApprovalOptionsFor(s.Stage, actionKey),
-            originalReason: "action_denied");
+            originalReason: "action_denied",
+            personOnly: s.SentBackActions?.Contains(actionKey) == true);
 
     /// <summary>
     /// The person wants a change before the action. A commit's stage does its work again; from a delivery the verified change goes
@@ -1667,6 +1803,7 @@ public static class DesktopCyclePolicy
         {
             PendingWait = null,
             Stage = s.Stage is Push or OpenPr or Merge ? Repair : s.Stage,
+            SentBackActions = With(s.SentBackActions, action),
             Rework = new ApprovalRework(wait.WaitId, s.Stage, action, wait.ReasonCode == CommitDenied) { Acceptance = s.Acceptance, DeliveredViaPr = s.DeliveredViaPr },
             Acceptance = null,
             DeliveredViaPr = false,
@@ -1684,6 +1821,12 @@ public static class DesktopCyclePolicy
             Said = DesktopAuthors.Add(s.Said, ApprovalChanges.SaidFor(action), DesktopLoopSettle.ByPerson),
         };
     }
+
+    private static IReadOnlyList<string>? With(IReadOnlyList<string>? actions, string? action)
+        => action is null ? actions : (actions ?? Array.Empty<string>()).Append(action).Distinct(StringComparer.Ordinal).ToList();
+
+    private static IReadOnlyList<string>? Without(IReadOnlyList<string>? actions, string? action)
+        => actions?.Where(a => a != action).ToList() is { Count: > 0 } left ? left : null;
 
     /// <summary>The work came back as it was: the person is told, and has the same approval in front of them again.</summary>
     private static DesktopCycleState AskUnchanged(DesktopCycleState s, ApprovalRework rework)
@@ -1745,36 +1888,36 @@ public static class DesktopCyclePolicy
         string originalReason,
         bool personOnly = false,
         bool? automaticRound = null,
-        bool handedOver = false)
+        bool handedOver = false,
+        string? purpose = null,
+        int? timeoutSeconds = null)
     {
         var seq = s.WaitSeq + 1;
-        return s with
-        {
-            WaitSeq = seq,
-            PendingWait = new PendingHumanWait
+        var wait = new PendingHumanWait
             {
                 WaitId = $"wait-{s.Stage}-{seq}",
                 Kind = kind,
                 // An escalation is one unless it offers to accept the finished work.
-                Purpose = kind is "action_approval" or "plan_decision" || options.Any(o => o.ActionKey == WaitActions.AcceptReview)
-                    ? WaitPurposes.Approval : WaitPurposes.TechnicalStop,
+                Purpose = purpose ?? (kind is "action_approval" or "plan_decision" || options.Any(o => o.ActionKey == WaitActions.AcceptReview)
+                    ? WaitPurposes.Approval : WaitPurposes.TechnicalStop),
                 ReasonCode = reasonCode,
                 Question = ShowsAssumptions(s.Stage, kind)
                     ? question + DesktopAssumptions.ChangesNote(ParseIssue(s.IssueJson).Assumptions, question.Length)
                     : question,
                 Options = options,
                 ActionKey = actionKey,
-                TimeoutSeconds = s.HumanWaitTimeoutSeconds,
+                TimeoutSeconds = timeoutSeconds ?? s.HumanWaitTimeoutSeconds,
                 OriginalReasonCode = originalReason,
-                PersonOnly = personOnly,
                 AutomaticRound = automaticRound,
                 HandedOver = handedOver,
-            },
-        };
+            };
+        return s with { WaitSeq = seq, PendingWait = personOnly ? wait.ForThePerson() : wait };
     }
 
     /// <summary>The terminal mailbox directive for a finished cycle.</summary>
-    public static DesktopStepDirective TerminalDirective(DesktopCycleState s) => s.Stage switch
+    public static DesktopStepDirective TerminalDirective(DesktopCycleState s) => EndOf(s) with { CommitSentBack = s.SentBackActions?.Contains("commit") == true };
+
+    private static DesktopStepDirective EndOf(DesktopCycleState s) => s.Stage switch
     {
         Complete => new DesktopStepDirective { Kind = DesktopDirectiveKinds.Complete, StageId = "done", AssumptionsJson = DesktopAssumptions.Json(ParseIssue(s.IssueJson).Assumptions) },
         NotDelivered => new DesktopStepDirective
@@ -1793,6 +1936,8 @@ public static class DesktopCyclePolicy
         {
             Kind = DesktopDirectiveKinds.Escalate, StageId = LastRealStage(s),
             ReasonCode = s.ReasonCode ?? "escalated", Message = s.Message ?? "escalated",
+            // The commit this part asks for is the person's, so the issue's question about it is too.
+            NeedsPerson = s.ReasonCode == NeedsApprovalInChild && s.SentBackActions?.Contains("commit") == true,
         },
     };
 
@@ -1832,6 +1977,8 @@ public static class DesktopCyclePolicy
 
     private const string BaseMoved = "base_moved";
 
+    private const string NeedsApprovalInChild = "needs_approval_in_child";
+
     private static DesktopCycleState Passed(DesktopCycleState s, params string[] keys)
         => !s.ProgressRules || !keys.Any(s.Attempts.ContainsKey) ? s
             : s with { Attempts = s.Attempts.Where(a => !keys.Contains(a.Key)).ToDictionary(a => a.Key, a => a.Value, StringComparer.Ordinal) };
@@ -1852,6 +1999,10 @@ public static class DesktopCyclePolicy
     /// <summary>The note the cell keeps after an acceptance step: a pointer, never the gaps.</summary>
     public const string AcceptGapNote =
         "Final acceptance found gaps. Fix every gap listed in the run folder's acceptance.json, with tests, and change nothing else.";
+
+    /// <summary>As above, next to what the person wrote.</summary>
+    private const string AcceptGapsToo =
+        "Final acceptance also found gaps, listed in the run folder's acceptance.json. Fix those too, with tests.";
 
     private static IReadOnlyList<DesktopWaitOption> EscalationOptionsFor(string stage, bool canAccept = false)
     {
@@ -1957,31 +2108,46 @@ public static class DesktopCyclePolicy
     private static string Brief(DesktopCycleState s, IssueContext issue, string goal, int attempt)
     {
         var (stage, lastNotes, approvedActionKey) = (s.Stage, s.LastNotes, s.ApprovedActionKey);
-        var sb = new StringBuilder();
+        var sb = new BriefText();
         sb.Append("# ").Append(char.ToUpperInvariant(stage[0])).Append(stage[1..]).Append("\n\n");
         sb.Append(goal).Append("\n\n");
         if (stage == Review && DesktopChecksAbsent.ReviewNote(s.ChecksAbsent) is { } absentNote)
             sb.Append(absentNote).Append("\n\n");
         if (!string.IsNullOrWhiteSpace(approvedActionKey))
             sb.Append("Approval granted for action `").Append(approvedActionKey).Append("`. Proceed with execution.\n\n");
-        sb.Append("## Issue\n\n**").Append(Truncate(issue.Title, 256)).Append("**\n\n");
-        if (!string.IsNullOrWhiteSpace(issue.Summary)) sb.Append(Truncate(issue.Summary, 4_000)).Append("\n\n");
+        sb.Append("## Issue\n\n").Append(DesktopRequest.Section(issue));
         if (issue.Labels.Count > 0) sb.Append("Labels: ").Append(string.Join(", ", issue.Labels.Take(16))).Append('\n');
         if (!string.IsNullOrWhiteSpace(issue.Language)) sb.Append("Language: ").Append(issue.Language).Append('\n');
         if (issue.OriginalRequest is { } request) sb.Append("\n## Original request\n\n").Append(Truncate(request, 4_000)).Append('\n');
-        sb.Append(DesktopAuthors.Section(s.Said)).Append(DesktopAssumptions.Section(issue.Assumptions));
+        sb.Append(DesktopAuthors.Section(s.Said));
+        sb.AppendAssumptions(issue.Assumptions);
+        if (stage is Plan or Implement or Repair)
+            sb.Append(DesktopLoopSettle.DirectionSection(s.LoopDirection, s.LoopDirectionBy, lastNotes));
+        else if (stage == Review && DesktopLoopSettle.DirectionForReview(s.LoopDirection, s.LoopDirectionBy) is { Length: > 0 } direction)
+            sb.Append("\n## Direction for this work\n\n").Append(direction.Trim()).Append('\n');
         if (attempt > 0)
         {
             sb.Append("\n## Revision ").Append(attempt.ToString(CultureInfo.InvariantCulture)).Append("\n\n");
             sb.Append("The previous attempt was not accepted. Address the findings before anything else.\n");
-            if (!string.IsNullOrWhiteSpace(lastNotes)) sb.Append(s.LastNotesBy is { } by ? $"\nAnswer from the {DesktopAuthors.Name(by)}:\n\n> " : "\nPrevious notes:\n\n> ").Append(lastNotes.Replace("\n", "\n> ")).Append('\n');
+            if (PersonsWords(s) is { } words)
+                sb.Append("\nAnswer from the person:\n\n").Append(DesktopAuthors.Quote(words.Text)).Append('\n').Append(words.Gaps ? "\n" + AcceptGapsToo + "\n" : string.Empty);
+            else if (!string.IsNullOrWhiteSpace(lastNotes))
+            {
+                sb.Append(s.LastNotesBy is { } by ? $"\nAnswer from the {DesktopAuthors.Name(by)}:\n\n" : "\nPrevious notes:\n\n");
+                (HoldsPersonsWords(s) ? sb.Append(DesktopAuthors.Quote(lastNotes)) : sb.AppendNotes(lastNotes)).Append('\n');
+            }
         }
         else if (!string.IsNullOrWhiteSpace(lastNotes) && !string.IsNullOrWhiteSpace(approvedActionKey))
         {
-            sb.Append("\nDecision notes:\n\n> ").Append(lastNotes.Replace("\n", "\n> ")).Append('\n');
+            sb.Append("\nDecision notes:\n\n").Append(DesktopAuthors.Quote(lastNotes)).Append('\n');
         }
         return sb.ToString();
     }
 
-    internal static string Truncate(string s, int max) => s.Length <= max ? s : s[..max];
+    /// <summary>The notes are, or have in them, what the person wrote: a commit let through and a direction quote it.</summary>
+    private static bool HoldsPersonsWords(DesktopCycleState s)
+        => s.ApprovedActionKey is not null
+           || (s.LoopDirectionBy == DesktopLoopSettle.ByPerson && s.LoopDirection is { } words && s.LastNotes!.Contains(words, StringComparison.Ordinal));
+
+    internal static string Truncate(string s, int max) => WireText.Cut(s, max);
 }

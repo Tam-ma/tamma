@@ -56,7 +56,14 @@ public static class ApprovalChanges
         "The person approved the commit. The work is already there: commit it as it is, change nothing else, and report this step again in full.";
 
     /// <summary>The approval of a commit, in a run that can change something first.</summary>
-    public static PendingHumanWait CommitApproval(string stage, int seq, int timeoutSeconds) => new()
+    /// <param name="stage">The stage whose commit it is.</param>
+    /// <param name="seq">The wait's number in the run.</param>
+    /// <param name="timeoutSeconds">How long it stays open.</param>
+    /// <param name="sentBack">The person wanted a change before: this one is theirs to approve.</param>
+    public static PendingHumanWait CommitApproval(string stage, int seq, int timeoutSeconds, bool sentBack = false)
+        => CommitApproval(stage, seq, timeoutSeconds) is var wait && sentBack ? wait.ForThePerson() : wait;
+
+    private static PendingHumanWait CommitApproval(string stage, int seq, int timeoutSeconds) => new()
     {
         WaitId = $"wait-{stage}-{seq}",
         Kind = "action_approval",

@@ -75,7 +75,7 @@ public class DesktopReviewProgressOtherFlowsTests
         var handed = D.ApplyHumanResponse(asked, false, choice, null, DesktopLoopSettle.ByOrchestrator);
         (handed.IsTerminal, handed.DeferredAs, handed.PendingWait!.WaitId, handed.PendingWait.HandedOver)
             .Should().Be((false, null, asked.PendingWait.WaitId, true));
-        handed.Should().BeEquivalentTo(asked with { PendingWait = asked.PendingWait with { PersonOnly = true, HandedOver = true } });
+        handed.Should().BeEquivalentTo(asked with { PendingWait = asked.PendingWait.ForThePerson() with { HandedOver = true } });
 
         var done = D.ApplyHumanResponse(handed, false, choice, null);
         done.DeferredAs.Should().NotBeNull();
@@ -101,6 +101,18 @@ public class DesktopReviewProgressOtherFlowsTests
         s.Stage.Should().Be(D.Fix);
         s.Settle!.ResolvedBy.Should().Be(DesktopLoopSettle.ByPerson);
         D.StepFor(s).Brief.Should().Contain("Use a using block.");
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void Debug_the_next_review_is_told_the_direction(bool persons)
+    {
+        const string direction = "Leave the pool as it is.";
+        var s = DebugDecide(StuckDebug(), persons ? "person" : "revise", Assess("leak", "wrong_results", "common", "major"), direction: persons ? null : direction);
+        s = persons ? D.ApplyHumanResponse(s, false, "retry", direction) : D.ApplyHumanResponse(s, false, "approve", null);
+        s = D.Advance(D.Advance(s, Ok, Fix('8')), Ok, DesktopDebugPolicyTests.VerifyReceipt());
+        s.Stage.Should().Be(D.Review);
+        D.StepFor(s).Brief.Should().Contain(DesktopLoopSettle.DirectionForReview(direction, persons ? DesktopLoopSettle.ByPerson : DesktopLoopSettle.ByOrchestrator).Trim());
     }
 
     [Test]
@@ -393,6 +405,26 @@ public class DesktopReviewProgressOtherFlowsTests
             if (s.Stage != D.Fix) break;
             s = D.Advance(s, Ok, Fix((char)('1' + i)));
         }
+        return s;
+    }
+
+    /// <summary>After a direction: new fixes, and the same finding until the loop is stuck again.</summary>
+    internal static DesktopDebugState SameFindingAgain(DesktopDebugState s)
+    {
+        for (var i = 0; i < 4 && s.Stage == D.Fix; i++)
+        {
+            s = D.Advance(s, Ok, Fix((char)('4' + i)));
+            s = D.Advance(s, Ok, DesktopDebugPolicyTests.VerifyReceipt());
+            s = D.Advance(s, Ok, Review(("leak", "major", "plan")));
+        }
+        return s;
+    }
+
+    /// <inheritdoc cref="SameFindingAgain(DesktopDebugState)"/>
+    internal static DesktopCycleState SameFindingAgain(DesktopCycleState s)
+    {
+        for (var i = 0; i < 4 && s.Stage == C.Implement; i++)
+            s = C.Advance(s with { Stage = C.Review }, W.OutcomeNeedsRevision, CycleReview(("ac1", "major", "acceptance")));
         return s;
     }
 

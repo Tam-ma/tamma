@@ -42,7 +42,24 @@ public static class AutomaticAnswers
                || (by == DesktopLoopSettle.ByOrchestrator && wait.PersonOnly && !wait.HandedOver)
                || (by != DesktopLoopSettle.ByPerson && !wait.HandedOver && PersonsChoice(wait, choice))
                || (by == DesktopLoopSettle.ByUnknown && wait.PersonOnly && !wait.HandedOver && !IsStopChoice(choice) && !IsEscalate(choice)))
-            ? wait with { PersonOnly = true, HandedOver = true } : null;
+            ? wait.ForThePerson() with { HandedOver = true } : null;
+
+    /// <summary>
+    /// Whose the question is that comes straight after an answer at the same stage: the answer could not be used, so it is the same
+    /// question again. It was the person's already, or somebody other than the Orchestrator answered it: then it is the person's, and
+    /// nobody takes the decision they were making. Every flow's answers go through here, so no place that asks again has to know it.
+    /// </summary>
+    /// <param name="again">The question the run asks now; null when it goes on.</param>
+    /// <param name="sameStage">False when the answer was used and this is another question.</param>
+    public static PendingHumanWait? StaysWith(PendingHumanWait? asked, PendingHumanWait? again, bool sameStage, string by)
+        => asked is null || again is null || !sameStage || (by == DesktopLoopSettle.ByOrchestrator && !asked.PersonOnly && !asked.HandedOver)
+            ? again
+            : again.ForThePerson() with
+            {
+                // An automatic answer to a question that is the person's anyway changes nothing about it.
+                HandedOver = again.HandedOver || asked.HandedOver || by != DesktopLoopSettle.ByOrchestrator,
+                Options = again.Options.Select(o => o.ActionKey is null && !o.Orchestrator ? o : o with { ActionKey = null, Orchestrator = false }).ToList(),
+            };
 
     /// <summary>
     /// A choice that needs an answer naming the person, for every client: being done with open findings in a
@@ -71,7 +88,7 @@ public static class AutomaticAnswers
         => !context.WorkflowExecutionContext.Properties.TryGetValue(DesktopStepMailbox.KeepCountsOnAutoRetryProperty, out var raw)
            || DesktopStepMailbox.ExtractString(raw) != "false";
 
-    private static bool IsEscalate(string? choice) => string.Equals(choice?.Trim(), Escalate, StringComparison.OrdinalIgnoreCase);
+    internal static bool IsEscalate(string? choice) => string.Equals(choice?.Trim(), Escalate, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>True when <paramref name="by"/> may pick <paramref name="choice"/>. A missing author is not a person.</summary>
     public static bool Allows(IEnumerable<DesktopWaitOption>? options, AnsweredBy? by, string choice)
@@ -106,7 +123,7 @@ public static class AutomaticAnswers
                 (DesktopRequirementsPolicy.ReasonQuestions, DesktopRequirementsPolicy.ChoiceAnswer) => true,
                 (DesktopRequirementsPolicy.ReasonUnsettled, DesktopRequirementsPolicy.ChoiceAnswer) => roundLeft,
                 ("requirements_review", DesktopRequirementsPolicy.ChoiceChange) => roundLeft,
-                ("requirements_review", DesktopRequirementsPolicy.ChoiceApprove) => !MayChangeExisting(wait, assumptions),
+                ("requirements_review", DesktopRequirementsPolicy.ChoiceApprove) => wait.ActionKey is not null && !MayChangeExisting(wait, assumptions),
                 _ => false,
             },
             // More work within the limits only. Every other retry starts the attempts over, which is the person's.

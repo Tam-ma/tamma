@@ -253,7 +253,7 @@ public class DesktopRequirementsBridgeTests
 
         var approve = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
         approve.StageId.Should().Be(P.Approve);
-        approve.ActionKey.Should().Be("doc.accept.acceptance_criteria");
+        approve.ActionKey.Should().BeNull("a person was needed and none has answered, so no automation level covers it");
         approve.Assumed.Should().BeTrue();
         approve.AssumptionReason.Should().Be("round_cap");
 

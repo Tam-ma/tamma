@@ -436,7 +436,8 @@ public static class CellPoolNames
 
 public sealed class IssueContext
 {
-    [JsonPropertyName("title")] public required string Title { get; init; }
+    /// <summary>Empty when the client keeps the request on the computer: then no brief, question or part title names it (<see cref="DesktopRequest"/>).</summary>
+    [JsonPropertyName("title")] public string Title { get; init; } = string.Empty;
     [JsonPropertyName("summary")] public string Summary { get; init; } = string.Empty;
     [JsonPropertyName("labels")] public List<string> Labels { get; init; } = new();
 
@@ -454,6 +455,16 @@ public sealed class IssueContext
     [JsonPropertyName("original_request")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? OriginalRequest { get; init; }
+
+    /// <summary>Set by the cell on a child run that follows a person's answer: their words, whole, the newest last. One a client sends is dropped.</summary>
+    [JsonPropertyName("person_said")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? PersonSaid { get; init; }
+
+    /// <summary>Set by the cell on a child run: the person sent the commit back and has not approved one since. One a client sends is dropped.</summary>
+    [JsonPropertyName("commit_sent_back")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CommitSentBack { get; init; }
 }
 
 public sealed class InternalCaller
@@ -1301,6 +1312,11 @@ public sealed class WorkflowCatalogResponse
 
     /// <summary>Sorted by id.</summary>
     [JsonPropertyName("workflows")] public required List<WorkflowCatalogEntry> Workflows { get; init; }
+
+    /// <summary>A start here needs no title, summary or original request: the client keeps them and adds them to the steps itself.</summary>
+    [JsonPropertyName("start_without_text")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool StartWithoutText { get; init; }
 }
 
 /// <summary>One flow a client may start. Nothing about its stages, briefs, limits or routes, nor why it is off.</summary>

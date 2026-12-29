@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, feat/wave-a, feat/engine-mvp, feat/deployment, release/engine-29]
   pull_request:
-    branches: [main, feat/wave-a]
+    branches: [main, feat/wave-a, release/engine-29]
 
 permissions:
   contents: read
@@ -437,6 +437,15 @@ jobs:
           path: |
             apps/tamma-elsa/tests/**/TestResults/**
           if-no-files-found: ignore
+
+      # Which tests ran, by name: a full run can be compared with the list of an earlier one.
+      - name: Upload the list of results
+        uses: actions/upload-artifact@v4
+        with:
+          name: dotnet-test-list-${{ matrix.slice }}
+          path: apps/tamma-elsa/tests/*/TestResults/*.trx
+          retention-days: 7
+          if-no-files-found: error
 
       # Merged by the coverage-report job. Uploaded even when tests fail so the
       # report still shows something (it is then marked partial).

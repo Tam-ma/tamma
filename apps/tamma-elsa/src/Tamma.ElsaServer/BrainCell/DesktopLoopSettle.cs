@@ -44,6 +44,35 @@ public static class DesktopLoopSettle
     /// <summary>This many automatic answers in a row that bring nothing new make the question the person's.</summary>
     public const int MaxEmptyAnswers = 2;
 
+    /// <summary>The most of a person's direction that every brief of the loop can carry.</summary>
+    public const int MaxPersonsDirectionChars = 1_000;
+
+    private const string DirectionGoesOn = " [cut here: the person wrote more]";
+
+    /// <summary>The person's own words; a longer text says that it was cut.</summary>
+    private static string? PersonsWords(string? answer)
+        => DesktopReviewSettle.Text(answer, int.MaxValue) is not { } words ? null
+            : WireText.Length(words) <= MaxPersonsDirectionChars ? words
+            : WireText.Cut(words, MaxPersonsDirectionChars - DirectionGoesOn.Length) + DirectionGoesOn;
+
+    /// <summary>The direction the loop carries on with, for the reviewer.</summary>
+    internal static string DirectionForReview(string? direction, string? by)
+        => string.IsNullOrWhiteSpace(direction)
+            ? string.Empty
+            : IsTammasSentence(direction)
+            ? $" The {DesktopAuthors.Name(by)} said to carry on. The work was told: {direction}."
+            : $" The work carries on under this direction from the {DesktopAuthors.Name(by)}; judge it by it (a finding it drops as out of scope does not block): \""
+              + direction + "\".";
+
+    /// <summary>The same for the steps that do the work; empty when <paramref name="notes"/> have all of it.</summary>
+    internal static string DirectionSection(string? direction, string? by, string? notes)
+        => string.IsNullOrWhiteSpace(direction) || notes?.Contains(direction, StringComparison.Ordinal) == true
+            ? string.Empty
+            : $"\n## Direction for this work\n\nFrom the {DesktopAuthors.Name(by)}. Keep to it, except where the person wrote something newer.\n\n{DesktopAuthors.Quote(direction)}\n";
+
+    /// <summary>The longest note that carries <paramref name="direction"/>: it comes on top of what a note may hold.</summary>
+    public static int MaxNoteChars(string? direction) => 2_000 + (direction?.Length ?? 0);
+
     /// <summary>The direction for a person who gave none here: their words may be on their computer, where the next step runs. Tamma's words, not theirs.</summary>
     public const string PersonsWordsAreLocal =
         "Go on. If the person wrote something about it in the thread on this computer, follow that; otherwise try another way than before";
@@ -102,7 +131,7 @@ public static class DesktopLoopSettle
         if (string.IsNullOrWhiteSpace(answer))
             return (null, false);
         if (by == ByPerson)
-            return (DesktopReviewSettle.Text(answer), false);
+            return (PersonsWords(answer), false);
         if (IsDirectionDocument(answer) || string.Equals(answer, DirectionIsLocal, StringComparison.Ordinal))
             return (DirectionIsLocal, false);
         return (null, true);
@@ -122,59 +151,82 @@ public static class DesktopLoopSettle
     /// </summary>
     public static PendingHumanWait WaitFor(ReviewSettle settle, string stage, int seq, int timeoutSeconds, string stopMessage, string? tried, string prefix, bool isPart = false)
     {
-        var loop = settle.Loop;
-        var open = settle.Issues is null
-            ? " The review gave no finding ids."
-            : " Open findings: " + (settle.Issues.Count == 0 ? "none" : string.Join(", ", settle.Issues.Select(i => $"{i.Id} ({i.Severity}, {i.Category})"))) + ".";
-        var risk = loop?.Assessment is { Count: > 0 } assessed
-            ? " Risk: " + string.Join("; ", assessed.Select(DesktopFindingRisk.Describe))
-              + $". Recommended: {OptionLabel(loop.Recommended)}, {loop.RecommendedWhen ?? DesktopFindingRisk.WhenBacklog}."
-            : " The findings were not rated.";
-        var rationale = string.IsNullOrWhiteSpace(loop?.Rationale) ? string.Empty : $" The Orchestrator's reason: \"{loop!.Rationale}\".";
-        var question = prefix + stopMessage + open + risk + (tried ?? string.Empty);
+        var question = About(settle, stopMessage, tried, prefix);
         var id = $"wait-{stage}-{seq.ToString(CultureInfo.InvariantCulture)}";
 
-        if (settle.Decision == DesktopReviewSettle.Person)
-            return new PendingHumanWait
+        if (settle.Decision != DesktopReviewSettle.Person)
+        {
+            var (whole, fits) = question.Must(ChoiceOf(settle)).Context(1, " The Orchestrator's reason: \"", settle.Loop?.Rationale, "\".").Build();
+            if (fits)
             {
-                WaitId = id,
-                Kind = "escalation",
-                Purpose = WaitPurposes.TechnicalStop,
-                ReasonCode = settle.Trigger,
-                Question = question + " " + WhyPerson(settle) + rationale
-                           + " Give the agents a direction, record it as a known issue, or defer it as tech debt?",
-                Options = PersonOptions(settle, isPart),
-                TimeoutSeconds = timeoutSeconds,
-                OriginalReasonCode = settle.Trigger,
-                AutomaticRound = HasAutomaticRound(settle),
-                PersonOnly = IsPersonOnly(settle),
-            };
+                var options = new List<DesktopWaitOption> { new(DesktopReviewSettle.ChoiceApprove, "Go with the Orchestrator's choice",
+                    ActionKey: settle.Decision != DesktopReviewSettle.Revise ? AcceptKeyOf(settle) : DesktopReviewSettle.ActionRevise) };
+                options.AddRange(PersonOptions(settle, isPart));
+                return Marked(new PendingHumanWait
+                {
+                    WaitId = id,
+                    Kind = "action_approval",
+                    Purpose = WaitPurposes.TechnicalStop,
+                    ReasonCode = DesktopReviewSettle.ReasonApproval,
+                    ActionKey = settle.ActionKey,
+                    Question = whole,
+                    Options = options,
+                    TimeoutSeconds = timeoutSeconds,
+                    OriginalReasonCode = settle.Trigger,
+                    AutomaticRound = HasAutomaticRound(settle),
+                }, IsPersonOnly(settle));
+            }
+            // Nobody can approve what they cannot read whole.
+            question = About(settle, stopMessage, tried, prefix);
+        }
 
-        var chose = settle.Decision == DesktopReviewSettle.Revise
-            ? $" The Orchestrator chose to {(loop?.Replan == true ? "re-plan" : "carry on")} with a direction: \"{loop?.Direction}\""
-            : $" The Orchestrator chose to {OptionLabel(loop?.DoneKind)} ({loop?.When})"
-              + (loop?.DoneKind == DesktopFindingRisk.TechDebt ? $", suggested fix: \"{loop.SuggestedFix}\"" : string.Empty);
-        var options = new List<DesktopWaitOption> { new(DesktopReviewSettle.ChoiceApprove, "Go with the Orchestrator's choice",
-            ActionKey: settle.Decision != DesktopReviewSettle.Revise ? AcceptKeyOf(settle) : IsPersonOnly(settle) ? null : DesktopReviewSettle.ActionRevise) };
-        options.AddRange(PersonOptions(settle, isPart));
-        return new PendingHumanWait
+        var unreadable = settle.Decision != DesktopReviewSettle.Person;
+        return Marked(new PendingHumanWait
         {
             WaitId = id,
-            Kind = "action_approval",
+            Kind = "escalation",
             Purpose = WaitPurposes.TechnicalStop,
-            ReasonCode = DesktopReviewSettle.ReasonApproval,
-            ActionKey = settle.ActionKey,
-            Question = question + chose + $" ({settle.ActionKey}, level {settle.Level?.ToString(CultureInfo.InvariantCulture)})." + rationale,
-            Options = options,
+            ReasonCode = settle.Trigger,
+            Question = question.Must(" " + (unreadable ? "The Orchestrator made a proposal that is too long to show here, so it is yours to say how to go on." : WhyPerson(settle)))
+                .Context(1, " The Orchestrator's reason: \"", unreadable ? null : settle.Loop?.Rationale, "\".")
+                .Must(" Give the agents a direction, record it as a known issue, or defer it as tech debt?").Build().Text,
+            Options = PersonOptions(settle, isPart),
             TimeoutSeconds = timeoutSeconds,
             OriginalReasonCode = settle.Trigger,
             AutomaticRound = HasAutomaticRound(settle),
-            PersonOnly = IsPersonOnly(settle),
-        };
+        }, unreadable || IsPersonOnly(settle));
     }
 
-    /// <summary>The Orchestrator had nothing new to say, so nothing here is for it any more.</summary>
-    private static bool IsPersonOnly(ReviewSettle settle) => settle.EmptyAnswers >= MaxEmptyAnswers;
+    private static PendingHumanWait Marked(PendingHumanWait wait, bool personOnly) => personOnly ? wait.ForThePerson() : wait;
+
+    /// <summary>What the loop stands at. The findings are the last to be shortened.</summary>
+    private static QuestionText About(ReviewSettle settle, string stopMessage, string? tried, string prefix)
+    {
+        var loop = settle.Loop;
+        var text = new QuestionText().Must(prefix + stopMessage);
+        text = settle.Issues is not { Count: > 0 } issues
+            ? text.Must(settle.Issues is null ? " The review gave no finding ids." : " Open findings: none.")
+            : text.List(4, " Open findings: ", issues.Select(i => $"{i.Id} ({i.Severity}, {i.Category})").ToList(), ", ", ".");
+        text = loop?.Assessment is { Count: > 0 } assessed
+            ? text.List(3, " Risk: ", assessed.Select(DesktopFindingRisk.Describe).ToList(), "; ", ".")
+                .Must($" Recommended: {OptionLabel(loop.Recommended)}, {loop.RecommendedWhen ?? DesktopFindingRisk.WhenBacklog}.")
+            : text.Must(" The findings were not rated.");
+        return text.Context(2, string.Empty, tried, string.Empty);
+    }
+
+    /// <summary>What the person is asked to approve, always whole, and why.</summary>
+    private static string ChoiceOf(ReviewSettle settle)
+    {
+        var loop = settle.Loop;
+        return (settle.Decision == DesktopReviewSettle.Revise
+                ? $" The Orchestrator chose to {(loop?.Replan == true ? "re-plan" : "carry on")} with a direction: \"{loop?.Direction}\""
+                : $" The Orchestrator chose to {OptionLabel(loop?.DoneKind)} ({loop?.When})"
+                  + (loop?.DoneKind == DesktopFindingRisk.TechDebt ? $", suggested fix: \"{loop.SuggestedFix}\"" : string.Empty))
+            + $" ({settle.ActionKey}, level {settle.Level?.ToString(CultureInfo.InvariantCulture)}).";
+    }
+
+    /// <summary>The Orchestrator had nothing new to say, or the loop was following the person's direction: nothing here is for it any more.</summary>
+    private static bool IsPersonOnly(ReviewSettle settle) => settle.AfterPersonsDirection || settle.EmptyAnswers >= MaxEmptyAnswers;
 
     /// <summary>The action of a round with a new direction; none when only the person may start it.</summary>
     private static string? DirectionKeyOf(ReviewSettle settle)
@@ -186,7 +238,7 @@ public static class DesktopLoopSettle
 
     /// <summary>One extra round for a stuck loop goes without the person. Past the round cap, after that round, and when the Orchestrator has no direction, it takes the person.</summary>
     private static bool HasAutomaticRound(ReviewSettle settle)
-        => settle.Trigger == DesktopReviewProgress.StuckReason && settle.ReviseAllowed && settle.EmptyAnswers < MaxEmptyAnswers;
+        => settle.Trigger == DesktopReviewProgress.StuckReason && settle.ReviseAllowed && !IsPersonOnly(settle);
 
     /// <summary>
     /// True when <paramref name="wait"/> is this loop settle's own wait (<see cref="WaitFor"/>), not
@@ -212,7 +264,7 @@ public static class DesktopLoopSettle
                 return outcome switch
                 {
                     SettleOutcome.Accept when updated.Loop?.DoneKind is { } kind
-                        => new LoopAnswer.Defer(updated, kind, updated.Loop.When ?? DesktopFindingRisk.WhenBacklog, ByOrchestrator, updated.Loop.SuggestedFix),
+                        => new LoopAnswer.Defer(updated, kind, updated.Loop.When ?? DesktopFindingRisk.WhenBacklog, ByOrchestrator, ShownFix(updated, wait)),
                     SettleOutcome.Revise when !string.IsNullOrWhiteSpace(updated.Loop?.Direction)
                         => new LoopAnswer.Continue(updated, updated.Loop!.Direction!, updated.Loop.Replan, ByOrchestrator),
                     SettleOutcome.AskAgain => new LoopAnswer.AskAgain(updated, string.Empty),
@@ -230,17 +282,21 @@ public static class DesktopLoopSettle
                     return new LoopAnswer.AskAgain(settle, "An automatic direction must use the direction document hash form. ");
                 return new LoopAnswer.AskAgain(settle with { EmptyAnswers = settle.EmptyAnswers + 1 }, "A direction needs text: write it as the answer. ");
             }
-            case ChoiceRetry when DesktopReviewSettle.Text(answer) is { } direction:
+            case ChoiceRetry when (by == ByPerson ? PersonsWords(answer) : DesktopReviewSettle.Text(answer)) is { } direction:
                 return new LoopAnswer.Continue(settle, direction, Replan: false, by);
             case ChoiceRetry when by == ByPerson:
                 return new LoopAnswer.Continue(settle, PersonsWordsAreLocal, Replan: false, by);
             case ChoiceRetry:
                 return new LoopAnswer.AskAgain(settle with { EmptyAnswers = settle.EmptyAnswers + 1 }, "A direction needs text: write it as the answer. ");
+            case ChoiceKnownIssue or ChoiceKnownIssueFixNext or ChoiceTechDebt or ChoiceTechDebtFixNext
+                when by == ByPerson && DesktopReviewSettle.Text(answer, int.MaxValue) is { } fix && WireText.Length(fix) > MaxPersonsDirectionChars:
+                return new LoopAnswer.AskAgain(settle, string.Create(CultureInfo.InvariantCulture,
+                    $"The suggested fix has {WireText.Length(fix):N0} characters and an issue takes {MaxPersonsDirectionChars:N0}: shorten it. Nothing was filed. "));
             case ChoiceKnownIssue or ChoiceKnownIssueFixNext or ChoiceTechDebt or ChoiceTechDebtFixNext:
                 return new LoopAnswer.Defer(settle,
                     c.StartsWith(DesktopFindingRisk.TechDebt, StringComparison.Ordinal) ? DesktopFindingRisk.TechDebt : DesktopFindingRisk.KnownIssue,
                     c.EndsWith(DesktopFindingRisk.WhenFixNext, StringComparison.Ordinal) ? DesktopFindingRisk.WhenFixNext : DesktopFindingRisk.WhenBacklog,
-                    by, DesktopReviewSettle.Text(answer) ?? settle.Loop?.SuggestedFix);
+                    by, (by == ByPerson ? PersonsWords(answer) : null) ?? ShownFix(settle, wait));
             case ChoiceAbort:
                 return new LoopAnswer.Cancel(settle with { ResolvedBy = by, Resolution = "cancel" });
             default:
@@ -252,6 +308,10 @@ public static class DesktopLoopSettle
                         : $"\"{DesktopReviewSettle.Text(c, 40)}\" is not one of the options. ");
         }
     }
+
+    /// <summary>The Orchestrator's fix, when this question showed it. One that nobody was shown goes nowhere, not into an issue either. Every deferral takes it from here.</summary>
+    private static string? ShownFix(ReviewSettle settle, PendingHumanWait wait)
+        => wait.Kind == "action_approval" && settle.Loop is { DoneKind: DesktopFindingRisk.TechDebt } loop ? loop.SuggestedFix : null;
 
     /// <summary>The settle as resolved by a direction.</summary>
     public static ReviewSettle Resolved(LoopAnswer.Continue c) => c.Settle with { ResolvedBy = c.By, Resolution = c.Replan ? "replan" : "direction" };

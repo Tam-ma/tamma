@@ -298,6 +298,23 @@ public class DesktopCellRetentionExecutionTests
     }
 
     [Test]
+    public async Task Sweep_KeepsAnOpenRunThatAnEarlierEngineStarted()
+    {
+        var early = await StartAsync("Started before");
+        using (var scope = _provider.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var instance = (await store.FindAsync(new WorkflowInstanceFilter { Id = early.ElsaInstanceId }))!;
+            instance.WorkflowState.Properties.Remove(ElsaBrainCellBridgeService.PropRunFormat).Should().BeTrue();
+            await store.SaveAsync(instance);
+        }
+        await BackdateAsync(early.ElsaInstanceId, TimeSpan.FromDays(10));
+
+        (await Sweep()).Should().Be(0);
+        (await InstanceExistsAsync(early.ElsaInstanceId)).Should().BeTrue();
+    }
+
+    [Test]
     public async Task Sweep_KeepsAFanOutRunWhileAChildIsRecent_ThenDeletesTheWholeRun()
     {
         var start = await StartAsync("Fan-out retention", labels: new() { "fanout:2" });
@@ -697,7 +714,7 @@ public class DesktopCellRetentionExecutionTests
                 Id = id, DefinitionId = definitionId, DefinitionVersionId = definitionId + ":1", DefinitionVersion = 1,
                 Properties = pool is null ? new Dictionary<string, object>() : new Dictionary<string, object>
                 {
-                    [ElsaBrainCellBridgeService.PropTenant] = "tenant-a", [ElsaBrainCellBridgeService.PropPool] = pool,
+                    [ElsaBrainCellBridgeService.PropTenant] = "tenant-a", [ElsaBrainCellBridgeService.PropPool] = pool, [ElsaBrainCellBridgeService.PropRunFormat] = ElsaBrainCellBridgeService.RunFormat,
                 },
             },
             CreatedAt = created,

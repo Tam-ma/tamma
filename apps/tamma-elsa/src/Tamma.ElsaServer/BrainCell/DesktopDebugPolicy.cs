@@ -41,6 +41,10 @@ public sealed record DesktopDebugState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool CommitApproved { get; init; }
 
+    /// <summary>The person wanted a change before the commit: the next approval of one is theirs, whether the work changed or not.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CommitSentBack { get; init; }
+
     public int Steps { get; init; }
 
     /// <summary>Failed or unreadable receipts per stage (not "could not reproduce").</summary>
@@ -481,9 +485,11 @@ public static partial class DesktopDebugPolicy
         bool approvalChanges = false,
         bool keepCountsOnAutoRetry = true,
         bool settleChoices = false,
-        bool markedAnswers = false)
+        bool markedAnswers = false,
+        bool commitSentBack = false)
         => new()
         {
+            CommitSentBack = commitSentBack,
             ApprovalChanges = approvalChanges && BrainCellProtocolVersion.IsAtLeastV2(BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V2)),
             MeasuredFailure = measuredFailureJson is null ? null : BrainCellWire.Deserialize<MeasuredFailure>(measuredFailureJson),
             Stage = Intake,
@@ -853,7 +859,7 @@ public static partial class DesktopDebugPolicy
                 + "For `done`, if the log statement or its run output is missing, report it as a finding with a stable id. "
                 + "For `not_applicable`, if the reason is wrong, report that as a finding with a stable id. "
                 + "Approve it, or list the changes it needs. "
-                + FixReviewRules + RecheckOnly(s) + DesktopAssumptions.CheckRule + DesktopAssumptions.RequestOnComputer,
+                + FixReviewRules + RecheckOnly(s) + DesktopLoopSettle.DirectionForReview(s.LoopDirection, s.LoopDirectionBy) + DesktopAssumptions.CheckRule + DesktopAssumptions.RequestOnComputer,
                 new List<string>
                 {
                     "the fix removes the documented cause",
@@ -890,7 +896,7 @@ public static partial class DesktopDebugPolicy
     private static string RecheckOnly(DesktopDebugState s)
         => s.ReviewLoop is not { SeenIds.Count: > 0 } loop
             ? string.Empty
-            : " This is a re-check. Re-check every earlier finding (" + string.Join(", ", loop.SeenIds)
+            : " This is a re-check. Re-check every earlier finding (" + DesktopReviewProgress.NewestIds(loop)
               + ") and keep their ids, and review everything the latest fix touched for the same kind of problem.";
 
     private static string ReproduceGoal(DesktopDebugState s)
@@ -968,7 +974,7 @@ public static partial class DesktopDebugPolicy
         {
             WaitSeq = s.WaitSeq + 1,
             PendingWait = denied ? DesktopCyclePolicy.DeniedCommit(Fix, s.WaitSeq + 1, s.WaitTimeoutSeconds, approvalChanges: true)
-                : ApprovalChanges.CommitApproval(Fix, s.WaitSeq + 1, s.WaitTimeoutSeconds),
+                : ApprovalChanges.CommitApproval(Fix, s.WaitSeq + 1, s.WaitTimeoutSeconds, s.CommitSentBack),
         };
 
     /// <summary>The answer to the approval of the fix's commit, or to the question about a denied one.</summary>
@@ -982,13 +988,14 @@ public static partial class DesktopDebugPolicy
             return cleared with
             {
                 CommitApproved = false,
+                CommitSentBack = true,
                 Rework = new ApprovalRework(wait.WaitId, Fix, "commit", denied),
                 Attempts = new Dictionary<string, int>(), FixRounds = 0, Rehypothesized = false, ReviewLoop = null,
                 SettleExtraRounds = new Dictionary<string, int>(),
                 LastResultCode = null, AnsweredResultCode = null, Rejection = Array.Empty<string>(),
                 Said = DesktopAuthors.Add(s.Said, ApprovalChanges.SaidFor("commit"), by),
             };
-        if (choice == "approve") return cleared with { CommitApproved = true };
+        if (choice == "approve") return cleared with { CommitApproved = true, CommitSentBack = s.CommitSentBack && by != DesktopLoopSettle.ByPerson };
         return denied ? Terminal(cleared, Escalate, DesktopCyclePolicy.CommitDenied, "The person stopped this work at the fix's commit.") : CommitWait(cleared, denied: true);
     }
 
@@ -1241,7 +1248,8 @@ public static partial class DesktopDebugPolicy
     {
         var used = s.SettleExtraRounds.TryGetValue(Review, out var u) ? u : 0;
         var settle = DesktopReviewSettle.Begin(
-            (s.Settle?.Seq ?? 0) + 1, Review, DesktopReviewSettle.Orchestrator, issues, reviewers: 1, used, s.Fix?.Sha256) with { Trigger = trigger };
+            (s.Settle?.Seq ?? 0) + 1, Review, DesktopReviewSettle.Orchestrator, issues, reviewers: 1, used, s.Fix?.Sha256)
+            with { Trigger = trigger, AfterPersonsDirection = s.LoopDirectionBy == DesktopLoopSettle.ByPerson };
         return Go(s with { Settle = settle }, SettleOrchestrator);
     }
 
@@ -1374,6 +1382,14 @@ public static partial class DesktopDebugPolicy
     public static DesktopDebugState ApplyHumanResponse(
         DesktopDebugState s, bool timedOut, string? choice, string? answer = null, string by = DesktopLoopSettle.ByPerson, bool keepCounters = false)
     {
+        var next = Answered(s, timedOut, choice, answer, by, keepCounters);
+        var wait = AutomaticAnswers.StaysWith(s.PendingWait, next.PendingWait, sameStage: next.Stage == s.Stage, by);
+        return ReferenceEquals(wait, next.PendingWait) ? next : next with { PendingWait = wait };
+    }
+
+    private static DesktopDebugState Answered(
+        DesktopDebugState s, bool timedOut, string? choice, string? answer, string by, bool keepCounters)
+    {
         if (s.IsTerminal) return s;
         // The wait after a settle without an answer is the person's.
         if (!timedOut && by != DesktopLoopSettle.ByPerson && IsPersonOnlySettleWait(s, s.PendingWait))
@@ -1452,7 +1468,9 @@ public static partial class DesktopDebugPolicy
 
     // ── Terminal directive ──────────────────────────────────────────────
 
-    public static DesktopStepDirective TerminalDirective(DesktopDebugState s) => s.Stage switch
+    public static DesktopStepDirective TerminalDirective(DesktopDebugState s) => EndOf(s) with { CommitSentBack = s.CommitSentBack };
+
+    private static DesktopStepDirective EndOf(DesktopDebugState s) => s.Stage switch
     {
         Complete => new DesktopStepDirective
         {
@@ -1585,28 +1603,23 @@ public static partial class DesktopDebugPolicy
         string? originalReason = null)
     {
         var seq = s.WaitSeq + 1;
-        return s with
+        var wait = new PendingHumanWait
         {
-            Stage = resumeAt,
-            WaitSeq = seq,
-            PendingWait = new PendingHumanWait
+            WaitId = $"wait-{resumeAt}-{seq}",
+            Kind = "escalation",
+            Purpose = WaitPurposes.TechnicalStop,
+            ReasonCode = reason,
+            Question = question,
+            Options = new[]
             {
-                WaitId = $"wait-{resumeAt}-{seq}",
-                Kind = "escalation",
-                Purpose = WaitPurposes.TechnicalStop,
-                ReasonCode = reason,
-                Question = question,
-                Options = new[]
-                {
-                    new DesktopWaitOption(ChoiceRetry, "Continue: I added what is needed on this computer"),
-                    new DesktopWaitOption(ChoiceStop, "Stop this work"),
-                },
-                TimeoutSeconds = s.WaitTimeoutSeconds,
-                OriginalReasonCode = originalReason ?? reason,
-                AutomaticRound = automaticRound ?? (reason == "blocked" ? !s.AutoRetriedStages.Contains(resumeAt) : null),
-                PersonOnly = personOnly,
+                new DesktopWaitOption(ChoiceRetry, "Continue: I added what is needed on this computer"),
+                new DesktopWaitOption(ChoiceStop, "Stop this work"),
             },
+            TimeoutSeconds = s.WaitTimeoutSeconds,
+            OriginalReasonCode = originalReason ?? reason,
+            AutomaticRound = automaticRound ?? (reason == "blocked" ? !s.AutoRetriedStages.Contains(resumeAt) : null),
         };
+        return s with { Stage = resumeAt, WaitSeq = seq, PendingWait = personOnly ? wait.ForThePerson() : wait };
     }
 
 
@@ -1736,14 +1749,7 @@ public static partial class DesktopDebugPolicy
                or DesktopReviewProgress.RoundCapReason;
 
     private static PendingHumanWait AsPersonOnlyWait(PendingHumanWait wait, bool handedOver = false)
-        => wait with
-        {
-            ActionKey = null,
-            AutomaticRound = false,
-            PersonOnly = true,
-            HandedOver = handedOver || wait.HandedOver,
-            Options = wait.Options.Select(o => o.ActionKey is null ? o : o with { ActionKey = null }).ToList(),
-        };
+        => wait.ForThePerson() with { HandedOver = handedOver || wait.HandedOver };
 
     private static DesktopDebugState AfterTally(DesktopDebugState s, ReviewSettle settle)
     {
@@ -1823,7 +1829,7 @@ public static partial class DesktopDebugPolicy
     private static string Brief(DesktopDebugState s, string goal)
     {
         var (role, action) = StagePrompts[s.Stage];
-        var sb = new StringBuilder();
+        var sb = new BriefText();
         sb.Append("# Debug: ").Append(s.Stage).Append("\n\n");
         sb.Append("Use the ").Append(role).Append(" `").Append(action).Append("` prompt on the bug report this run was started for. ");
         sb.Append(goal).Append('\n');
@@ -1843,7 +1849,7 @@ public static partial class DesktopDebugPolicy
                 ? $"\nThe fix for the last root cause kept being sent back ({string.Join(", ", s.Rejection)}). The cause may be wrong: look for another one."
                 : "\nThe independent reviewer did not accept the last root cause. Use the review on this computer.");
         if (!string.IsNullOrWhiteSpace(s.OriginalRequest)) sb.Append("\n\n## Original request\n\n").Append(DesktopCyclePolicy.Truncate(s.OriginalRequest, 4_000)).Append('\n');
-        sb.Append(DesktopAuthors.Section(s.Said)).Append(DesktopAssumptions.Section(s.Assumptions));
+        sb.Append(DesktopAuthors.Section(s.Said)).AppendAssumptions(s.Assumptions);
         if (s.IsRevision)
         {
             var attempt = s.Attempts.TryGetValue(s.Stage, out var a) ? a : 0;

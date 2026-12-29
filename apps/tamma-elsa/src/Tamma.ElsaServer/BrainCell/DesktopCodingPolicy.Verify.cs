@@ -26,7 +26,7 @@ public static partial class DesktopCodingPolicy
     {
         var ids = s.Attempts.Keys.Where(k => k.StartsWith(VerifyProblem, StringComparison.Ordinal) && !k.StartsWith(VerifyCheck, StringComparison.Ordinal))
             .Select(k => k[VerifyProblem.Length..]).ToList();
-        return ids.Count == 0 ? string.Empty : " Problems reported before in this run: " + string.Join(", ", ids) + ".";
+        return ids.Count == 0 ? string.Empty : " Problems reported before in this run: " + DesktopReviewProgress.NewestIds(ids) + ".";
     }
 
     /// <summary>
@@ -91,6 +91,32 @@ public static partial class DesktopCodingPolicy
         return fact is not null ? DebugHandoff(counted with { DebugFact = fact }) : counted with { Stage = Green, IsRevision = true };
     }
 
+    /// <summary>The tests pass, but they are not the accepted ones: back for repair. A named problem, so a green in between does not start its count over.</summary>
+    private static DesktopCodingState VerifiedWithOtherTests(DesktopCodingState s, DesktopCodingState next)
+    {
+        const string problem = VerifyProblem + "accepted_tests_changed";
+        const string result = $"{Verify}|{Green}|{problem}";
+        var attempts = new Dictionary<string, int>(s.Attempts);
+        foreach (var key in new[] { problem, VerifyRounds, Green }) attempts[key] = attempts.GetValueOrDefault(key) + 1;
+        var counted = next with
+        {
+            Attempts = attempts,
+            VerifyRerun = false,
+            LastNotes = TestsChangedNote,
+            LastNotesBy = null,
+            LastResultCode = result,
+            AnsweredResultCode = s.AnsweredResultCode == result ? result : null,
+        };
+        if (CanAsk(s) && s.AnsweredResultCode == result)
+            return AskWait(counted, Green, SameResultAfterAnswer,
+                $"The {Verify} stage came back the same right after your answer.{LastResult(counted)} What should Tamma do differently?", personOnly: true);
+        if (attempts[problem] < s.MaxGreenAttempts && attempts[VerifyRounds] < s.MaxReviewRounds)
+            return counted with { Stage = Green, IsRevision = true };
+        // How to go on when other tests than the accepted ones stay is the person's to say.
+        return AskOrHandUp(counted, Green, "retries_exhausted",
+            $"The change was verified with other tests than the accepted ones {attempts[problem].ToString(CultureInfo.InvariantCulture)} times, so it is out of attempts.", personOnly: true);
+    }
+
     /// <summary>
     /// The verification passed: what it and green counted is fixed. A problem with a name keeps its count, since one that
     /// comes back after a pass was not.
@@ -107,7 +133,7 @@ public static partial class DesktopCodingPolicy
         => s with { WaitSeq = s.WaitSeq + 1, PendingWait = DesktopCyclePolicy.DeniedCommit(s.Stage, s.WaitSeq + 1, s.WaitTimeoutSeconds, s.ApprovalChanges, isPart: s.IsChild) };
 
     private static DesktopCodingState ApproveCommitWait(DesktopCodingState s)
-        => s with { WaitSeq = s.WaitSeq + 1, PendingWait = ApprovalChanges.CommitApproval(s.Stage, s.WaitSeq + 1, s.WaitTimeoutSeconds) };
+        => s with { WaitSeq = s.WaitSeq + 1, PendingWait = ApprovalChanges.CommitApproval(s.Stage, s.WaitSeq + 1, s.WaitTimeoutSeconds, s.CommitSentBack) };
 
     private static bool CommitsAt(string stage) => stage is Red or Green or Refactor;
 
@@ -115,6 +141,7 @@ public static partial class DesktopCodingPolicy
     private static DesktopCodingState ChangeFirst(DesktopCodingState s, PendingHumanWait wait) => s with
     {
         PendingWait = null,
+        CommitSentBack = true,
         Rework = new ApprovalRework(wait.WaitId, s.Stage, "commit", wait.ReasonCode == DesktopCyclePolicy.CommitDenied),
         IsRevision = true,
         Attempts = new Dictionary<string, int>(),

@@ -371,7 +371,7 @@ public class DesktopRequirementsUntilAnsweredTests
     private static IEnumerable<string> Marked(DesktopRequirementsState s)
         => AutomaticAnswers.Mark(P.WorkflowId, new DesktopStepDirective
         {
-            Kind = DesktopDirectiveKinds.AwaitHuman, StageId = s.Stage, WaitReasonCode = s.PendingWait!.ReasonCode, Options = s.PendingWait.Options, Assumed = s.PendingWait.Assumed,
+            Kind = DesktopDirectiveKinds.AwaitHuman, StageId = s.Stage, WaitReasonCode = s.PendingWait!.ReasonCode, ActionKey = s.PendingWait.ActionKey, Options = s.PendingWait.Options, Assumed = s.PendingWait.Assumed,
         }, null, s.PendingWait.AutomaticRound == true, s.PendingWait.PersonOnly).Where(o => o.Orchestrator).Select(o => o.Id);
 
     private static string Verdict(string verdict) => Json(new RequirementsReceipt { Verdict = verdict });

@@ -158,7 +158,8 @@ public static class DesktopFileIssue
     private const int MaxRiskEntryChars = 300;
     private const int MaxTriedChars = 500;
     private const int MaxRationaleChars = 1_000;
-    private const int MaxFixChars = 1_500;
+    /// <summary>Room for every fix a person may write: one character takes at most two units here.</summary>
+    private const int MaxFixChars = 2 * DesktopLoopSettle.MaxPersonsDirectionChars;
 
     /// <summary>
     /// Each section has its own limit, so the body stays under <see cref="MaxBodyChars"/> without
@@ -557,5 +558,5 @@ public static class DesktopFileIssue
         }, Stage);
     }
 
-    private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max];
+    private static string Truncate(string s, int max) => WireText.Cut(s, max);
 }

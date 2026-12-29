@@ -277,17 +277,26 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
         var ct = options?.CancellationToken ?? CancellationToken.None;
         return WorkflowInstanceLock.RunAsync(
             _distributedLocks, _localLocks, WorkflowInstanceLock.KeyForInstance(workflowInstanceId), _lockTimeout, ct,
-            () => _inner.ResumeWorkflowAsync(workflowInstanceId, options), _claimFence);
+            async () =>
+            {
+                var client = await _inner.CreateClientAsync(workflowInstanceId, ct).ConfigureAwait(false);
+                return await client.ExportStateAsync(ct).ConfigureAwait(false) is { } state && ElsaBrainCellBridgeService.IsFromEarlierEngine(state)
+                    ? null
+                    : await _inner.ResumeWorkflowAsync(workflowInstanceId, options).ConfigureAwait(false);
+            }, _claimFence);
     }
 
     public Task<ICollection<WorkflowExecutionResult>> ResumeWorkflowsAsync(string activityTypeName, object bookmarkPayload, TriggerWorkflowsOptions? options = null)
-        => _inner.ResumeWorkflowsAsync(activityTypeName, bookmarkPayload, options);
+        => throw OneAtATime();
 
     public Task<TriggerWorkflowsResult> TriggerWorkflowsAsync(string activityTypeName, object bookmarkPayload, TriggerWorkflowsOptions? options = null)
-        => _inner.TriggerWorkflowsAsync(activityTypeName, bookmarkPayload, options);
+        => throw OneAtATime();
 
     public Task<WorkflowExecutionResult> ExecuteWorkflowAsync(WorkflowMatch match, ExecuteWorkflowParams? options = null)
-        => _inner.ExecuteWorkflowAsync(match, options);
+        => match is ResumableWorkflowMatch ? throw OneAtATime() : _inner.ExecuteWorkflowAsync(match, options);
+
+    // These go on with whatever matches, without the lock and the checks each run has. Nothing here or in Elsa calls them.
+    private static NotSupportedException OneAtATime() => new("Runs are continued one at a time, by their instance id.");
 
     public Task<CancellationResult> CancelWorkflowAsync(string workflowInstanceId, CancellationToken cancellationToken = default)
         => WorkflowInstanceLock.RunAsync(
@@ -361,6 +370,11 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
                 _distributedLocks, _localLocks, WorkflowInstanceLock.KeyForInstance(WorkflowInstanceId), _lockTimeout, cancellationToken,
                 async lockCt =>
                 {
+                    var saved = await _inner.ExportStateAsync(lockCt).ConfigureAwait(false);
+                    // Of a run an earlier engine started not even a timer moves anything. Its bookmark stays with it.
+                    if (saved is not null && ElsaBrainCellBridgeService.IsFromEarlierEngine(saved))
+                        return new RunWorkflowInstanceResponse { WorkflowInstanceId = WorkflowInstanceId, Status = saved.Status, SubStatus = saved.SubStatus, Incidents = saved.Incidents };
+
                     // When resuming a specific bookmark (e.g. a DelayFor timer firing via
                     // ResumeWorkflowTask), re-verify against the post-lock persisted WorkflowState
                     // that the instance is still running and the bookmark still exists. If a
@@ -373,7 +387,7 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
                         // ResumeWorkflowTask instead of skipping StoredClaimFinisher and expiring a
                         // wait that already has a stored approval.
                         // Elsa answers null when it could not read the saved state: that is a failure too.
-                        var fresh = await _inner.ExportStateAsync(lockCt).ConfigureAwait(false)
+                        var fresh = saved
                             ?? throw new InvalidOperationException("The saved workflow state could not be read; the resume must be tried again.");
                         (fresh, _) = await StoredClaimFinisher.FinishIfPendingAsync(_inner, fresh, bookmarks: null, lockCt)
                             .ConfigureAwait(false);

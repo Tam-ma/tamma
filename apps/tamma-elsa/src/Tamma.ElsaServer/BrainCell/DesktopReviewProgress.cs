@@ -1,3 +1,4 @@
+using System.Globalization;
 namespace Tamma.ElsaServer.BrainCell;
 
 /// <summary>
@@ -70,6 +71,19 @@ public enum ReviewRoundVerdict
 /// </summary>
 public static class DesktopReviewProgress
 {
+    private const int MaxListedIdChars = 2_000;
+
+    /// <summary>The ids of the re-check list, the newest first to stay when a brief has no room for all of them.</summary>
+    public static string NewestIds(ReviewLoop loop) => NewestIds(loop.SeenIds.ToList());
+
+    public static string NewestIds(IReadOnlyList<string> ids)
+    {
+        var room = MaxListedIdChars;
+        var named = ids.Reverse().TakeWhile(id => (room -= id.Length + 2) >= 0).Reverse().ToList();
+        var older = ids.Count - named.Count;
+        return string.Join(", ", named) + (older == 0 ? string.Empty : $", and {older.ToString(CultureInfo.InvariantCulture)} older ones from this run's earlier reviews");
+    }
+
     /// <summary>The runaway guard's default: review rounds per stage. Not the normal stop.</summary>
     public const int DefaultMaxRounds = 10;
     public const int MaxMaxRounds = 50;

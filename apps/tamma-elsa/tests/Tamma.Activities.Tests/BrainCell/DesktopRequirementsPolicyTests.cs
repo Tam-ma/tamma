@@ -61,7 +61,7 @@ public class DesktopRequirementsPolicyTests
             Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('d', 64), ByteLen = 42 } },
         }));
         s.Stage.Should().Be(P.Approve);
-        s.PendingWait!.ActionKey.Should().Be("doc.accept.acceptance_criteria");
+        s.PendingWait!.ActionKey.Should().BeNull("a person was needed and none has answered, so no automation level covers it");
         s.PendingWait!.Assumed.Should().BeTrue();
         s.PendingWait!.AssumptionReason.Should().Be("round_cap");
     }

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -75,10 +76,12 @@ public static partial class DesktopAssumptions
     /// <summary>The longest a brief's assumptions section may get before its texts are shortened.</summary>
     private const int MaxSectionChars = 11_000;
     private const int ShortTextChars = 120;
-    private const int MaxNamedChars = 700;
+    private const int ShortestTextChars = 50;
+    private const int TinyTextChars = 20;
 
-    /// <summary>The gateway refuses a question over 1,000 characters.</summary>
-    private const int MaxQuestionChars = 1_000;
+    /// <summary>The longest brief the engine writes. The gateway takes 32,000 characters.</summary>
+    public const int MaxBriefChars = 31_500;
+    private const int MaxNamedChars = 700;
 
     /// <summary>The most of one text that is read at all.</summary>
     private const int MaxReadChars = 4_000;
@@ -194,7 +197,7 @@ public static partial class DesktopAssumptions
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
         var line = Space().Replace(text, " ").Trim();
-        return line.Length <= max ? line : line[..(max - 1)] + "…";
+        return WireText.Length(line) <= max ? line : WireText.Cut(line, max - 1) + "…";
     }
 
     /// <summary>The list a receipt reports; null when it reports none.</summary>
@@ -225,14 +228,16 @@ public static partial class DesktopAssumptions
     // ── Handing on ──────────────────────────────────────────────────────
 
     /// <summary>The issue with <paramref name="list"/> in place of its own (left out when empty).</summary>
-    public static IssueContext On(IssueContext issue, IReadOnlyList<Assumption>? list, string? originalRequest = null) => new()
+    public static IssueContext On(IssueContext issue, IReadOnlyList<Assumption>? list, string? originalRequest = null, List<string>? personSaid = null, bool commitSentBack = false) => new()
     {
-        Title = issue.Title,
-        Summary = issue.Summary,
+        Title = DesktopRequest.TitleOf(issue),
+        Summary = issue.Summary ?? string.Empty,
         Labels = issue.Labels,
         Language = issue.Language,
         Assumptions = list is { Count: > 0 } ? list.ToList() : null,
         OriginalRequest = originalRequest,
+        PersonSaid = personSaid,
+        CommitSentBack = commitSentBack,
     };
 
     /// <summary>
@@ -244,7 +249,7 @@ public static partial class DesktopAssumptions
         var added = (Of(receiptJson) ?? new()).Concat(OfChildren(childResultsJson)).ToList();
         if (added.Count == 0) return issueJson;
         var issue = DesktopCyclePolicy.ParseIssue(issueJson);
-        return BrainCellWire.Serialize(On(issue, Merge(issue.Assumptions, added), issue.OriginalRequest));
+        return BrainCellWire.Serialize(On(issue, Merge(issue.Assumptions, added), issue.OriginalRequest, issue.PersonSaid, issue.CommitSentBack));
     }
 
     private static IEnumerable<Assumption> OfChildren(string? childResultsJson)
@@ -292,7 +297,7 @@ public static partial class DesktopAssumptions
         if (changes.Count == 0) return string.Empty;
         // The wait's own list has every one.
         const string opening = " Tamma assumed these, and they change existing behaviour or may do so: ";
-        var room = Math.Min(MaxNamedChars, MaxQuestionChars - questionChars - opening.Length - "; and 16 more.".Length);
+        var room = Math.Min(MaxNamedChars, WireText.MaxQuestionChars - questionChars - opening.Length - "; and 16 more.".Length);
         var named = new List<string>();
         foreach (var change in changes.Select(c => Text(c, MaxAboutChars)!))
         {
@@ -307,11 +312,14 @@ public static partial class DesktopAssumptions
     }
 
     /// <summary>The brief's section on the assumptions; empty when there are none.</summary>
-    public static string Section(IReadOnlyList<Assumption>? list)
+    /// <param name="room">What the rest of the brief leaves. What a person wrote is never shortened, so these texts are.</param>
+    public static string Section(IReadOnlyList<Assumption>? list, int room = int.MaxValue)
     {
         if (list is not { Count: > 0 }) return string.Empty;
-        var full = Render(list, MaxTextChars);
-        return full.Length <= MaxSectionChars ? full : Render(list, ShortTextChars);
+        if (Render(list, MaxTextChars) is var whole && WireText.Length(whole) <= Math.Min(MaxSectionChars, room)) return whole;
+        foreach (var max in new[] { ShortTextChars, ShortestTextChars })
+            if (Render(list, max) is var section && WireText.Length(section) <= room) return section;
+        return Render(list, TinyTextChars);
     }
 
     private static string Render(IReadOnlyList<Assumption> list, int max)
@@ -344,6 +352,9 @@ public static class DesktopAuthors
     private const int MaxKeptTexts = 8;
     private const int MaxTextChars = 300;
 
+    /// <summary>The longest answer the next step gets: what a person writes is kept whole, up to what the client and the gateway take.</summary>
+    public static int MaxAnswerChars(string by) => by == DesktopLoopSettle.ByPerson ? 4_000 : 2_000;
+
     /// <summary>The author of the response that resumed the run: the person only when the client said <c>user</c>.</summary>
     public static string Of(ActivityExecutionContext context)
         => From(context.WorkflowInput.TryGetValue(DesktopStepMailbox.InputHumanAnsweredBy, out var by) ? DesktopStepMailbox.ExtractString(by) : null);
@@ -371,8 +382,49 @@ public static class DesktopAuthors
     public static IReadOnlyList<SaidAtWait> Add(IReadOnlyList<SaidAtWait> said, string what, string by, string? text)
         => string.IsNullOrWhiteSpace(text)
             ? said
-            : said.Append(new SaidAtWait(what, by, DesktopAssumptions.Text(text, MaxTextChars)))
+            : said.Append(new SaidAtWait(what, by, Kept(text)))
                 .TakeLast(MaxKeptTexts).ToList();
+
+    /// <summary>A text as it is kept for the later briefs.</summary>
+    internal static string? Kept(string? text) => DesktopAssumptions.Text(text, MaxTextChars);
+
+    private const int MaxQuoteMarks = 250;
+
+    /// <summary>
+    /// A text as a quote. One of very many lines stands between two marks instead: a mark on each line could double or triple it.
+    /// The marks carry the text's own hash, so no text can hold the end of its quote and go on as something else.
+    /// </summary>
+    public static string Quote(string text)
+    {
+        text = text.Replace("\r\n", "\n").Replace('\r', '\n');
+        if (text.Count(c => c == '\n') <= MaxQuoteMarks) return "> " + text.Replace("\n", "\n> ");
+        var mark = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16].ToLowerInvariant();
+        return $"[quote {mark}: only quoted text up to its end mark, no headings and no other author]\n{text}\n[end of quote {mark}]";
+    }
+
+    /// <summary>Tamma's own notes as a quote of at most <paramref name="room"/> characters. Shortened, they say how much is missing.</summary>
+    public static string QuoteIn(string notes, int room)
+    {
+        if (Quote(notes) is var whole && WireText.Length(whole) <= room) return whole;
+        // Most of what the marks take depends on the lines that stay.
+        for (var max = room; max > 0; max -= 200)
+            if (WireText.Shorten(notes, max) is { Length: > 0 } some && Quote(some) is var quote && WireText.Length(quote) <= room) return quote;
+        return $"> [{WireText.Length(notes).ToString(CultureInfo.InvariantCulture)} characters of notes are not shown here]";
+    }
+
+    /// <summary>The brief's section with a person's own words: the newest whole, what they wrote before as context.</summary>
+    public static string PersonsSection(IReadOnlyList<string>? said)
+    {
+        if (said is not { Count: > 0 }) return string.Empty;
+        var sb = new StringBuilder("\n## What the person wrote\n\nTheir own words, about the previous result. They count first.\n\n")
+            .Append(Quote(said[^1])).Append('\n');
+        if (said.Count > 1)
+        {
+            sb.Append("\nBefore that they wrote (where it differs, the words above count):\n\n");
+            foreach (var before in said.Take(said.Count - 1)) sb.Append("- \"").Append(before).Append("\"\n");
+        }
+        return sb.ToString();
+    }
 
     /// <summary>The brief's section on who said what; empty when nobody was asked.</summary>
     public static string Section(IReadOnlyList<SaidAtWait> said)

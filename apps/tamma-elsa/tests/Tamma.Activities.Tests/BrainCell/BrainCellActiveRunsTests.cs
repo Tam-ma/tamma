@@ -2,6 +2,9 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Filters;
+using Elsa.Workflows.Runtime;
+using Elsa.Workflows.Runtime.Messages;
+using Elsa.Workflows.Runtime.Parameters;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -301,6 +304,68 @@ public class BrainCellActiveRunsTests
         res.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>();
         (await ActiveAsync()).Should().ContainSingle().Which.ElsaInstanceId.Should().Be(good.ElsaInstanceId);
     }
+
+    // ── a run an earlier engine started ─────────────────────────────────
+
+    [Test]
+    public async Task An_open_run_of_an_earlier_engine_is_refused_and_stays_as_it_is_until_it_is_cancelled()
+    {
+        var logs = new CapturingLogs();
+        _cell = await BuildCellAsync(Pool, new[] { SampleSubFlows.File("plan", Flow("", S("first"), Gate("g"), S("c"))) }, change: s => s.AddSingleton<ILoggerProvider>(logs));
+        var at = await _cell.NextAsync(await StartOneAsync(Caller(Pool)), "first", Done());
+        var wait = at.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        var finished = await StartOneAsync(Caller(Pool));
+        (await CancelAsync(finished.ElsaInstanceId)).Ok.Should().BeTrue();
+        string[] timers = Array.Empty<string>();
+        foreach (var id in new[] { at.ElsaInstanceId, finished.ElsaInstanceId })
+        {
+            using var scope = _cell.Services.CreateScope();
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var instance = (await store.FindAsync(new WorkflowInstanceFilter { Id = id }))!;
+            instance.WorkflowState.Properties.Remove(ElsaBrainCellBridgeService.PropRunFormat).Should().BeTrue("a new run has it");
+            await store.SaveAsync(instance);
+            if (id == at.ElsaInstanceId) timers = instance.WorkflowState.Bookmarks.Select(b => b.Id).ToArray();
+        }
+        var before = await SnapshotAsync(at.ElsaInstanceId);
+
+        ShouldBeUnreadable(await _cell.Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-catalog", Caller = Caller(Pool), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken, StepSeq = 2, StageId = "g", Receipt = Done(),
+        }, default)), "not_readable");
+        foreach (var by in new[] { AnsweredBy.User, AnsweredBy.Auto })
+            ShouldBeUnreadable(await _cell.Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+            {
+                RunId = "run-catalog", Caller = Caller(Pool), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken,
+                WaitId = wait.WaitId, Choice = wait.Options[0].Id, AnsweredBy = by,
+            }, default)), "not_readable");
+        ShouldBeUnreadable(await _cell.Bridge(b => b.InterveneAsync(new InternalCellInterveneRequest
+        {
+            RunId = "run-catalog", Caller = Caller(Pool), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken, Kind = InterventionKind.Steer, Instruction = "Go on.",
+        }, default)), "not_readable");
+
+        // No timer moves it either, nor a resume that names none.
+        timers.Should().NotBeEmpty();
+        foreach (var id in timers.Append(null))
+        {
+            using var scope = _cell.Services.CreateScope();
+            var runtime = new DistributedLockingWorkflowRuntime(scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>(), new BrainCellLockCheckTests.BusyLockProvider());
+            await (await runtime.CreateClientAsync(at.ElsaInstanceId)).RunInstanceAsync(new RunWorkflowInstanceRequest { BookmarkId = id });
+            await runtime.ResumeWorkflowAsync(at.ElsaInstanceId, id is null ? null : new ResumeWorkflowRuntimeParams { BookmarkId = id });
+        }
+
+        (await SnapshotAsync(at.ElsaInstanceId)).Should().Be(before);
+        var listed = (await ActiveAsync()).Should().ContainSingle().Subject;
+        (listed.ElsaInstanceId, listed.WaitingFor, listed.DecisionUnreadable, listed.DecisionUnreadableReason).Should().Be((at.ElsaInstanceId, "human", true, UnreadableReason.NotReadable));
+        listed.Decision.Should().BeNull();
+        logs.Text.Should().Contain("an earlier engine started it");
+
+        var cancelled = await CancelAsync(at.ElsaInstanceId);
+        cancelled.Ok.Should().BeTrue($"the person can still end it: {cancelled.StatusCode} {cancelled.Error}");
+        (await ActiveAsync()).Should().BeEmpty();
+    }
+
+    private Task<BrainCellResult<InternalCellDirectiveResponse>> CancelAsync(string instanceId)
+        => _cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest { RunId = "run-catalog", Caller = Caller(Pool), ElsaInstanceId = instanceId }, default));
 
     private sealed class CapturingLogs : ILoggerProvider, ILogger
     {

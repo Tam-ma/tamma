@@ -644,6 +644,7 @@ public class AutomaticRetryLimitsBridgeTests
                     [ElsaBrainCellBridgeService.PropSeat] = Caller.SeatId,
                     [ElsaBrainCellBridgeService.PropPool] = "desktop",
                     [ElsaBrainCellBridgeService.PropWorkflowId] = D.WorkflowId,
+                    [ElsaBrainCellBridgeService.PropRunFormat] = ElsaBrainCellBridgeService.RunFormat,
                     [ElsaBrainCellBridgeService.PropProtocolVersion] = "v2",
                 },
             });

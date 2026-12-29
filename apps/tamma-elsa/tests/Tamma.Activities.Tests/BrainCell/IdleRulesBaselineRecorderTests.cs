@@ -640,6 +640,8 @@ public sealed class IdleRulesBaselineRecorderTests
             foreach (var row in fixture.Instances)
             {
                 var state = serializer.Deserialize(row.WorkflowStateJson);
+                // The recorded runs are older than the run format; every run this engine starts has it, and the rules are compared for those.
+                state.Properties[ElsaBrainCellBridgeService.PropRunFormat] = ElsaBrainCellBridgeService.RunFormat;
                 var defVerId = slot.DefVersionById.TryGetValue(row.DefinitionId, out var mapped) ? mapped : row.DefinitionVersionId;
                 state.DefinitionVersionId = defVerId;
                 await store.SaveAsync(new WorkflowInstance
