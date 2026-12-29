@@ -104,8 +104,14 @@ public class DesktopFileIssueTests
                 foreach (var by in new[] { DesktopLoopSettle.ByPerson, DesktopLoopSettle.ByOrchestrator, DesktopLoopSettle.ByUnknown })
                 foreach (var words in new[] { null, written })
                 {
-                    if (filingOf(answer(s, option.Id, words, by)) is not { } filing) continue;
                     var path = $"{flow}/{decision}/{when}/{option.Id}/{by}/{(words is null ? "no words" : "words")}";
+                    var after = answer(s, option.Id, words, by);
+                    if (waitOf(after) is { HandedOver: true })
+                    {
+                        after = answer(after, option.Id, words, by);
+                        path += "/after it was handed over";
+                    }
+                    if (filingOf(after) is not { } filing) continue;
                     paths.Add(path);
                     var ownWords = words is not null && option.Id != "approve" && by == DesktopLoopSettle.ByPerson;
                     filing.Body.Contains(fix, StringComparison.Ordinal).Should().Be(!ownWords && wait.Question.Contains(fix, StringComparison.Ordinal), path);
@@ -126,6 +132,7 @@ public class DesktopFileIssueTests
         foreach (var flow in new[] { "coding", "debug", "cycle" })
         foreach (var choice in new[] { "/known_issue/backlog/approve/person", "/tech_debt/backlog/approve/person", "/person//known_issue/person", "/person//tech_debt_fix_next/person" })
             paths.Should().Contain(p => p.StartsWith(flow + choice, StringComparison.Ordinal));
+        paths.Should().Contain(p => p.EndsWith("/unknown/words/after it was handed over", StringComparison.Ordinal));
     }
 
     /// <summary>A new place that files a deferral or takes the proposed fix has to be added to the walk above.</summary>
