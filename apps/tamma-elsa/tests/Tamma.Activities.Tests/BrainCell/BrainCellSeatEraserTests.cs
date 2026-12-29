@@ -7,6 +7,7 @@ using FluentAssertions;
 using Medallion.Threading;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Tamma.Activities.BrainCell;
@@ -102,6 +103,103 @@ public class BrainCellSeatEraserTests
 
         result.Value!.Deleted.Should().Be(1);
         (await InstanceExistsAsync(run.ElsaInstanceId)).Should().BeFalse();
+    }
+
+    /// <summary>A run that cannot be read could be the seat's, so the answer never says that everything is gone.</summary>
+    [Test]
+    public async Task Erase_WhenARunCannotBeRead_DeletesTheRest_AndAnswersNotComplete()
+    {
+        var mine = await StartAsync("Mine");
+        var unreadable = await StartAsync("Somebody else's", seatId: "seat-2");
+
+        BrainCellSeatEraser Failing(Func<WorkflowInstanceFilter, bool> fails) => new(
+            new DesktopCellRetentionExecutionTests.FailingReadScopeFactory(_provider.GetRequiredService<IServiceScopeFactory>(), fails),
+            _provider.GetRequiredService<BrainCellOptions>(), NullLogger<BrainCellSeatEraser>.Instance) { LockTimeout = TimeSpan.FromSeconds(5) };
+        var result = await Failing(f => f.Id == unreadable.ElsaInstanceId || f.Ids?.Contains(unreadable.ElsaInstanceId) == true).EraseAsync(Caller(), default);
+
+        (result.Ok, result.StatusCode, result.Error).Should().Be((false, 503, "seat_erase_not_complete"));
+        (await InstanceExistsAsync(mine.ElsaInstanceId)).Should().BeFalse("what can be read is deleted all the same");
+        (await InstanceExistsAsync(unreadable.ElsaInstanceId)).Should().BeTrue();
+
+        // The daily count says how many there are, and nothing else about them.
+        var log = new RecordingLogger();
+        async Task<int> CountAsync(Func<WorkflowInstanceFilter, bool> fails) => await new BrainCellUnreadableRunsService(
+            new DesktopCellRetentionExecutionTests.FailingReadScopeFactory(_provider.GetRequiredService<IServiceScopeFactory>(), fails),
+            _provider.GetRequiredService<BrainCellOptions>(), TimeProvider.System, log).CountAsync(default);
+        (await CountAsync(f => f.Id == unreadable.ElsaInstanceId || f.Ids?.Contains(unreadable.ElsaInstanceId) == true)).Should().Be(1);
+        (await CountAsync(_ => false)).Should().Be(0);
+        log.Lines.Should().Equal("Error: Runs this cell cannot read: 1.", "Information: Runs this cell cannot read: 0.");
+
+        // Once it can be read again the erase is complete, and the other seat's run stays.
+        (await Eraser().EraseAsync(Caller(), default)).Ok.Should().BeTrue();
+        (await InstanceExistsAsync(unreadable.ElsaInstanceId)).Should().BeTrue();
+    }
+
+    /// <summary>More runs than one page holds, and one of the first page goes while the next is still to be read.</summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Erase_WhenARunGoesBetweenTwoPages_StillSeesTheLastOne(bool lastIsUnreadable)
+    {
+        var other = await StartAsync("Somebody else's", seatId: "seat-2");
+        var last = await CopyAsync((await StartAsync("Mine")).ElsaInstanceId, "zzz-last");
+        (await DeleteAsync((await OwnIdsAsync()).Where(id => id != last))).Should().BeGreaterThan(0);
+        // With the one they are copied from: a page of 100, and the last one alone on the next.
+        for (var i = 0; i < 99; i++) await CopyAsync(other.ElsaInstanceId, $"000-{i:000}");
+
+        IServiceScopeFactory Changing()
+        {
+            var gone = false;
+            return new DesktopCellRetentionExecutionTests.FailingReadScopeFactory(_provider.GetRequiredService<IServiceScopeFactory>(), f =>
+            {
+                if (!gone && f.Ids?.Contains("000-000") == true)
+                {
+                    gone = true;
+                    DeleteAsync(["000-000"]).GetAwaiter().GetResult();
+                }
+                return lastIsUnreadable && (f.Id == last || f.Ids?.Contains(last) == true);
+            });
+        }
+
+        var unreadable = await new BrainCellUnreadableRunsService(Changing(), _provider.GetRequiredService<BrainCellOptions>(), TimeProvider.System,
+            NullLogger<BrainCellUnreadableRunsService>.Instance).CountAsync(default);
+        (await InstanceExistsAsync("000-000")).Should().BeFalse("it went while the runs were read");
+        unreadable.Should().Be(lastIsUnreadable ? 1 : 0);
+
+        await CopyAsync(other.ElsaInstanceId, "000-000");
+        var result = await new BrainCellSeatEraser(Changing(), _provider.GetRequiredService<BrainCellOptions>(), NullLogger<BrainCellSeatEraser>.Instance).EraseAsync(Caller(), default);
+        (await InstanceExistsAsync("000-000")).Should().BeFalse();
+        if (lastIsUnreadable) (result.Ok, result.Error).Should().Be((false, BrainCellSeatEraser.NotCompleteError));
+        else
+        {
+            (result.Ok, result.Value?.Deleted).Should().Be((true, 1L));
+            (await InstanceExistsAsync(last)).Should().BeFalse();
+        }
+    }
+
+    private async Task<string> CopyAsync(string instanceId, string id)
+    {
+        using var scope = _provider.CreateScope();
+        var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+        var i = (await store.FindAsync(new WorkflowInstanceFilter { Id = instanceId }))!;
+        await store.SaveAsync(new Elsa.Workflows.Management.Entities.WorkflowInstance
+        {
+            Id = id, DefinitionId = i.DefinitionId, DefinitionVersionId = i.DefinitionVersionId, Version = i.Version, WorkflowState = i.WorkflowState,
+            Status = i.Status, SubStatus = i.SubStatus, CreatedAt = i.CreatedAt, UpdatedAt = i.UpdatedAt, ParentWorkflowInstanceId = i.ParentWorkflowInstanceId,
+        });
+        return id;
+    }
+
+    private async Task<List<string>> OwnIdsAsync()
+    {
+        using var scope = _provider.CreateScope();
+        var all = await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>().FindManyAsync(new WorkflowInstanceFilter());
+        return all.Where(i => i.WorkflowState.Properties.Values.Any(v => Equals(v, "seat-1"))).Select(i => i.Id).ToList();
+    }
+
+    private async Task<long> DeleteAsync(IEnumerable<string> ids)
+    {
+        using var scope = _provider.CreateScope();
+        return await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>().DeleteAsync(new WorkflowInstanceFilter { Ids = ids.ToList() });
     }
 
     [Test]
@@ -274,5 +372,14 @@ public class BrainCellSeatEraserTests
     {
         using var scope = _provider.CreateScope();
         return await call(scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>());
+    }
+
+    private sealed class RecordingLogger : ILogger<BrainCellUnreadableRunsService>
+    {
+        public List<string> Lines { get; } = new();
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            => Lines.Add($"{logLevel}: {formatter(state, exception)}");
     }
 }

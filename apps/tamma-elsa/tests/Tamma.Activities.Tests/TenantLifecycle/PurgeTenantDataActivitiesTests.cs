@@ -1,8 +1,14 @@
 using System.Net;
 using System.Text.Json;
+using Elsa.Common.Models;
+using Elsa.Common.Services;
+using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
+using Elsa.Workflows.Management.Filters;
+using Elsa.Workflows.Management.Stores;
 using Elsa.Workflows.State;
 using FluentAssertions;
+using Moq;
 using NUnit.Framework;
 using Tamma.Activities.TenantLifecycle;
 
@@ -76,6 +82,52 @@ public class PurgeTenantDataActivitiesTests
     {
         PurgeTenantElsaHistoryActivity.KeptDefinitions.Should()
             .Contain(new[] { "delete-tenant", "create-tenant", "clean-up-failed-tenant" });
+    }
+
+    [Test]
+    public async Task Collect_WhenAnInstanceGoesBetweenTwoPages_StillFindsTheLastOne()
+    {
+        var memory = new MemoryWorkflowInstanceStore(new MemoryStore<WorkflowInstance>());
+        var start = DateTimeOffset.UnixEpoch;
+        for (var i = 0; i <= PurgeTenantElsaHistoryActivity.PageSize; i++)
+        {
+            // A full page of somebody else's, and this tenant's alone on the next.
+            var last = i == PurgeTenantElsaHistoryActivity.PageSize;
+            var instance = Instance(input: new() { ["tenantId"] = (last ? Tenant : Guid.NewGuid()).ToString() });
+            instance.Id = last ? "last" : $"other-{i}";
+            instance.CreatedAt = start.AddMinutes(i);
+            await memory.SaveAsync(instance);
+        }
+
+        var pages = 0;
+        async Task ThenOneGoesAsync()
+        {
+            if (pages++ == 0) await memory.DeleteAsync(new WorkflowInstanceFilter { Id = "other-0" });
+        }
+        var store = new Mock<IWorkflowInstanceStore>();
+        store.Setup(s => s.FindManyIdsAsync(It.IsAny<WorkflowInstanceFilter>(), It.IsAny<CancellationToken>()))
+            .Returns((WorkflowInstanceFilter f, CancellationToken ct) => memory.FindManyIdsAsync(f, ct));
+        store.Setup(s => s.FindManyAsync(It.IsAny<WorkflowInstanceFilter>(), It.IsAny<CancellationToken>()))
+            .Returns(async (WorkflowInstanceFilter f, CancellationToken ct) =>
+            {
+                var found = (await memory.FindManyAsync(f, ct)).ToList();
+                await ThenOneGoesAsync();
+                return found;
+            });
+        store.Setup(s => s.FindManyAsync(It.IsAny<WorkflowInstanceFilter>(), It.IsAny<PageArgs>(),
+                It.IsAny<WorkflowInstanceOrder<DateTimeOffset>>(), It.IsAny<CancellationToken>()))
+            .Returns(async (WorkflowInstanceFilter f, PageArgs p, WorkflowInstanceOrder<DateTimeOffset> o, CancellationToken ct) =>
+            {
+                var found = await memory.FindManyAsync(f, p, o, ct);
+                found = found with { Items = found.Items.ToList() };
+                await ThenOneGoesAsync();
+                return found;
+            });
+
+        var ids = await PurgeTenantElsaHistoryActivity.CollectAsync(store.Object, Tenant, "self", default);
+
+        pages.Should().Be(2);
+        ids.Should().Equal("last");
     }
 
     [Test]

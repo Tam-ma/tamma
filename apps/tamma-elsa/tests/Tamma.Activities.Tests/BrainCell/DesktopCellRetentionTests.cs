@@ -594,7 +594,7 @@ public class DesktopCellRetentionExecutionTests
         NullLogger<DesktopCellRetentionService>.Instance);
 
     /// <summary>Scopes whose <see cref="IWorkflowInstanceStore"/> fails <c>FindManyAsync</c> for chosen filters.</summary>
-    private sealed class FailingReadScopeFactory(IServiceScopeFactory inner, Func<WorkflowInstanceFilter, bool> fails) : IServiceScopeFactory
+    internal sealed class FailingReadScopeFactory(IServiceScopeFactory inner, Func<WorkflowInstanceFilter, bool> fails) : IServiceScopeFactory
     {
         public IServiceScope CreateScope() => new Scope(inner.CreateScope(), fails);
 
@@ -614,7 +614,7 @@ public class DesktopCellRetentionExecutionTests
         }
     }
 
-    /// <summary>Forwards every call to the real store, except a matching <c>FindManyAsync</c>, which throws.</summary>
+    /// <summary>Forwards every call to the real store, except a matching <c>FindManyAsync</c> or <c>FindAsync</c>, which throws.</summary>
     public class FailingStoreProxy : System.Reflection.DispatchProxy
     {
         private IWorkflowInstanceStore _real = null!;
@@ -628,7 +628,7 @@ public class DesktopCellRetentionExecutionTests
 
         protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args)
         {
-            if (method!.Name == nameof(IWorkflowInstanceStore.FindManyAsync)
+            if (method!.Name is nameof(IWorkflowInstanceStore.FindManyAsync) or nameof(IWorkflowInstanceStore.FindAsync)
                 && args is { Length: > 0 } && args[0] is WorkflowInstanceFilter f && _fails(f))
                 throw new InvalidOperationException("simulated read failure");
             try { return method.Invoke(_real, args); }

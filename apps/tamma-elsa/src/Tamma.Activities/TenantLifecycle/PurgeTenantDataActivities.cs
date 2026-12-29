@@ -1,7 +1,5 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
-using Elsa.Common.Entities;
-using Elsa.Common.Models;
 using Elsa.Extensions;
 using Elsa.Workflows;
 using Elsa.Workflows.Attributes;
@@ -50,8 +48,8 @@ public static class PurgeSteps
 /// <para>The scan only collects ids; deletion happens after it, through
 /// <see cref="IWorkflowInstanceManager.BulkDeleteAsync"/> (which also removes
 /// bookmarks, activity execution records and execution logs). The scan then
-/// repeats until it finds nothing, so rows shifted by concurrent deletes are
-/// not missed. A page that cannot be read fails the step, so the terminal
+/// repeats until it finds nothing, so an instance that is made meanwhile is
+/// found too. A page that cannot be read fails the step, so the terminal
 /// never reports the purge done. Tenant lifecycle workflows (this one
 /// included) are kept: they hold only the tenant id.</para>
 /// </summary>
@@ -102,35 +100,42 @@ public sealed class PurgeTenantElsaHistoryActivity : CleanupStepActivity
             $"Tenant workflow instances still found after {MaxPasses} purge passes.");
     }
 
-    private static async Task<List<string>> CollectAsync(
+    internal static async Task<List<string>> CollectAsync(
         IWorkflowInstanceStore store, Guid tenantId, string self, CancellationToken ct)
     {
         var owned = new HashSet<string>(StringComparer.Ordinal);
         var parents = new List<(string Id, string Parent)>();
-        for (var offset = 0; ; offset += PageSize)
+        // The ids are read first and at once: an instance that is deleted meanwhile moves no other one out of the pages.
+        List<string> all;
+        try
         {
-            Page<WorkflowInstance> page;
+            all = (await store.FindManyIdsAsync(new WorkflowInstanceFilter(), ct).ConfigureAwait(false)).ToList();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new InvalidOperationException("Could not read the ids of the workflow instances; purge not complete.", ex);
+        }
+        var read = 0;
+        foreach (var ids in all.Chunk(PageSize))
+        {
+            List<WorkflowInstance> page;
             try
             {
-                page = await store.FindManyAsync(
-                    new WorkflowInstanceFilter(),
-                    PageArgs.FromRange(offset, PageSize),
-                    new WorkflowInstanceOrder<DateTimeOffset>(x => x.CreatedAt, OrderDirection.Ascending),
-                    ct).ConfigureAwait(false);
+                page = (await store.FindManyAsync(new WorkflowInstanceFilter { Ids = ids }, ct).ConfigureAwait(false)).ToList();
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 throw new InvalidOperationException(
-                    $"Could not read workflow instances at offset {offset}; purge not complete.", ex);
+                    $"Could not read workflow instances at offset {read}; purge not complete.", ex);
             }
-            foreach (var i in page.Items)
+            read += ids.Length;
+            foreach (var i in page)
             {
                 if (i.Id == self || KeptDefinitions.Contains(i.DefinitionId)) continue;
                 if (BelongsToTenant(i, tenantId)) owned.Add(i.Id);
                 else if (!string.IsNullOrEmpty(i.ParentWorkflowInstanceId) && OwnerOf(i) is null)
                     parents.Add((i.Id, i.ParentWorkflowInstanceId));
             }
-            if (page.Items.Count < PageSize) break;
         }
 
         // Children that carry no tenant key of their own go with their parent.
