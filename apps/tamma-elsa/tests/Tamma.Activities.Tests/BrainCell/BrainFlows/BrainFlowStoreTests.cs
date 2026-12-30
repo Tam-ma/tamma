@@ -592,7 +592,7 @@ public class BrainFlowStoreTests
         ManifestText().Should().Contain("\"left_out\":[{\"flow_id\":\"sample-limits\",\"version\":\"1.1.0\"");
         // The health endpoint has the same part.
         var health = (Microsoft.AspNetCore.Http.HttpResults.JsonHttpResult<Dictionary<string, object?>>)Tamma.ElsaServer.Endpoints.BrainCellEndpoints.Health(
-            _cell.GetRequiredService<BrainCellOptions>(), state, _cell.GetRequiredService<WorkflowSeedReadiness>());
+            _cell.GetRequiredService<BrainCellOptions>(), state, _cell.GetRequiredService<WorkflowSeedReadiness>(), new Tamma.ElsaServer.Scheduling.RecurringTaskFailures(TimeProvider.System));
         ((BrainReleaseManifest.ManifestStore)health.Value!["flows"]!).LeftOut.Should().ContainSingle().Which.Detail.Should().Be(because);
         _logs.Text.Should().Contain(because);
 
@@ -992,7 +992,7 @@ public class BrainFlowStoreTests
     private (int? Status, string? Reason, long? Seq) Health(BrainFlowStoreState? state = null)
     {
         var result = BrainCellEndpoints.Health(_cell.GetRequiredService<BrainCellOptions>(),
-            state ?? _cell.GetRequiredService<BrainFlowStoreState>(), _cell.GetRequiredService<WorkflowSeedReadiness>());
+            state ?? _cell.GetRequiredService<BrainFlowStoreState>(), _cell.GetRequiredService<WorkflowSeedReadiness>(), new Tamma.ElsaServer.Scheduling.RecurringTaskFailures(TimeProvider.System));
         var body = JsonSerializer.SerializeToNode(((Microsoft.AspNetCore.Http.IValueHttpResult)result).Value)!;
         body["ready"]!.GetValue<bool>().Should().Be(body["reason"] is null);
         return (((Microsoft.AspNetCore.Http.IStatusCodeHttpResult)result).StatusCode, body["reason"]?.GetValue<string>(), body["flows"]!["seq"]?.GetValue<long>());

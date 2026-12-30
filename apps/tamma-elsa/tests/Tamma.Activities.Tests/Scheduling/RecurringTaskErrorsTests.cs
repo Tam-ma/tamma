@@ -5,9 +5,11 @@ using Elsa.Common.RecurringTasks;
 using Elsa.Extensions;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Tamma.Activities.Tests.Workflows;
+using Tamma.ElsaServer.BrainFlows.Store;
 using Tamma.ElsaServer.Scheduling;
 
 namespace Tamma.Activities.Tests.Scheduling;
@@ -49,6 +51,65 @@ public class RecurringTaskErrorsTests
         var executor = scope.ServiceProvider.GetRequiredService<ITaskExecutor>();
 
         await executor.Invoking(e => e.ExecuteTaskAsync(new Recurring { Failures = 1 }, default)).Should().NotThrowAsync();
+    }
+
+    /// <summary>It is retried for as long as it takes, so the log and the health answer say how long that is.</summary>
+    [Test]
+    public async Task A_task_that_keeps_failing_is_in_the_health_answer_until_it_works([Values] bool ready)
+    {
+        var log = new Lines();
+        await using var services = Services(s => s.AddSingleton<ILoggerFactory>(log));
+        await using var scope = services.CreateAsyncScope();
+        var executor = scope.ServiceProvider.GetRequiredService<ITaskExecutor>();
+        var failures = services.GetRequiredService<RecurringTaskFailures>();
+        var seeding = new Tamma.ElsaServer.WorkflowSeedReadiness();
+        var flows = new BrainFlowStoreState(new BrainFlowStoreOptions());
+        if (ready)
+        {
+            seeding.MarkReady();
+            flows.Activate(BrainFlowSet.Local(new[] { BrainCell.SampleSubFlows.File("plan", """{"stages":[{"stage_id":"first","title":"First","role":"developer","kind":"work"}]}""") }));
+        }
+        // The cell serves runs or not, as without the failures.
+        System.Text.Json.Nodes.JsonNode Health()
+        {
+            var result = Tamma.ElsaServer.Endpoints.BrainCellEndpoints.Health(
+                new Tamma.ElsaServer.BrainCell.BrainCellOptions { Enabled = true, Pool = Tamma.ElsaServer.BrainCell.CellPool.Desktop, CellId = "c", Key = new byte[32], PackVersion = "p" },
+                flows, seeding, failures);
+            ((Microsoft.AspNetCore.Http.IStatusCodeHttpResult)result).StatusCode.Should().Be(ready ? 200 : 503);
+            var answer = System.Text.Json.JsonSerializer.SerializeToNode(((Microsoft.AspNetCore.Http.IValueHttpResult)result).Value)!;
+            (answer["ready"]!.GetValue<bool>(), answer["reason"]?.GetValue<string>()).Should().Be((ready, ready ? null : "seeding"));
+            return answer;
+        }
+
+        var before = Health();
+        before.AsObject().ContainsKey("recurring_tasks_failing").Should().BeFalse();
+        var task = new Recurring { Failures = 3 };
+        for (var i = 1; i <= 3; i++)
+        {
+            await executor.ExecuteTaskAsync(task, default);
+            var entry = Health()["recurring_tasks_failing"]!.AsArray().Should().ContainSingle().Subject!;
+            (entry["task"]!.GetValue<string>(), entry["failures"]!.GetValue<long>()).Should().Be((nameof(Recurring), i));
+            entry["since"]!.GetValue<DateTimeOffset>().Should().Be(failures.Now.Single().Since).And.BeCloseTo(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(1));
+            log.Text.Should().Contain($"{nameof(Recurring)} failed (TimeoutException), {i} times in a row since ").And.NotContain("does not answer");
+        }
+
+        await executor.ExecuteTaskAsync(task, default);
+        Health().AsObject().ContainsKey("recurring_tasks_failing").Should().BeFalse();
+        log.Text.Should().Contain($"{nameof(Recurring)} works again after 3 failures");
+        await executor.ExecuteTaskAsync(task, default);
+        log.Text.Split("works again").Should().HaveCount(2);
+    }
+
+    private sealed class Lines : ILoggerFactory, ILogger
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> _lines = new();
+        public string Text => string.Join("\n", _lines);
+        public ILogger CreateLogger(string categoryName) => this;
+        public void AddProvider(ILoggerProvider provider) { }
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) => _lines.Enqueue(formatter(state, exception));
+        public void Dispose() { }
     }
 
     [Test]
