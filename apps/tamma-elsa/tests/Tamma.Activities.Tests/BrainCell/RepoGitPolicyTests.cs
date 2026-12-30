@@ -119,6 +119,100 @@ public class RepoGitPolicyTests
     public void Hygiene_routes(string[] outcomes, string expected)
         => Run(RepoHygieneId, outcomes).Outcome.Should().Be(expected);
 
+    // ── a secret that is already tracked ────────────────────────────────
+
+    private const string ReplaceIt = "A secret was found in the repository and has to be replaced.";
+
+    /// <summary>Every end a run can reach after the check named a tracked secret. A failed run stays failed, and what was found is told beside it.</summary>
+    [TestCase("nothing-to-propose", HygieneOutcomes.SecretTrackedRotate, Propose, "REPO.HYGIENE.SECRET_TRACKED")]
+    [TestCase("failed", HygieneOutcomes.Failed, Propose, "REPO.HYGIENE.FAILED")]
+    [TestCase("a-new-word", HygieneOutcomes.Failed, Propose, "REPO.HYGIENE.FAILED")]
+    [TestCase("proposed declined", HygieneOutcomes.SecretTrackedRotate, Approve, "REPO.HYGIENE.SECRET_TRACKED")]
+    [TestCase("proposed a-new-word", HygieneOutcomes.Failed, Approve, "REPO.HYGIENE.FAILED")]
+    [TestCase("proposed approved applied", HygieneOutcomes.SecretTrackedRotate, Apply, "REPO.HYGIENE.SECRET_TRACKED")]
+    [TestCase("proposed approved skipped", HygieneOutcomes.SecretTrackedRotate, Apply, "REPO.HYGIENE.SECRET_TRACKED")]
+    [TestCase("proposed approved failed", HygieneOutcomes.Failed, Apply, "REPO.HYGIENE.FAILED")]
+    [TestCase("proposed approved a-new-word", HygieneOutcomes.Failed, Apply, "REPO.HYGIENE.FAILED")]
+    [TestCase("proposed approved proposal-changed nothing-to-propose", HygieneOutcomes.SecretTrackedRotate, Propose, "REPO.HYGIENE.SECRET_TRACKED")]
+    [TestCase("proposed approved proposal-changed failed", HygieneOutcomes.Failed, Propose, "REPO.HYGIENE.FAILED")]
+    [TestCase("proposed approved proposal-changed proposed declined", HygieneOutcomes.SecretTrackedRotate, Approve, "REPO.HYGIENE.SECRET_TRACKED")]
+    [TestCase("proposed approved proposal-changed proposed approved applied", HygieneOutcomes.SecretTrackedRotate, Apply, "REPO.HYGIENE.SECRET_TRACKED")]
+    [TestCase("proposed approved proposal-changed proposed approved failed", HygieneOutcomes.Failed, Apply, "REPO.HYGIENE.FAILED")]
+    public void Every_end_after_a_tracked_secret_says_that_it_has_to_be_replaced(string path, string outcome, string endedAt, string eventType)
+    {
+        var s = Run(RepoHygieneId, path.Split(' ').Prepend("secret-tracked").ToArray());
+        (s.Outcome, s.EndedAtStep, EventType(s)).Should().Be((outcome, endedAt, eventType));
+        var end = TerminalDirective(s);
+        (end.Kind, end.StageId, end.ReasonCode).Should().Be((DesktopDirectiveKinds.Escalate, endedAt, outcome));
+        end.Message.Should().Be($"{outcome}. {ReplaceIt}");
+    }
+
+    /// <summary>All words at all steps, so that an end that is added later is held to the same rule.</summary>
+    [Test]
+    public void No_way_through_the_flow_loses_a_tracked_secret()
+    {
+        string[] words =
+        {
+            "clean", "gaps-found", "secret-staged", "secret-tracked", "proposed", "nothing-to-propose", "approved", "declined",
+            "applied", "skipped", "proposal-changed", "failed", "a-new-word",
+        };
+        var ends = 0;
+        void Walk(RepoGitState s, string path, int left)
+        {
+            if (s.IsTerminal)
+            {
+                ends++;
+                var end = TerminalDirective(s);
+                end.Kind.Should().Be(DesktopDirectiveKinds.Escalate, path);
+                end.Message.Should().EndWith(ReplaceIt, path);
+                return;
+            }
+            if (left == 0) return;
+            foreach (var word in words) Walk(Advance(s, new RepoGitReceipt(word)), $"{path} {word}", left - 1);
+        }
+        Walk(Run(RepoHygieneId, "secret-tracked"), "secret-tracked", 6);
+        ends.Should().BeGreaterThan(50);
+    }
+
+    [TestCase("secret-staged")]
+    [TestCase("secret-tracked")]
+    public void A_check_that_does_not_count_says_it_too(string outcome)
+    {
+        var end = TerminalDirective(Advance(Initial(RepoHygieneId), new RepoGitReceipt(outcome) { CheckCounts = false }));
+        (end.Kind, end.ReasonCode, end.Message).Should()
+            .Be((DesktopDirectiveKinds.Escalate, HygieneOutcomes.SecretTrackedRotate, $"{HygieneOutcomes.SecretTrackedRotate}. {ReplaceIt}"));
+    }
+
+    [TestCase(RepoHygieneId, "failed", DesktopDirectiveKinds.Escalate, "failed")]
+    [TestCase(RepoHygieneId, "clean", DesktopDirectiveKinds.Complete, null)]
+    [TestCase(RepoHygieneId, "gaps-found failed", DesktopDirectiveKinds.Escalate, "failed")]
+    [TestCase(RepoHygieneId, "gaps-found proposed declined", DesktopDirectiveKinds.NotDelivered, "needs-you")]
+    [TestCase(RepoHygieneId, "gaps-found proposed approved applied", DesktopDirectiveKinds.Complete, null)]
+    [TestCase(RepoHygieneId, "secret-staged proposed approved failed", DesktopDirectiveKinds.Escalate, "failed")]
+    [TestCase(GitCommitPushId, "staged secret-tracked", DesktopDirectiveKinds.Escalate, "blocked-secret")]
+    [TestCase(GitCommitPushId, "staged failed", DesktopDirectiveKinds.Escalate, "failed")]
+    public void An_end_without_a_tracked_secret_reads_as_before(string flow, string path, string kind, string? message)
+    {
+        var end = TerminalDirective(Run(flow, path.Split(' ')));
+        (end.Kind, end.Message).Should().Be((kind, message));
+    }
+
+    /// <summary>A run saved by an earlier build: the same fields, the same routes.</summary>
+    [TestCase(true, "approved applied", HygieneOutcomes.SecretTrackedRotate)]
+    [TestCase(true, "approved failed", HygieneOutcomes.Failed)]
+    [TestCase(false, "approved applied", HygieneOutcomes.Fixed)]
+    [TestCase(false, "declined", HygieneOutcomes.NeedsYou)]
+    public void A_saved_run_goes_on(bool tracked, string path, string outcome)
+    {
+        var s = Deserialize($$"""
+            {"WorkflowId":"repo-hygiene","Step":"approve","ProtocolVersion":"v2","Outcome":null,"EndedAtStep":null,"PushOnly":false,
+             "SecretTracked":{{(tracked ? "true" : "false")}},"Secret":1,"Generated":0,"Local":0,"RulesAdded":0,"FilesUntracked":0,"IsTerminal":false}
+            """);
+        foreach (var word in path.Split(' ')) s = Advance(s, new RepoGitReceipt(word));
+        s.Outcome.Should().Be(outcome);
+        (TerminalDirective(s).Message?.EndsWith(ReplaceIt, StringComparison.Ordinal) ?? false).Should().Be(tracked);
+    }
+
     [TestCase(HygieneOutcomes.Fixed, "REPO.HYGIENE.APPLIED")]
     [TestCase(HygieneOutcomes.Clean, "REPO.HYGIENE.CLEAN")]
     [TestCase(HygieneOutcomes.SecretTrackedRotate, "REPO.HYGIENE.SECRET_TRACKED")]

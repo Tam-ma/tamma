@@ -279,16 +279,32 @@ public static class RepoGitPolicy
         (HygieneCheck, "secret-staged") => s with { Step = Propose },
         (HygieneCheck, "secret-tracked") => s with { Step = Propose, SecretTracked = true },
         (Propose, "proposed") => s with { Step = Approve },
-        (Propose, "nothing-to-propose") or (Approve, "declined") or (Apply, "skipped")
-            => End(s, s.SecretTracked ? HygieneOutcomes.SecretTrackedRotate : HygieneOutcomes.NeedsYou),
+        (Propose, "nothing-to-propose") or (Approve, "declined") or (Apply, "skipped") => End(s, HygieneOutcomes.NeedsYou),
         (Approve, "approved") => s with { Step = Apply },
         (Apply, "proposal-changed") => s with { Step = Propose },
-        // secret-tracked-rotate wins over fixed: the secret stays in history.
-        (Apply, "applied") => End(s, s.SecretTracked ? HygieneOutcomes.SecretTrackedRotate : HygieneOutcomes.Fixed),
+        (Apply, "applied") => End(s, HygieneOutcomes.Fixed),
         _ => End(s, HygieneOutcomes.Failed),
     };
 
-    private static RepoGitState End(RepoGitState s, string outcome) => s with { Outcome = outcome, EndedAtStep = s.Step };
+    /// <summary>
+    /// The one place a run ends. After a tracked secret no end reads as done or as open work: it stays in history after any fix.
+    /// A failed run stays failed; <see cref="EndText"/> tells the secret beside it.
+    /// </summary>
+    private static RepoGitState End(RepoGitState s, string outcome) => s with
+    {
+        Outcome = s.SecretTracked && outcome != HygieneOutcomes.Failed ? HygieneOutcomes.SecretTrackedRotate : outcome,
+        EndedAtStep = s.Step,
+    };
+
+    /// <summary>Instance property: <c>"true"</c> once <see cref="SecretToReplace"/> holds, for an end that comes from outside the workflow.</summary>
+    public const string SecretToReplaceProperty = "Tamma:BrainCell:SecretToReplace";
+
+    /// <summary>The check found a secret that has to be replaced, whatever becomes of the run.</summary>
+    public static bool SecretToReplace(RepoGitState s) => s.SecretTracked || s.Outcome == HygieneOutcomes.SecretTrackedRotate;
+
+    /// <summary>The text of any end of a run: what ended it and, when there is one, the secret that has to be replaced.</summary>
+    public static string EndText(string text, bool secretToReplace)
+        => secretToReplace ? $"{text.TrimEnd('.')}. A secret was found in the repository and has to be replaced." : text;
 
     /// <summary>The wire <c>InternalStep</c> the client executes for the current step.</summary>
     public static InternalStep StepFor(RepoGitState s) => new()
@@ -347,7 +363,7 @@ public static class RepoGitPolicy
         _ => new DesktopStepDirective
         {
             Kind = DesktopDirectiveKinds.Escalate, StageId = s.EndedAtStep ?? "report",
-            ReasonCode = s.Outcome ?? "failed", Message = s.Outcome ?? "failed",
+            ReasonCode = s.Outcome ?? "failed", Message = EndText(s.Outcome ?? "failed", SecretToReplace(s)),
         },
     };
 

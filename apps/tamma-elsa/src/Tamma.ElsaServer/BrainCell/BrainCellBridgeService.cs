@@ -2430,7 +2430,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             Kind = DesktopDirectiveKinds.Halt,
             StageId = stageId,
             ReasonCode = ending.HaltCode,
-            Message = ending.Message,
+            Message = EndTextOf(state, ending.Message),
             OpenActions = openActions.Count > 0 ? openActions : null,
         });
         DesktopEventLedger.AppendTo(state.Properties, new DesktopRunEvent
@@ -2647,11 +2647,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
            && DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty))
                is { Kind: DesktopDirectiveKinds.Halt, ReasonCode: CancelledCode };
 
+    private static string EndTextOf(WorkflowState state, string text)
+        => RepoGitPolicy.EndText(text, PropString(state, RepoGitPolicy.SecretToReplaceProperty) == "true");
+
     private BrainCellResult<InternalCellDirectiveResponse> CancelledEnvelope(WorkflowState state)
         => Envelope(state, TerminalToken(state), new InternalCellDecision.Halt(new HaltReason
         {
             Code = HaltCode.Cancelled,
-            Message = "Cancelled by the user.",
+            Message = EndTextOf(state, Ending.Cancelled.Message),
             OpenActions = DirectiveOf(state)?.OpenActions?.ToList(),
         }));
 
