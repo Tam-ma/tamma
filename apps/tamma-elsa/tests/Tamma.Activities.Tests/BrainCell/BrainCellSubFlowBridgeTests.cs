@@ -314,6 +314,73 @@ public class BrainCellSubFlowBridgeTests
             JsonSerializer.Serialize(instance.WorkflowState).Should().NotContain("PRIVATE_").And.NotContain("Private summary");
     }
 
+    /// <summary>A success whose fixed words say otherwise moves a catalog flow on as little as any other.</summary>
+    [TestCase("step.failed", false)]
+    [TestCase("tracker_action.denied", false)]
+    [TestCase("project_probe.unsupported", false)]
+    [TestCase("skipped", false)]
+    [TestCase("git_action.no_remote; cancelled", false)]
+    [TestCase("tracker_action.a_new_word", false)]
+    [TestCase("git_action.no_remote", true)]
+    [TestCase("git_action.merged_locally_no_pr; hash_missing", true)]
+    [TestCase("It is in step.failed form.", true)]
+    public async Task A_success_that_its_own_words_deny_is_none(string notes, bool goesOn)
+    {
+        await CellAsync(SampleSubFlows.File("plan", Flow("", S("first"), S("look"), S("after"))));
+        var next = await _cell.NextAsync(await StartAsync(), "look", new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer, Notes = notes });
+        var stage = (next.Decision as InternalCellDecision.Execute)?.Step.StageId;
+        if (goesOn) stage.Should().Be("after");
+        else stage.Should().NotBe("after");
+        foreach (var instance in await InstancesAsync())
+            JsonSerializer.Serialize(instance.WorkflowState).Should().NotContain(notes);
+    }
+
+    /// <summary>The same for the receipt that brings a child's result to its parent. How the child itself ended still comes from the cell.</summary>
+    [TestCase("found", ChildOutcome.Completed, "step.failed", "gave")]
+    [TestCase("found", ChildOutcome.Completed, "sub_flow.a_new_word", "gave")]
+    [TestCase("found", ChildOutcome.Completed, "git_action.no_remote", "after")]
+    [TestCase("missing", ChildOutcome.Escalated, "step.failed", "other")]
+    [TestCase("stopped", ChildOutcome.Halted, "step.failed", "stop")]
+    public async Task A_join_that_its_own_words_deny_is_none(string result, ChildOutcome ended, string notes, string stage)
+    {
+        await CellAsync(Parent(), Child());
+        var parent = await StartAsync();
+        await _cell.NextAsync(ChildOf(parent), "look", Step(result));
+        StageOf((await JoinAsync(parent, ChildOf(parent).ElsaInstanceId, ended, new StepReceipt { Status = ReceiptStatus.Succeeded, Notes = notes })).Value!)
+            .Should().Be(stage);
+    }
+
+    /// <summary>
+    /// Whether a receipt counts is worked out once. What is read of the receipt as it was sent is here, each with its reason; all
+    /// else takes the one that was worked out.
+    /// </summary>
+    [Test]
+    public void The_receipt_as_it_was_sent_is_read_only_where_its_form_is_checked()
+    {
+        var dir = new DirectoryInfo(TestContext.CurrentContext.TestDirectory);
+        while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "src", "Tamma.ElsaServer", "BrainCell"))) dir = dir.Parent;
+        var code = System.IO.File.ReadAllLines(Path.Combine(dir!.FullName, "src", "Tamma.ElsaServer", "BrainCell", "BrainCellBridgeService.cs"));
+        var reads = new List<(string Method, int Count)>();
+        var method = string.Empty;
+        foreach (var line in code)
+        {
+            if (System.Text.RegularExpressions.Regex.Match(line, @"^    (?:public|private|internal) [^=;]*?(\w+)\(") is { Success: true } m) method = m.Groups[1].Value;
+            var n = System.Text.RegularExpressions.Regex.Matches(line, @"\brequest\s*[!?]?\.\s*Receipt\b").Count;
+            if (n > 0) reads.Add((method, n));
+        }
+        reads.GroupBy(r => r.Method).ToDictionary(g => g.Key, g => g.Sum(r => r.Count)).Should().BeEquivalentTo(new Dictionary<string, int>
+        {
+            // The checks of values, before the run is even loaded.
+            ["NextStepAsync"] = 1,
+            // Hands it once to the checks of its form, and once to the rule.
+            ["TryBuildNextStepInputAsync"] = 2,
+            // Another call: it judges a receipt for the client and moves no run.
+            ["EvaluateAsync"] = 4,
+        });
+        // The checks of its form return an error or nothing, so nothing of the receipt can come out of them.
+        code.Should().ContainSingle(l => l.Contains("SentReceiptError(") && l.TrimStart().StartsWith("private (int Status, string Code)? "));
+    }
+
     // ── waiting for a person ────────────────────────────────────────────
 
     [Test]

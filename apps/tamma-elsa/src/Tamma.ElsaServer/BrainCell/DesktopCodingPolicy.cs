@@ -87,9 +87,11 @@ public sealed record DesktopCodingState
     /// </summary>
     public string? RedEditMissing { get; init; }
 
-    /// <summary>The person had the red tests restored: from then on a change to them is theirs to decide, not a reviewer's.</summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public bool RedTestsKeptByPerson { get; init; }
+    /// <summary>
+    /// The person had the red tests restored: from then on a change to them is theirs to decide, not a reviewer's, until they approve
+    /// one. A round that was only a proposed one does not set it. Always written: a saved run without it counts as restored.
+    /// </summary>
+    public bool RedTestsKeptByPerson { get; init; } = true;
 
     /// <summary>The person wanted a change before the commit: the next approval of one is theirs, whether the work changed or not.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -164,6 +166,10 @@ public sealed record DesktopCodingState
 
     /// <summary>The client declared the <c>file_issue</c> capability (v2 only): a deferral is filed as a tracker issue.</summary>
     public bool FileIssueSupported { get; init; }
+
+    /// <summary>Tells this run's issue apart from another's (<see cref="DesktopFileIssue.RunMarkOf(Elsa.Workflows.ActivityExecutionContext)"/>). Set from the running flow each time, never saved.</summary>
+    [JsonIgnore]
+    public string? RunMark { get; init; }
 
     /// <summary>The deferral's tracker issue: planned, filed or not filed (<see cref="DesktopFileIssue"/>).</summary>
     public DesktopFiling? Filing { get; init; }
@@ -574,6 +580,7 @@ public static partial class DesktopCodingPolicy
             ApprovalChanges = approvalChanges && BrainCellProtocolVersion.IsAtLeastV2(BrainCellProtocolVersion.Normalize(protocolVersion)),
             IsBug = IsBugTask(issue.Labels),
             CommitSentBack = isChild && issue.CommitSentBack,
+            RedTestsKeptByPerson = false,
             IsRevisionRun = issue.Labels.Any(l => string.Equals(l.Trim(), RevisionLabel, StringComparison.OrdinalIgnoreCase)),
             DebugAvailable = debugAvailable,
             FileIssueSupported = fileIssueSupported,
@@ -644,7 +651,7 @@ public static partial class DesktopCodingPolicy
             TestsPassed = stageId == Red ? null : receipt.TestsPassed,
             LintPassed = receipt.LintPassed,
             ReviewApproved = receipt.ReviewApproved,
-            Notes = receipt.Notes is { } n && !disputed ? Truncate(n, 2_000) : null,
+            Notes = receipt.Notes is { } n && !disputed ? WireText.Shorten(n, 2_000) : null,
             Assumptions = disputed ? null : receipt.Assumptions,
             Refusal = receipt.Refusal,
             Dispute = receipt.Dispute,
@@ -765,16 +772,27 @@ public static partial class DesktopCodingPolicy
     {
         if (!IsDebugFanOut(s)) return null;
         var issue = DesktopCyclePolicy.ParseIssue(s.IssueJson);
+        // The person's words go as theirs, and whole: all of them, the present answer included.
+        var persons = s is { LastNotesBy: DesktopLoopSettle.ByPerson, LastNotes.Length: > 0 };
+        var said = DesktopAuthors.PersonsTexts(issue.PersonSaid, s.Said, s.LoopDirection, s.LoopDirectionBy);
+        if (persons)
+        {
+            // Kept on one line there; here it is as they wrote it.
+            var at = said.LastIndexOf(DesktopAuthors.Kept(s.LastNotes, s.LastNotesBy)!);
+            if (at >= 0) said[at] = s.LastNotes!;
+            else said.Add(s.LastNotes!);
+        }
         var prefix =
             (s.DebugFact is { } fact ? fact + " "
                 : $"The implementation of this task failed {s.MaxGreenAttempts.ToString(CultureInfo.InvariantCulture)} times against its red tests. ")
             + "Find the root cause from the failing runs, write it to the run folder, and do not change the red tests.\n\n"
             + (s.FailureNotes is { Length: > 0 } failure ? "Last failure notes:\n" + failure + "\n\n" : string.Empty)
-            + ((s.FailureNotes is null || s.LastNotesBy is not null) && s.LastNotes is { Length: > 0 } notes ? (s.LastNotesBy is { } by ? $"Answer from the {DesktopAuthors.Name(by)}:\n" : "Last failure notes:\n") + notes + "\n\n" : string.Empty);
+            + ((s.FailureNotes is null || s.LastNotesBy is not null) && !persons && s.LastNotes is { Length: > 0 } notes ? (s.LastNotesBy is { } by ? $"Answer from the {DesktopAuthors.Name(by)}:\n" : "Last failure notes:\n") + notes + "\n\n" : string.Empty);
         var child = new IssueContext
         {
-            Title = Truncate(DesktopRequest.Titled("Debug", issue), 256),
-            Summary = Truncate(prefix + DesktopRequest.TextOf(issue), 4_000),
+            Title = WireText.CutTitle(DesktopRequest.Titled("Debug", issue), 256),
+            Summary = WireText.Shorten(prefix + DesktopRequest.TextOf(issue), 4_000),
+            PersonSaid = said.Count > 0 ? said : null,
             Labels = issue.Labels,
             Language = issue.Language,
             Assumptions = issue.Assumptions,
@@ -855,7 +873,7 @@ public static partial class DesktopCodingPolicy
             SelfReview => (BrainRole.Implementer, ModelTier.Frontier, "developer", "self-review",
                 "Review the whole change (`git diff base...HEAD`) as its author against the design notes and the checklist. "
                 + "Write the diff summary and the test list to the run folder and report them as summary and test_report documents. "
-                + SelfReviewRules + RecheckOnly(s) + DirectionForReview(s)
+                + SelfReviewRules + RecheckOnly(s) + DirectionForReview(s) + DesktopAuthors.NewerThanDirection(s.Said, s.LoopDirection)
                 + DesktopAssumptions.CheckRule + " Report it in category acceptance.",
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Frontier, readRun) }),
             _ => throw new InvalidOperationException($"Stage '{s.Stage}' has no step."),
@@ -985,7 +1003,7 @@ public static partial class DesktopCodingPolicy
             Steps = s.Steps + 1,
             PendingWait = null,
             AutoRetriedStages = outcome == WaitForDesktopStepActivity.OutcomeSucceeded ? Array.Empty<string>() : s.AutoRetriedStages,
-            LastNotes = receipt?.Notes is { Length: > 0 } n ? Truncate(n, 2_000) : s.LastNotes,
+            LastNotes = receipt?.Notes is { Length: > 0 } n ? WireText.Shorten(n, 2_000) : s.LastNotes,
             LastNotesBy = receipt?.Notes is { Length: > 0 } ? null : s.LastNotesBy,
             IssueJson = DesktopAssumptions.Add(s.IssueJson, receiptJson, childResultsJson),
             TestsTotal = receipt?.Coding?.TestsTotal ?? s.TestsTotal,
@@ -1011,11 +1029,33 @@ public static partial class DesktopCodingPolicy
                 return RetryGreenWithRootCause(next, DebugNote);
             if (!s.IsAtLeastV2)
                 return Terminal(next, Escalate, "debug_failed", "The debug run did not find the root cause.");
+            // The person stopped the debugging: asking them the same here would be a second question.
+            if (ChildOf(childResultsJson) is { EndedByPerson: true })
+                return Stopped(next, "user_aborted");
+            // It was stopped from outside: starting it again would go against that.
+            if (ChildOf(childResultsJson) is { Outcome: "halted", ReasonCode: "cancelled" })
+                return AskWait(next with { LastResultCode = Debug + "|cancelled", AnsweredResultCode = null }, Green, "retries_exhausted",
+                    "The debugging was stopped, so the cause of the failing tests is not known. Tell Tamma what to change and continue, or stop?", personOnly: true);
             // The debug child did not complete: that spends a debug round, and debugging runs again.
             // Its result is its own, so a question it leads to never remembers an older green result.
             return DebugHandoff(next with { DebugRounds = s.DebugRounds + 1, LastResultCode = Debug + "|debug_failed" });
         }
 
+        if (outcome == WaitForDesktopStepActivity.OutcomeFailed && DesktopResultWords.Names(receipt?.Notes, DesktopResultWords.CommitLost))
+        {
+            var lost = next with { LastNotes = null, LastNotesBy = null, LastResultCode = $"{s.Stage}|{DesktopCyclePolicy.CommitLost}", AnsweredResultCode = null };
+            return CanAsk(s)
+                ? AskWait(lost, s.Stage, "step_failed", DesktopCyclePolicy.CommitLostQuestion, personOnly: true, originalReason: DesktopCyclePolicy.CommitLost)
+                : Terminal(lost, Escalate, DesktopCyclePolicy.CommitLost, DesktopCyclePolicy.CommitLostQuestion) with { EndNeedsPerson = true };
+        }
+        if (s.Stage == Verify && outcome == WaitForDesktopStepActivity.OutcomeFailed && DesktopResultWords.Names(receipt?.Notes, DesktopResultWords.ChangedCheckout))
+            return VerifyAgain(s, next);
+        // Only disturbed runs in a row are counted.
+        if (s.Stage == Verify && s.Attempts.ContainsKey(DesktopCyclePolicy.ChangedCheckout))
+        {
+            s = s with { Attempts = DesktopCyclePolicy.Without(s.Attempts, DesktopCyclePolicy.ChangedCheckout) };
+            next = next with { Attempts = s.Attempts };
+        }
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
         {
             if (CanAsk(s) && redEdit is not null)
@@ -1134,8 +1174,8 @@ public static partial class DesktopCodingPolicy
                     return AfterGreen(next);
                 if (redEdit is not null)
                     return ReviseRedEdit(next, redEdit, missing: null);
-                if (s.RedTestsKeptByPerson && CanAsk(s))
-                    return AskAboutRedEdit(next, sha, "retries_exhausted", missing: null, Truncate(receipt.Coding!.RedChangeReason!.Trim(), MaxReasonChars));
+                if (s.RedTestsKeptByPerson)
+                    return PersonDecidesRedChange(next, sha, missing: null, Truncate(receipt.Coding!.RedChangeReason!.Trim(), MaxReasonChars));
                 return Go(next with
                 {
                     ProposedRedTestsSha256 = sha,
@@ -1147,6 +1187,9 @@ public static partial class DesktopCodingPolicy
             case RedReview:
                 if (receipt?.ReviewApproved != true)
                     return RejectRedChange(next, receipt);
+                // Only a run from an older version comes here with the tests kept by the person.
+                if (s is { RedTestsKeptByPerson: true, ProposedRedTestsSha256: { } reviewed })
+                    return PersonDecidesRedChange(next, reviewed, s.RedEditMissing, s.ProposedRedChangeReason);
                 return AcceptRedChange(next);
 
             case Settle:
@@ -1191,6 +1234,9 @@ public static partial class DesktopCodingPolicy
         DesktopCodingState s, bool timedOut, string? choice, string? answer, string by = DesktopLoopSettle.ByPerson, bool keepCounters = false)
     {
         var next = Answered(s, timedOut, choice, answer, by, keepCounters);
+        // The person said that it is a bug: that answer was used, and the client starts debugging on this wait by itself. It is a normal
+        // debug run, and the click is no yes to a commit, a push, a pull request or anything outside: each follows its own rule there.
+        if (by == DesktopLoopSettle.ByPerson && s.PendingWait?.ReasonCode == RefusalDisputed && next.PendingWait?.ReasonCode == "needs_debug") return next;
         var wait = AutomaticAnswers.StaysWith(s.PendingWait, next.PendingWait, sameStage: next.Stage == s.Stage, by);
         return ReferenceEquals(wait, next.PendingWait) ? next : next with { PendingWait = wait };
     }
@@ -1203,7 +1249,7 @@ public static partial class DesktopCodingPolicy
             return s with { PendingWait = UpgradeExhaustedNeedsDebug(handed) };
         if (s.Stage == FileIssue && s.Filing is { } filing && DesktopFileIssue.IsApprovalWait(s.PendingWait))
         {
-            var (after, wait, done) = DesktopFileIssue.Answer(filing, timedOut, choice, FileIssue, s.WaitSeq + 1, s.WaitTimeoutSeconds);
+            var (after, wait, done) = DesktopFileIssue.Answer(filing, timedOut, choice, FileIssue, s.WaitSeq + 1, s.WaitTimeoutSeconds, s.RunMark);
             var answered = s with { PendingWait = wait, WaitSeq = wait is null ? s.WaitSeq : s.WaitSeq + 1, Filing = after };
             return done ? FinishFiling(answered) : answered;
         }
@@ -1265,7 +1311,7 @@ public static partial class DesktopCodingPolicy
                 IsRevision = true,
                 AutoRetriedStages = s.AutoRetriedStages.Append(s.Stage).Distinct(StringComparer.Ordinal).ToList(),
                 CommitNote = commitDeniedNote,
-                LastNotes = string.IsNullOrWhiteSpace(answer) ? oldNotes : Truncate(answer.Trim(), DesktopAuthors.MaxAnswerChars(by)),
+                LastNotes = string.IsNullOrWhiteSpace(answer) ? oldNotes : DesktopAuthors.Answer(answer, by),
                 LastNotesBy = string.IsNullOrWhiteSpace(answer) ? oldNotesBy : by,
                 AnsweredResultCode = s.KeepCountsOnAutoRetry ? remembered : null,
                 SameResultAutoAnswered = s.KeepCountsOnAutoRetry ? remembered : null,
@@ -1285,7 +1331,7 @@ public static partial class DesktopCodingPolicy
                 SelfReviewLoop = DesktopReviewSettle.IsSettleStage(s.Stage) ? s.SelfReviewLoop : null,
                 AlternativeAttempt = false,
                 CommitNote = commitDeniedNote,
-                LastNotes = string.IsNullOrWhiteSpace(answer) ? oldNotes : Truncate(answer.Trim(), DesktopAuthors.MaxAnswerChars(by)),
+                LastNotes = string.IsNullOrWhiteSpace(answer) ? oldNotes : DesktopAuthors.Answer(answer, by),
                 LastNotesBy = string.IsNullOrWhiteSpace(answer) ? oldNotesBy : by,
                 // The answered result is kept, so the same result straight after it asks again at once.
                 AnsweredResultCode = remembered,
@@ -1296,7 +1342,7 @@ public static partial class DesktopCodingPolicy
             return AfterSettleAnswer(cleared, settle, s.PendingWait, choice, by);
         return c switch
         {
-            "retry" => AfterRootCause(cleared, string.IsNullOrWhiteSpace(answer) ? null : Truncate(answer.Trim(), 2_000), by),
+            "retry" => AfterRootCause(cleared, string.IsNullOrWhiteSpace(answer) ? null : DesktopAuthors.Answer(answer, by), by),
             _ => Stopped(cleared, s.PendingWait.OriginalReasonCode ?? "needs_debug", by),
         };
     }
@@ -1521,7 +1567,7 @@ public static partial class DesktopCodingPolicy
 
     /// <summary>What is still open in a green result that did not succeed: its status and its own notes.</summary>
     private static string NotCounted(string status, StepReceipt? receipt)
-        => receipt?.Notes is { Length: > 0 } notes ? $"{status} Its notes: \"{Truncate(notes.Trim(), 1_000)}\"" : status;
+        => receipt?.Notes is { Length: > 0 } notes ? $"{status} Its notes: \"{WireText.Shorten(notes.Trim(), 1_000)}\"" : status;
 
     /// <summary>Spends a green attempt on an unexplained change. Out of attempts, it is asked about and not debugged.</summary>
     /// <param name="missing">See <see cref="DesktopCodingState.RedEditMissing"/>.</param>
@@ -1544,7 +1590,7 @@ public static partial class DesktopCodingPolicy
     }
 
     private const string RedEditFact = "The tests pass, but the tests written first were changed and no reason was given.";
-    private const string RedEditAfterRestore = "The tests written first were changed after you were asked about this work.";
+    private const string RedEditAfterRestore = "The tests written first were changed, and that is yours to decide.";
 
     /// <summary>Asks about the change in <paramref name="sha"/>. A client that cannot answer that question gets the one for <paramref name="olderReason"/>.</summary>
     /// <param name="changeReason">Why the step changed them, when it said so after the person had them restored.</param>
@@ -1554,9 +1600,16 @@ public static partial class DesktopCodingPolicy
         var open = s with { ProposedRedTestsSha256 = sha, ProposedRedChangeReason = s.RedTestsEditedSupported ? changeReason : null, RedEditMissing = missing };
         return s.RedTestsEditedSupported
             ? RedChangeWait(open)
-            : AskPerson(open, Green, olderReason,
-                (changeReason is null ? RedEditFact : RedEditAfterRestore) + " If you continue, they are put back and the step runs again. What should Tamma do differently?");
+            // The person had these tests restored: another change to them is theirs, whichever question the client knows.
+            : AskWait(open, Green, olderReason,
+                (changeReason is null ? RedEditFact : RedEditAfterRestore) + " If you continue, they are put back and the step runs again. What should Tamma do differently?",
+                personOnly: s.RedTestsKeptByPerson);
     }
+
+    /// <summary>The person had the tests restored: another change to them, in <paramref name="sha"/>, is theirs. A part that cannot ask ends for them.</summary>
+    private static DesktopCodingState PersonDecidesRedChange(DesktopCodingState s, string sha, string? missing, string? changeReason)
+        => CanAsk(s) ? AskAboutRedEdit(s, sha, "retries_exhausted", missing, changeReason)
+            : Terminal(s, Escalate, RedTestsEdited, RedEditAfterRestore) with { EndNeedsPerson = true };
 
     /// <summary>
     /// Pause for the person: they decide about exactly <see cref="DesktopCodingState.ProposedRedTestsSha256"/>, a change that
@@ -1631,6 +1684,7 @@ public static partial class DesktopCodingPolicy
         var accepted = AcceptRedChange(s with
         {
             RedEditMissing = null,
+            RedTestsKeptByPerson = false,
             LastNotes = null,
             LastNotesBy = null,
             // Measured failures keep their count: the approval says nothing about them.
@@ -1650,11 +1704,13 @@ public static partial class DesktopCodingPolicy
         if (!settle.IsDecided) return Go(next, SettleOrchestrator);
         if (settle.Trigger is not null) return LoopSettleWait(next, settle, prefix: string.Empty);
         var seq = s.WaitSeq + 1;
-        return next with
-        {
-            WaitSeq = seq,
-            PendingWait = DesktopReviewSettle.WaitFor(settle, s.Stage, seq, s.WaitTimeoutSeconds, RedReviewLabel, isPart: s.IsChild),
-        };
+        return next with { WaitSeq = seq, PendingWait = RedSettleWait(s, settle, seq) };
+    }
+
+    private static PendingHumanWait RedSettleWait(DesktopCodingState s, ReviewSettle settle, int seq)
+    {
+        var wait = DesktopReviewSettle.WaitFor(settle, s.Stage, seq, s.WaitTimeoutSeconds, RedReviewLabel, isPart: s.IsChild);
+        return s.RedTestsKeptByPerson ? wait.ForThePerson() : wait;
     }
 
     private static string LabelFor(ReviewSettle settle) => settle.ReviewStage == SelfReview ? SelfReviewLabel : RedReviewLabel;
@@ -1667,9 +1723,11 @@ public static partial class DesktopCodingPolicy
         {
             case SettleOutcome.AskAgain:
                 var seq = s.WaitSeq + 1;
-                return next with { WaitSeq = seq, PendingWait = DesktopReviewSettle.WaitFor(updated, s.Stage, seq, s.WaitTimeoutSeconds, RedReviewLabel, isPart: s.IsChild) };
+                return next with { WaitSeq = seq, PendingWait = RedSettleWait(s, updated, seq) };
+            case SettleOutcome.Accept when by != DesktopLoopSettle.ByPerson && next is { RedTestsKeptByPerson: true, ProposedRedTestsSha256: { } sha }:
+                return PersonDecidesRedChange(next, sha, next.RedEditMissing, next.ProposedRedChangeReason);
             case SettleOutcome.Accept:
-                return AcceptRedChange(next);
+                return AcceptRedChange(next with { RedTestsKeptByPerson = by != DesktopLoopSettle.ByPerson && next.RedTestsKeptByPerson });
             case SettleOutcome.Revise:
             {
                 var review = settle.ReviewStage;
@@ -1680,6 +1738,7 @@ public static partial class DesktopCodingPolicy
                     Attempts = new Dictionary<string, int>(next.Attempts) { [Green] = Math.Max(0, used - 1) },
                     ProposedRedTestsSha256 = null,
                     ProposedRedChangeReason = null,
+                    RedTestsKeptByPerson = s.RedTestsKeptByPerson || DesktopReviewSettle.SentBackByPerson(choice, by),
                     LastNotes = RedChangeRejectedNote,
                     LastNotesBy = null,
                     Stage = Green,
@@ -1770,7 +1829,7 @@ public static partial class DesktopCodingPolicy
         {
             Stage = Green,
             IsRevision = true,
-            LastNotes = Truncate(note, DesktopLoopSettle.MaxNoteChars(s.LoopDirection)),
+            LastNotes = WireText.Shorten(note, DesktopLoopSettle.MaxNoteChars(s.LoopDirection)),
             LastNotesBy = null,
             LastResultCode = $"{SelfReview}|{Green}|self_review_" + (loop.LastReason ?? "blocking"),
             AnsweredResultCode = null,
@@ -1813,7 +1872,7 @@ public static partial class DesktopCodingPolicy
         {
             Settle = settle,
             WaitSeq = seq,
-            PendingWait = DesktopLoopSettle.WaitFor(settle, s.Stage, seq, s.WaitTimeoutSeconds, LoopStopMessage(s, trigger), tried, prefix, isPart: s.IsChild),
+            PendingWait = DesktopLoopSettle.WaitFor(settle, s.Stage, seq, s.WaitTimeoutSeconds, LoopStopMessage(s, trigger), tried, prefix, isPart: s.IsChild, repeated: s.SelfReviewLoop?.Repeated),
         };
     }
 
@@ -1852,7 +1911,7 @@ public static partial class DesktopCodingPolicy
             Said = DesktopAuthors.Add(s.Said, "direction for the self-review loop", c.By, DesktopLoopSettle.SaidIn(c)),
             Stage = c.Replan ? Design : Green,
             IsRevision = true,
-            LastNotes = Truncate(
+            LastNotes = WireText.Shorten(
                 $"The self-review loop was stuck. Direction from the {who}: {c.Direction}.{open}"
                 + (c.Replan ? " Write new design notes that follow it; keep the red tests." : FixWholeClassNote), DesktopLoopSettle.MaxNoteChars(c.Direction)),
         };
@@ -1882,10 +1941,10 @@ public static partial class DesktopCodingPolicy
             + (d.Kind == DesktopFindingRisk.TechDebt ? " deferred the open findings as tech debt" : " accepted the open findings as a known issue")
             + (d.When == DesktopFindingRisk.WhenFixNext ? " (fix queued next)." : " (backlog).");
         var tried = s.SelfReviewLoop is { } l
-            ? $"{l.Rounds.ToString(CultureInfo.InvariantCulture)} self-review fix round(s), then a different approach on the frontier tier; last result: {DesktopReviewProgress.Explain(l)}."
+            ? DesktopFileIssue.TriedOf($"{l.Rounds.ToString(CultureInfo.InvariantCulture)} self-review fix round(s), then a different approach on the frontier tier", l, d.Shown)
             : null;
-        var filing = DesktopFileIssue.Plan(WorkflowId, "self-review", settle, d.Kind, d.When, d.By, d.SuggestedFix,
-            DesktopRequest.TitleOf(DesktopCyclePolicy.ParseIssue(s.IssueJson)), tried);
+        var filing = DesktopFileIssue.Plan(WorkflowId, "self-review", settle, d.Shown, d.Kind, d.When, d.By, d.SuggestedFix,
+            DesktopRequest.TitleOf(DesktopCyclePolicy.ParseIssue(s.IssueJson)), tried, s.RunMark);
         return s.IsAtLeastV2 && s.FileIssueSupported
             ? Go(deferred with { Filing = filing, DeferMessage = message }, FileIssue)
             : FinishFiling(deferred with { Filing = DesktopFileIssue.NotFiledAs(filing, DesktopFileIssue.Unsupported), DeferMessage = message });
@@ -1895,7 +1954,8 @@ public static partial class DesktopCodingPolicy
     /// asks the person (a child cannot ask: not filed).</summary>
     private static DesktopCodingState AfterFiling(DesktopCodingState next, DesktopFiling filing, string outcome, StepReceipt? receipt)
     {
-        var (f, needsApproval) = DesktopFileIssue.Apply(filing, outcome, receipt);
+        var (f, needsApproval) = DesktopFileIssue.Apply(filing, outcome, receipt, next.RunMark);
+        if (!needsApproval && f.Status == DesktopFileIssue.Pending) return next with { Filing = f };
         if (!needsApproval) return FinishFiling(next with { Filing = f });
         if (!CanAsk(next)) return FinishFiling(next with { Filing = DesktopFileIssue.NotFiledAs(f, DesktopFileIssue.CannotAsk) });
         var seq = next.WaitSeq + 1;
@@ -1980,7 +2040,7 @@ public static partial class DesktopCodingPolicy
             LastNotes = note ?? s.LastNotes,
             LastNotesBy = note is null ? s.LastNotesBy : null,
             FailureNotes = failure is null ? s.FailureNotes
-                : failure.Notes is { Length: > 0 } own ? Truncate(own, 2_000) : from == Verify ? VerifyFailedNote : "The red tests do not pass.",
+                : failure.Notes is { Length: > 0 } own ? WireText.Shorten(own, 2_000) : from == Verify ? VerifyFailedNote : "The red tests do not pass.",
             ProposedRedTestsSha256 = keepProposal ? s.ProposedRedTestsSha256 : null,
             ProposedRedChangeReason = keepProposal ? s.ProposedRedChangeReason : null,
             RedEditMissing = keepProposal ? s.RedEditMissing : null,
@@ -2037,7 +2097,7 @@ public static partial class DesktopCodingPolicy
                 AlternativeAttempt = false,
                 ProposedRedTestsSha256 = null,
                 ProposedRedChangeReason = null,
-                LastNotes = Truncate(
+                LastNotes = WireText.Shorten(
                     message + " The design has to change. Write new design notes that avoid this failure; keep the red tests."
                     + LastResult(s), 2_000),
                 LastNotesBy = null,
@@ -2316,7 +2376,7 @@ public static partial class DesktopCodingPolicy
         if (!string.IsNullOrWhiteSpace(issue.Language)) sb.Append("Language: ").Append(issue.Language).Append('\n');
 
         if (issue.OriginalRequest is { } request) sb.Append("\n## Original request\n\n").Append(Truncate(request, 4_000)).Append('\n');
-        sb.Append(DesktopAuthors.PersonsSection(issue.PersonSaid)).Append(DesktopAuthors.Section(s.Said));
+        sb.AppendPersons(issue.PersonSaid).AppendSaid(s.Said, s.IsRevision ? s.LastNotes : null, s.Stage is Design or Red or Green or Refactor or SelfReview ? s.LoopDirection : null);
         sb.AppendAssumptions(issue.Assumptions);
         if (s.Stage is Design or Red or Green or Refactor)
             sb.Append(DesktopLoopSettle.DirectionSection(s.LoopDirection, s.LoopDirectionBy, s.IsRevision ? s.LastNotes : null));

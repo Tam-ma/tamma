@@ -177,6 +177,56 @@ public class DesktopQuestionTextTests
         Say(Words("word", 1_200) + " end.").Should().BeOfType<LoopAnswer.AskAgain>().Which.Prefix.Should().Contain("1,205").And.Contain("1,000");
     }
 
+    /// <summary>What repeats in the question makes room for the proposal, also after an answer that could not be used.</summary>
+    [Test]
+    public void A_long_list_of_findings_does_not_push_a_proposal_out_of_its_question()
+    {
+        var fix = Words("fix", 500) + "to the end.";
+        var ids = Enumerable.Range(0, 32).Select(i => $"finding-{i:00}-with-an-id-of-32-ch").ToList();
+        var loop = new ReviewLoop { Rounds = 3, LastReason = DesktopReviewProgress.FindingRepeated, Repeated = ids };
+        var settle = Proposal("word", 60, findings: 1, assessed: 1);
+        settle = settle with
+        {
+            Trigger = DesktopReviewProgress.StuckReason, Decision = DesktopReviewSettle.Accept, ActionKey = DesktopReviewSettle.ActionAcceptProtected,
+            Loop = settle.Loop! with { Direction = null, DoneKind = "tech_debt", When = "backlog", SuggestedFix = fix },
+        };
+        void Same(PendingHumanWait asked, PendingHumanWait again)
+        {
+            asked.Question.Should().Contain(fix).And.MatchRegex(@"unfixed: (\d+,|.*and \d+ more)");
+            asked.Kind.Should().Be("action_approval");
+            again.Question.Should().Contain(fix, "the correction does not take its place");
+            (again.Kind, again.PersonOnly).Should().Be(("action_approval", true));
+            again.Question.Should().Contain("shorten it");
+            Chars(again.Question).Should().BeLessThanOrEqualTo(MaxQuestion);
+        }
+        var tooLong = Words("mine", 1_200);
+        const string none = "{}";
+        string Receipt() => BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Succeeded });
+
+        var cycle = I.Initial("""{"title":"t","labels":["tamma:docs"]}""", false, protocolVersion: "v2") with { Stage = I.SettleOrchestrator, Settle = settle, ReviewLoop = loop };
+        var asked = I.ApplyHumanResponse(I.Advance(cycle, W.OutcomeFailed, none) with { Settle = settle }, false, "nonsense", null);
+        Same(asked.PendingWait!, I.ApplyHumanResponse(asked, false, "tech_debt", tooLong).PendingWait!);
+
+        var coding = C.Initial("""{"title":"t","labels":["tamma:feature"]}""", false, "v2") with { Stage = C.SettleOrchestrator, Settle = settle, SelfReviewLoop = loop };
+        var codingAsked = C.ApplyHumanResponse(C.Advance(coding, W.OutcomeSucceeded, Receipt()) with { Settle = settle }, false, "nonsense", null);
+        Same(codingAsked.PendingWait!, C.ApplyHumanResponse(codingAsked, false, "tech_debt", tooLong).PendingWait!);
+
+        var debug = D.Initial() with { Stage = D.SettleOrchestrator, Settle = settle, ReviewLoop = loop };
+        var debugAsked = D.ApplyHumanResponse(D.Advance(debug, W.OutcomeSucceeded, Receipt()) with { Settle = settle }, false, "nonsense", null);
+        Same(debugAsked.PendingWait!, D.ApplyHumanResponse(debugAsked, false, "tech_debt", tooLong).PendingWait!);
+    }
+
+    /// <summary>What is taken out of a text does not make it short enough.</summary>
+    [Test]
+    public void A_fix_the_person_writes_is_measured_as_they_wrote_it()
+    {
+        var settle = Proposal("word", 60, findings: 1, assessed: 1) with { Decision = DesktopReviewSettle.Person };
+        var fix = Words("word", 900) + " Bearer " + new string('a', 200) + " end.";
+        DesktopLoopSettle.Answer(settle, Ask(settle), "tech_debt", fix).Should().BeOfType<LoopAnswer.AskAgain>().Which.Prefix.Should().Contain("1,113");
+        // White space at the ends is not part of it.
+        DesktopLoopSettle.Answer(settle, Ask(settle), "tech_debt", "  " + Words("word", 990) + "end.  \n").Should().BeOfType<LoopAnswer.Defer>();
+    }
+
     [Test]
     public void A_question_with_room_for_everything_leaves_nothing_out()
     {
@@ -467,12 +517,13 @@ public class DesktopQuestionTextTests
             Said = DesktopAuthors.Add(Array.Empty<SaidAtWait>(), "direction for the review", DesktopLoopSettle.ByPerson, direction),
         }, W.OutcomeBlocked, null);
         var part = PartOf(I.ApplyHumanResponse(asked, false, "revise", "Sort by date."));
-        part.Summary.Should().Contain(direction);
-        part.PersonSaid.Should().ContainSingle("the direction is there once, and whole").Which.Should().Be("Sort by date.");
+        part.PersonSaid.Should().Equal(new[] { direction, "Sort by date." }, "the direction is there once, and whole");
+        part.Summary.Should().NotContain(direction);
 
         // A long result of a step makes room for it.
         var failed = PartOf(asked with { PendingWait = null, Stage = I.Implement, IsRevision = true, DelegatesCoding = true, LastNotes = new string('n', 3_900), LastNotesBy = null });
-        failed.Summary.Should().Contain(direction).And.Contain("more characters are not shown here");
+        failed.PersonSaid.Should().Equal(direction);
+        failed.Summary.Should().Contain("more characters are not shown here");
         Chars(failed.Summary!).Should().BeLessThanOrEqualTo(4_000);
     }
 

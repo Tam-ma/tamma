@@ -48,7 +48,7 @@ public static partial class DesktopCodingPolicy
             {
                 VerifyRerun = true,
                 IsRevision = true,
-                LastNotes = Truncate("The last run failed on the machine or the network, not on the code. Run the same checks once more." + output, 2_000),
+                LastNotes = WireText.Shorten("The last run failed on the machine or the network, not on the code. Run the same checks once more." + output, 2_000),
                 LastNotesBy = null,
             };
 
@@ -67,11 +67,11 @@ public static partial class DesktopCodingPolicy
         {
             Attempts = attempts,
             VerifyRerun = false,
-            LastNotes = Truncate(VerifyFailedNote
+            LastNotes = WireText.Shorten(VerifyFailedNote
                 + (checks.Count > 0 ? $" Failed: {string.Join(", ", checks)}." : string.Empty)
                 + (named.Count > 0 ? $" Problems: {string.Join(", ", named)}." : string.Empty) + output, 2_000),
             LastNotesBy = null,
-            FailureNotes = measured ? receipt!.Notes is { Length: > 0 } own ? Truncate(own, 2_000) : VerifyFailedNote : s.FailureNotes,
+            FailureNotes = measured ? receipt!.Notes is { Length: > 0 } own ? WireText.Shorten(own, 2_000) : VerifyFailedNote : s.FailureNotes,
             LastResultCode = result,
             AnsweredResultCode = s.AnsweredResultCode == result ? result : null,
         };
@@ -90,6 +90,28 @@ public static partial class DesktopCodingPolicy
             return OutOfRefusals(counted, Green, fact is null ? attempts[Green] : attempts[VerifyRounds]);
         return fact is not null ? DebugHandoff(counted with { DebugFact = fact }) : counted with { Stage = Green, IsRevision = true };
     }
+
+    /// <summary>The files changed while the checks ran: nothing failed, so nothing goes to the developer. The checks run again, on a count of their own.</summary>
+    private static DesktopCodingState VerifyAgain(DesktopCodingState s, DesktopCodingState next)
+    {
+        var used = s.Attempts.GetValueOrDefault(DesktopCyclePolicy.ChangedCheckout) + 1;
+        next = next with
+        {
+            Attempts = new Dictionary<string, int>(s.Attempts) { [DesktopCyclePolicy.ChangedCheckout] = used },
+            LastResultCode = $"{Verify}|{DesktopCyclePolicy.ChangedCheckout}",
+            AnsweredResultCode = null,
+            LastNotes = DesktopCyclePolicy.CheckAgainNote,
+            LastNotesBy = null,
+            IsRevision = true,
+        };
+        if (used <= MaxVerifyAgain) return next;
+        var question = DesktopCyclePolicy.KeepsChangingQuestion(used);
+        return CanAsk(s)
+            ? AskWait(next, Verify, "step_failed", question, personOnly: true, originalReason: DesktopCyclePolicy.ChangedCheckout)
+            : Terminal(next, Escalate, DesktopCyclePolicy.ChangedCheckout, question) with { EndNeedsPerson = true };
+    }
+
+    private const int MaxVerifyAgain = 3;
 
     /// <summary>The tests pass, but they are not the accepted ones: back for repair. A named problem, so a green in between does not start its count over.</summary>
     private static DesktopCodingState VerifiedWithOtherTests(DesktopCodingState s, DesktopCodingState next)

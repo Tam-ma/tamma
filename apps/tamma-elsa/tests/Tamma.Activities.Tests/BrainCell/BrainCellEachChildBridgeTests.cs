@@ -102,12 +102,13 @@ public class BrainCellEachChildBridgeTests
     }
 
     /// <summary>Reports every child of the answer: <c>ok</c>, <c>conflict</c>, <c>escalated</c>, <c>halted</c>, <c>none</c> to leave it out.</summary>
-    private Task<BrainCellResult<InternalCellDirectiveResponse>> JoinAsync(InternalCellDirectiveResponse parent, string[] reported, ReceiptStatus? status = null, string[]? outcomes = null)
+    private Task<BrainCellResult<InternalCellDirectiveResponse>> JoinAsync(InternalCellDirectiveResponse parent, string[] reported, ReceiptStatus? status = null, string[]? outcomes = null, string? notes = null)
     {
         var children = Body(parent).Children;
         return SendAsync(parent, "parts", new StepReceipt
         {
             Status = status ?? (reported.All(r => r == "ok") ? ReceiptStatus.Succeeded : ReceiptStatus.Failed),
+            Notes = notes,
             Items = children.Zip(reported).Where(c => c.Second != "none").Select(c => new StepReceiptItem
             {
                 Id = c.First.Target, Status = c.Second switch { "ok" => "succeeded", "halted" or "cancelled" => "unknown", _ => "failed" },
@@ -308,6 +309,61 @@ public class BrainCellEachChildBridgeTests
         var parent = await SpawnedAsync(1);
         await EndChildrenAsync(parent, "fine");
         Is(await JoinAsync(parent, new[] { "ok" }, ReceiptStatus.Failed), 400, "invalid_items");
+    }
+
+    /// <summary>A success whose fixed words say otherwise joins nothing: the stage failed as a whole, and no part is called a failed one.</summary>
+    [TestCase("step.failed", false)]
+    [TestCase("sub_flow.a_new_word", false)]
+    [TestCase("git_action.no_remote", true)]
+    public async Task A_join_that_its_own_words_deny_is_none(string notes, bool goesOn)
+    {
+        await CellAsync(Plan(EachChild(each: Parallel, fields: Asks), S("after")), Child());
+        var parent = await SpawnedAsync(2);
+        await EndChildrenAsync(parent, "fine", "fine");
+        var joined = await JoinAsync(parent, new[] { "ok", "ok" }, notes: notes);
+        joined.Ok.Should().BeTrue($"{joined.StatusCode} {joined.Error}");
+        if (goesOn)
+        {
+            StageOf(joined.Value!).Should().Be("after");
+            return;
+        }
+        WaitOf(joined.Value!).ReasonCode.Should().Be("child_escalated");
+        var state = JsonSerializer.Serialize(await _cell.ExportStateAsync(parent.ElsaInstanceId));
+        state.Should().NotContain(notes).And.NotContain("merge_conflict");
+
+        // Nothing was brought together, so a person who starts the stage again starts these flows again.
+        var again = await _cell.RespondAsync(joined.Value!, WaitOf(joined.Value!).WaitId, "retry");
+        TargetsOf(again).Should().Equal("target-0", "target-1");
+        await EndChildrenAsync(again, "fine", "fine");
+        StageOf(await JoinedAsync(again, "ok", "ok")).Should().Be("after");
+    }
+
+    /// <summary>One after the other, no further flow is started after it, also where a failed part would not stop them. What was joined before stays.</summary>
+    [TestCase("ok", "fine")]
+    [TestCase("escalated", "gave_up")]
+    public async Task After_a_join_that_its_own_words_deny_no_further_flow_starts(string reported, string ended)
+    {
+        await CellAsync(Plan(EachChild(each: """ "max": 8, "on_error": "continue" """, fields: Asks), S("after")), Child());
+        var at = await SpawnedAsync(3);
+        await EndChildrenAsync(at, "fine");
+        at = await JoinedAsync(at, "ok");
+        await EndChildrenAsync(at, ended);
+        var joined = await JoinAsync(at, new[] { reported }, ReceiptStatus.Succeeded, notes: "step.failed");
+        joined.Ok.Should().BeTrue($"{joined.StatusCode} {joined.Error}");
+        WaitOf(joined.Value!).ReasonCode.Should().Be("child_escalated");
+        (await ChildrenAsync(at.ElsaInstanceId)).Should().HaveCount(2);
+        TargetsOf(await _cell.RespondAsync(joined.Value!, WaitOf(joined.Value!).WaitId, "retry")).Should().Equal("target-1");
+    }
+
+    /// <summary>A flow that a person stopped stays stopped, whatever the words beside it.</summary>
+    [Test]
+    public async Task A_stop_by_a_person_wins_over_a_join_that_its_own_words_deny()
+    {
+        await CellAsync(Plan(EachChild(fields: Halts, each: Parallel), S("after")), Child());
+        var at = await SpawnedAsync(2);
+        await EndAsync(Body(at).Children[0], "person");
+        await EndAsync(Body(at).Children[1], "fine");
+        CodeOf((await JoinAsync(at, new[] { "halted", "ok" }, ReceiptStatus.Succeeded, notes: "step.failed")).Value!).Should().Be("cancelled");
     }
 
     [Test]

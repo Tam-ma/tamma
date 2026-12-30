@@ -95,6 +95,51 @@ public class DesktopAskAgainTests
         paths.Should().Contain("coding/stricter/approve/no words/open/person").And.Contain("debug/stricter/approve/no words/open/person");
     }
 
+    /// <summary>The walk above looks at questions with a new id. These keep theirs.</summary>
+    [Test]
+    public void A_question_that_is_handed_over_as_it_is_becomes_the_persons_in_requirements_and_triage()
+    {
+        void IsThePersons(PendingHumanWait before, PendingHumanWait? after, string path)
+        {
+            after.Should().NotBeNull(path);
+            (after!.WaitId, after.ReasonCode, after.PersonOnly, after.HandedOver, after.AutomaticRound).Should().Be((before.WaitId, before.ReasonCode, true, true, false), path);
+            after.Options.Should().OnlyContain(o => o.ActionKey == null && !o.Orchestrator, path);
+        }
+        PendingHumanWait Persons(string stage) => new PendingHumanWait
+        {
+            WaitId = $"wait-{stage}-1", Kind = "escalation", Purpose = WaitPurposes.TechnicalStop, ReasonCode = "blocked", OriginalReasonCode = "blocked", Question = "The step is blocked. Continue, or stop?",
+            Options = new[] { new DesktopWaitOption("retry", "Continue"), new DesktopWaitOption("abort", "Stop") },
+        }.ForThePerson();
+
+        var requirements = DesktopRequirementsPolicy.Initial();
+        requirements = requirements with { PendingWait = Persons(requirements.Stage) };
+        var triage = DesktopTriagePolicy.Initial("""{"title":"t"}""", protocolVersion: "v2");
+        triage = triage with { PendingWait = Persons(triage.Stage) };
+        foreach (var (choice, by) in new[] { ("retry", DesktopLoopSettle.ByOrchestrator), ("abort", DesktopLoopSettle.ByOrchestrator), ("retry", DesktopLoopSettle.ByUnknown) })
+        {
+            var askedRequirements = DesktopRequirementsPolicy.ApplyHumanResponse(requirements, false, choice, by);
+            IsThePersons(requirements.PendingWait!, askedRequirements.PendingWait, $"requirements/{choice}/{by}");
+            DesktopRequirementsPolicy.ApplyHumanResponse(askedRequirements, false, "retry").PendingWait.Should().BeNull();
+            var askedTriage = DesktopTriagePolicy.ApplyHumanResponse(triage, false, choice, by);
+            IsThePersons(triage.PendingWait!, askedTriage.PendingWait, $"triage/{choice}/{by}");
+            DesktopTriagePolicy.ApplyHumanResponse(askedTriage, false, "retry").PendingWait.Should().BeNull();
+        }
+    }
+
+    [Test]
+    public void An_empty_retry_without_a_name_leaves_the_debugging_question_with_the_person()
+    {
+        var s = P.Initial("""{"title":"t","labels":["tamma:feature"]}""", false, "v2") with { Stage = P.Green, RedTestsSha256 = new string('a', 64) };
+        for (var i = 0; i < 20 && s.PendingWait is null; i++)
+            s = P.Advance(s with { Stage = P.Green }, Tamma.Activities.BrainCell.WaitForDesktopStepActivity.OutcomeFailed, """{"status":"failed","tests_passed":false,"notes":"2 tests fail"}""");
+        s.PendingWait!.ReasonCode.Should().Be("needs_debug");
+        var again = P.ApplyHumanResponse(s, false, "retry", null, DesktopLoopSettle.ByUnknown);
+        (again.Stage, again.DebugRounds).Should().Be((P.Green, 0));
+        (again.PendingWait!.PersonOnly, again.PendingWait.HandedOver).Should().Be((true, true));
+        P.ApplyHumanResponse(again, false, "retry", null, DesktopLoopSettle.ByUnknown).PendingWait!.PersonOnly.Should().BeTrue();
+        P.ApplyHumanResponse(again, false, "retry", "The cache key is wrong.").PendingWait.Should().BeNull();
+    }
+
     /// <summary>One door for every answer in each flow: a new flow, or a new place that asks again, can't forget the rule.</summary>
     [Test]
     public void Every_flow_takes_its_answers_through_the_one_rule()

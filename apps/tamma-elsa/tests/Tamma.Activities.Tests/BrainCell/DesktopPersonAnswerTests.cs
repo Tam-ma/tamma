@@ -244,7 +244,7 @@ public class DesktopPersonAnswerTests
 
         var again = I.ApplyHumanResponse(AcceptanceWithGaps(I.ApplyHumanResponse(asked, false, "revise", first)), false, "revise", second);
         var brief = C.StepFor(C.Initial(PartJson(again), isChild: true, protocolVersion: "v2")).Brief;
-        brief.Should().Contain("## What the person wrote").And.Contain("> " + second).And.Contain("- \"First: ").And.NotContain("end-one", "what came before is shortened");
+        brief.Should().Contain("## What the person wrote").And.Contain("> " + second).And.Contain(first, "what came before is whole too while there is room");
         brief.IndexOf(second, StringComparison.Ordinal).Should().BeLessThan(brief.IndexOf("First: ", StringComparison.Ordinal));
 
         var empty = PartOf(I.ApplyHumanResponse(asked, false, "revise", null));
@@ -268,11 +268,67 @@ public class DesktopPersonAnswerTests
 
     private const string PersonsWords = "Sort by the raw value, not by the label.";
 
+    /// <summary>A client that cannot answer the question about the tests gets the general one, which is as much the person's.</summary>
+    [Test]
+    public void After_a_restore_the_general_question_about_another_change_is_the_persons_too()
+    {
+        var s = Green(AtGreen() with { RedTestsKeptByPerson = true }, ChangedSha, "Criterion 2 needs it.");
+        s.PendingWait!.ReasonCode.Should().Be("retries_exhausted");
+        s.PendingWait.PersonOnly.Should().BeTrue();
+        var auto = C.ApplyHumanResponse(s, false, "retry", "Go on.", DesktopLoopSettle.ByOrchestrator);
+        (auto.PendingWait!.WaitId, auto.PendingWait.HandedOver).Should().Be((s.PendingWait.WaitId, true));
+    }
+
+    [Test]
+    public void The_reviewer_knows_what_the_person_wrote_after_their_direction()
+    {
+        const string newer = "The label is right after all.";
+        IReadOnlyList<SaidAtWait> said = DesktopAuthors.Add(DesktopAuthors.Add(Array.Empty<SaidAtWait>(), "direction", DesktopLoopSettle.ByPerson, PersonsWords), "answer at green", DesktopLoopSettle.ByPerson, newer);
+        void Knows(string brief)
+        {
+            brief.Should().Contain("judge it by it").And.Contain("the newer words count");
+            brief.IndexOf(newer, StringComparison.Ordinal).Should().BeGreaterThan(-1);
+        }
+        Knows(C.StepFor(AtSelfReview() with { LoopDirection = PersonsWords, LoopDirectionBy = DesktopLoopSettle.ByPerson, Said = said }).Brief);
+        Knows(I.StepFor(AtImplement() with { Stage = I.Review, LoopDirection = PersonsWords, LoopDirectionBy = DesktopLoopSettle.ByPerson, Said = said }).Brief);
+        I.StepFor(AtImplement() with { Stage = I.Review, LoopDirection = PersonsWords, LoopDirectionBy = DesktopLoopSettle.ByPerson, Said = said.Take(1).ToList() }).Brief
+            .Should().NotContain("the newer words count");
+    }
+
+    // ── a stop inside a debugging part ──────────────────────────────────
+
+    [Test]
+    public void A_persons_stop_in_a_debugging_part_is_not_followed_by_a_second_question()
+    {
+        string Ended(DesktopDebugState s) => JsonSerializer.Serialize(D.TerminalDirective(s), DesktopStepMailbox.Json);
+        var fix = D.Initial(approvalChanges: true) with { Stage = D.Fix };
+        var stops = new[]
+        {
+            D.Advance(fix, W.OutcomeFailed, null, abortedByPerson: true),
+            D.ApplyHumanResponse(D.Advance(fix, W.OutcomeDenied, null), false, "abort"),
+            D.ApplyHumanResponse(D.Advance(fix, W.OutcomeBlocked, """{"status":"blocked"}"""), false, D.ChoiceStop),
+            D.ApplyHumanResponse(DebugProposal(DesktopReviewProgressOtherFlowsTests.StuckDebug()), false, "abort"),
+        };
+        foreach (var s in stops)
+        {
+            s.IsTerminal.Should().BeTrue();
+            Ended(s).Should().Contain("\"endedByPerson\":true", s.ReasonCode);
+        }
+        // Not the person's stop.
+        Ended(D.ApplyHumanResponse(D.Advance(fix, W.OutcomeBlocked, """{"status":"blocked"}"""), timedOut: true, null)).Should().NotContain("endedByPerson");
+        Ended(D.ApplyHumanResponse(D.Advance(fix, W.OutcomeBlocked, """{"status":"blocked"}"""), false, D.ChoiceStop, by: DesktopLoopSettle.ByOrchestrator)).Should().NotContain("endedByPerson");
+
+        var parent = AtGreen() with { Stage = C.Debug, DebugAvailable = true };
+        var after = C.Advance(parent, W.OutcomeFailed, null, Children(new DesktopChildResult("debug-1", "escalated", ReasonCode: "needs_person", EndedByPerson: true)));
+        (after.Stage, after.PendingWait).Should().Be((C.Escalate, null));
+        C.Advance(parent, W.OutcomeFailed, null, Children(new DesktopChildResult("debug-1", "escalated", ReasonCode: "needs_person"))).IsTerminal.Should().BeFalse("any other end goes on as before");
+    }
+
     [Test]
     public void The_persons_direction_reaches_the_next_pass_in_their_own_words()
     {
-        var words = PersonsWords + string.Concat(Enumerable.Repeat(" Keep the header row.", 44));
-        words.Length.Should().BeInRange(900, 1_000);
+        var words = PersonsWords + string.Concat(Enumerable.Repeat(" Keep the header row.", 185));
+        words.Length.Should().BeInRange(3_800, 4_000);
 
         var coding = C.ApplyHumanResponse(CodingProposal(DesktopReviewProgressTests.Stuck()), false, "retry", words);
         coding.Stage.Should().Be(C.Green);
@@ -292,7 +348,7 @@ public class DesktopPersonAnswerTests
         I.StepFor(cycle with { LastNotes = "The build failed." }).Brief.Should().Contain(words);
         I.StepFor(cycle with { Stage = I.Push, LastNotes = null }).Brief.Should().NotContain("## Direction for this work");
         var part = cycle with { DelegatesCoding = true };
-        PartOf(part with { LastNotes = "The build failed." }).Summary.Should().Contain(words);
+        C.StepFor(C.Initial(PartJson(part with { LastNotes = "The build failed." }), isChild: true, protocolVersion: "v2")).Brief.Should().Contain(words).And.Contain("The build failed.");
         C.StepFor(coding with { LastNotes = "The build failed." }).Brief.Should().Contain(words);
 
         // Many findings do not push it out.
@@ -303,7 +359,7 @@ public class DesktopPersonAnswerTests
 
         // A longer one says that it was cut.
         var longer = C.ApplyHumanResponse(CodingProposal(DesktopReviewProgressTests.Stuck()), false, "retry", words + words);
-        longer.LoopDirection!.Length.Should().Be(1_000);
+        longer.LoopDirection!.Length.Should().Be(4_000);
         longer.LoopDirection.Should().EndWith("[cut here: the person wrote more]");
     }
 
@@ -492,7 +548,7 @@ public class DesktopPersonAnswerTests
     [Test]
     public void The_new_marks_are_left_out_of_a_state_that_does_not_need_them_and_read_as_unset()
     {
-        var names = new[] { "gapsBesideWords", "planRefusedByPerson", "acceptanceRefusedByPerson", "redTestsKeptByPerson", "refusedSha256", "needsPerson", "commitSentBack", "sentBackActions", "endNeedsPerson" };
+        var names = new[] { "gapsBesideWords", "planRefusedByPerson", "acceptanceRefusedByPerson", "refusedSha256", "needsPerson", "commitSentBack", "sentBackActions", "endNeedsPerson" };
         foreach (var json in new[] { I.Serialize(AtImplement()), C.Serialize(AtGreen()), R.Serialize(R.Initial()) })
             foreach (var name in names) json.Should().NotContainEquivalentOf($"\"{name}\"");
         R.Deserialize(R.Serialize(R.Initial())).NeedsPerson.Should().BeFalse();

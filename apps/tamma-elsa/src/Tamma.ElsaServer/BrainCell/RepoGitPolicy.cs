@@ -45,7 +45,11 @@ public sealed record RepoGitState
 /// <summary>Counts and outcome read from one client receipt.</summary>
 public sealed record RepoGitReceipt(
     string Outcome, int? Secret = null, int? Generated = null, int? Local = null,
-    int? RulesAdded = null, int? FilesUntracked = null);
+    int? RulesAdded = null, int? FilesUntracked = null)
+{
+    /// <summary>False when the check found a secret and something else about it failed: what it found is told, and nothing is built on it.</summary>
+    public bool CheckCounts { get; init; } = true;
+}
 
 /// <summary>
 /// The routing rules of the two repo-hygiene workflows (contract v1,
@@ -153,11 +157,17 @@ public static class RepoGitPolicy
     // The generic receipt also accepts notes, document summaries and arbitrary action keys.
     public static string ReceiptJsonFor(string step, StepReceipt receipt)
     {
+        var secret = (step, receipt.Outcome) is (HygieneCheck, "secret-staged" or "secret-tracked") or (Push, "blocked-secret");
+        // A success whose fixed words say otherwise is none. A step that found a secret may also call itself blocked by it.
+        var allowed = receipt.Outcome is { } own && (secret || DesktopResultWords.AllowedInStep.ContainsKey((step, own))) ? own : null;
+        var stands = (receipt.Status == ReceiptStatus.Succeeded || (secret && receipt.Status == ReceiptStatus.Blocked))
+            && receipt.ActionOutcome is (null or ActionOutcome.Done)
+            && !DesktopResultWords.DenySuccess(receipt.Notes, allowed);
         var outcome = (step, receipt.Outcome) switch
         {
-            (HygieneCheck, "secret-staged" or "secret-tracked") or (Push, "blocked-secret") => receipt.Outcome,
-            _ when receipt.Status != ReceiptStatus.Succeeded
-                || receipt.ActionOutcome is not (null or ActionOutcome.Done) => "failed",
+            // What was found is told in any case; whether the check counts goes with it.
+            _ when secret => receipt.Outcome,
+            _ when !stands => "failed",
             (Stage, "staged" or "nothing-to-commit") or (HygieneCheck, "clean" or "gaps-found")
                 or (Propose, "proposed" or "nothing-to-propose") or (Apply, "applied" or "skipped" or "proposal-changed")
                 or (Commit, "committed") or (Push, "pushed" or "not-requested") => receipt.Outcome,
@@ -178,6 +188,7 @@ public static class RepoGitPolicy
                 _ => "succeeded",
             },
             outcome,
+            check_counts = secret && !stands ? false : (bool?)null,
             counts,
             rules_added = receipt.RulesAdded is >= 0 ? receipt.RulesAdded : null,
             files_untracked = receipt.FilesUntracked is >= 0 ? receipt.FilesUntracked : null,
@@ -215,7 +226,10 @@ public static class RepoGitPolicy
             return new RepoGitReceipt(
                 string.IsNullOrWhiteSpace(outcome) ? "failed" : outcome!,
                 counts("secret"), counts("generated"), counts("local"),
-                number("rules_added"), number("files_untracked"));
+                number("rules_added"), number("files_untracked"))
+            {
+                CheckCounts = !(root.TryGetProperty("check_counts", out var stands) && stands.ValueKind == JsonValueKind.False),
+            };
         }
         catch (JsonException)
         {
@@ -235,7 +249,7 @@ public static class RepoGitPolicy
             RulesAdded = r.RulesAdded ?? s.RulesAdded,
             FilesUntracked = r.FilesUntracked ?? s.FilesUntracked,
         };
-        return s.WorkflowId == GitCommitPushId ? AdvanceGit(withCounts, r.Outcome) : AdvanceHygiene(withCounts, r.Outcome);
+        return s.WorkflowId == GitCommitPushId ? AdvanceGit(withCounts, r.Outcome) : AdvanceHygiene(withCounts, r);
     }
 
     private static RepoGitState AdvanceGit(RepoGitState s, string outcome) => (s.Step, outcome) switch
@@ -256,8 +270,10 @@ public static class RepoGitPolicy
         _ => End(s, GitOutcomes.Failed),
     };
 
-    private static RepoGitState AdvanceHygiene(RepoGitState s, string outcome) => (s.Step, outcome) switch
+    private static RepoGitState AdvanceHygiene(RepoGitState s, RepoGitReceipt r) => (s.Step, r.Outcome) switch
     {
+        // Nothing is proposed after a check that does not count, and the end says that a secret has to be replaced.
+        (HygieneCheck, "secret-staged" or "secret-tracked") when !r.CheckCounts => End(s, HygieneOutcomes.SecretTrackedRotate),
         (HygieneCheck, "clean") => End(s, HygieneOutcomes.Clean),
         (HygieneCheck, "gaps-found") => s with { Step = Propose },
         (HygieneCheck, "secret-staged") => s with { Step = Propose },

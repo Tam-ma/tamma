@@ -371,11 +371,13 @@ public class DesktopReviewProgressOtherFlowsTests
         => C.Initial("""{"title":"Add CSV export","labels":["tamma:docs"]}""", false, protocolVersion: "v2", acceptanceSupported: acceptance);
 
     /// <summary>The same finding three review rounds in a row (a different approach in between): stuck.</summary>
-    internal static DesktopCycleState StuckCycle(bool acceptance = false)
+    internal static DesktopCycleState StuckCycle(bool acceptance = false) => StuckCycle(new[] { "ac1" }, acceptance);
+
+    internal static DesktopCycleState StuckCycle(IReadOnlyList<string> ids, bool acceptance = false)
     {
         var s = Cycle(acceptance);
         for (var i = 0; i < 3; i++)
-            s = C.Advance(s with { Stage = C.Review }, W.OutcomeNeedsRevision, CycleReview(("ac1", "major", "acceptance")));
+            s = C.Advance(s with { Stage = C.Review }, W.OutcomeNeedsRevision, CycleReview(ids.Select(id => (id, "major", "acceptance")).ToArray()));
         return s;
     }
 
@@ -395,13 +397,15 @@ public class DesktopReviewProgressOtherFlowsTests
         }) ?? throw new AssertionException("the receipt was refused");
 
     /// <summary>The same fix-review finding three rounds in a row (a different approach in between): stuck.</summary>
-    internal static DesktopDebugState StuckDebug(string id = "leak", string severity = "major", string category = "plan")
+    internal static DesktopDebugState StuckDebug(string id = "leak", string severity = "major", string category = "plan") => StuckDebug(new[] { id }, severity, category);
+
+    internal static DesktopDebugState StuckDebug(IReadOnlyList<string> ids, string severity = "major", string category = "plan")
     {
         var s = DesktopDebugPolicyTestsAccess.AtVerify();
         for (var i = 0; i < 3; i++)
         {
             s = D.Advance(s, Ok, DesktopDebugPolicyTests.VerifyReceipt());
-            s = D.Advance(s, Ok, Review((id, severity, category)));
+            s = D.Advance(s, Ok, Review(ids.Select(id => (id, severity, category)).ToArray()));
             if (s.Stage != D.Fix) break;
             s = D.Advance(s, Ok, Fix((char)('1' + i)));
         }

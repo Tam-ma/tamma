@@ -98,7 +98,8 @@ public static partial class CatalogFlowPolicy
     /// The receipt a fan-in resumes the parent with, made from the cell's own record of each child. The one
     /// thing taken from the client: a completed part could not be brought together with the others.
     /// </summary>
-    public static string ChildrenReceiptJson(StepReceipt receipt, IReadOnlyList<DesktopChildRequest> children, IReadOnlyList<string> childIds, IReadOnlyList<DesktopChildResult> results)
+    /// <param name="counts">Whether the client's receipt counts. Without it nothing was brought together: the stage failed as a whole, and each part keeps how it ended.</param>
+    public static string ChildrenReceiptJson(StepReceipt receipt, IReadOnlyList<DesktopChildRequest> children, IReadOnlyList<string> childIds, IReadOnlyList<DesktopChildResult> results, bool counts)
     {
         var items = children.Select((child, i) =>
         {
@@ -115,9 +116,10 @@ public static partial class CatalogFlowPolicy
         }).ToList();
         return BrainCellWire.Serialize(new StepReceipt
         {
-            Status = items.All(i => i.Status == CatalogTargets.Succeeded) ? ReceiptStatus.Succeeded : ReceiptStatus.Failed,
+            Status = counts && items.All(i => i.Status == CatalogTargets.Succeeded) ? ReceiptStatus.Succeeded : ReceiptStatus.Failed,
             Items = items,
-            ReasonCode = results.Any(r => r.Refusal == ReasonUndoFailed) ? ReasonUndoFailed : results.Select(r => r.Refusal).FirstOrDefault(r => r is not null),
+            ReasonCode = results.Any(r => r.Refusal == ReasonUndoFailed) ? ReasonUndoFailed : results.Select(r => r.Refusal).FirstOrDefault(r => r is not null)
+                ?? (counts ? null : StepErrorClassifier.WrongResult),
         });
     }
 
@@ -134,10 +136,12 @@ public static partial class CatalogFlowPolicy
             _ => OutcomeHalted,
         });
         var stopped = how[OutcomeHalted].Where(n => receipt?.Items?.Any(i => i.Id == CatalogTargets.IdOf(n) && i.ReasonCode == ReasonCancelled) == true).ToList();
+        var joined = receipt?.ReasonCode != StepErrorClassifier.WrongResult;
         var parts = PartsOf(before, stage);
         parts = new CatalogParts
         {
-            Done = parts.Done.Concat(how[OutcomeCompleted]).Order().ToList(),
+            // What was not brought together is not done, so a person can start it again.
+            Done = joined ? parts.Done.Concat(how[OutcomeCompleted]).Order().ToList() : parts.Done,
             Escalated = parts.Escalated.Concat(how[OutcomeEscalated]).ToList(),
             Halted = parts.Halted.Concat(how[OutcomeHalted]).ToList(),
             Stopped = stopped.Count > 0 ? (parts.Stopped ?? new()).Concat(stopped).ToList() : parts.Stopped,
@@ -155,16 +159,17 @@ public static partial class CatalogFlowPolicy
         };
         ended = ended with { Targets = targets };
         if (Refused(ended, stage, receipt) is { } refused) return refused;
+        if (!joined) return EndParts(ended, stage, joined: false);
 
         var next = before with { Targets = targets };
         var stops = stage.ForEach!.OnError == CatalogForEach.Stop && parts.Escalated.Count + parts.Halted.Count > 0;
         return !stops && RoundOf(next, stage).Count > 0 ? next : EndParts(ended, stage);
     }
 
-    private static CatalogFlowState EndParts(CatalogFlowState state, CatalogStageSpec stage)
+    private static CatalogFlowState EndParts(CatalogFlowState state, CatalogStageSpec stage, bool joined = true)
     {
         var parts = PartsOf(state, stage);
-        var result = parts.Escalated.Count > 0 ? OutcomeEscalated : parts.Halted.Count > 0 ? OutcomeHalted : OutcomeCompleted;
+        var result = parts.Escalated.Count > 0 ? OutcomeEscalated : parts.Halted.Count > 0 ? OutcomeHalted : joined ? OutcomeCompleted : OutcomeEscalated;
         // A person may start the others again: only what is done stays on record.
         state = state with
         {

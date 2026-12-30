@@ -167,6 +167,75 @@ public class RepoGitPolicyTests
         ReadReceipt(json).Should().Be(new RepoGitReceipt("failed", Secret: 1));
     }
 
+    /// <summary>A success whose fixed words say otherwise is none here either. A step may name its own outcome, where the contract has it.</summary>
+    [TestCase(Stage, "staged", "step.failed", "failed")]
+    [TestCase(Stage, "staged", "nothing-to-commit; failed", "failed")]
+    [TestCase(HygieneCheck, "clean", "secret-tracked", "failed")]
+    [TestCase(HygieneCheck, "clean", "gaps-found", "failed")]
+    [TestCase(Propose, "proposed", "hygiene_action.unsupported", "failed")]
+    [TestCase(Apply, "applied", "skipped", "failed")]
+    [TestCase(Apply, "skipped", "skipped; step.failed", "failed")]
+    [TestCase(Commit, "committed", "cancelled", "failed")]
+    [TestCase(Push, "pushed", "git_action.a_new_word", "failed")]
+    [TestCase(Push, "pushed", "governance.denied", "failed")]
+    [TestCase(HygieneCheck, "gaps-found", "gaps-found", "gaps-found")]
+    [TestCase(Apply, "skipped", "skipped", "skipped")]
+    [TestCase(HygieneCheck, "secret-staged", "secret-staged", "secret-staged")]
+    [TestCase(Push, "blocked-secret", "blocked-secret", "blocked-secret")]
+    [TestCase(Push, "pushed", "pushed", "pushed")]
+    [TestCase(Stage, "nothing-to-commit", "nothing-to-commit", "nothing-to-commit")]
+    [TestCase(Commit, "committed", "All of it is in.", "committed")]
+    public void A_success_that_its_own_words_deny_is_none(string step, string outcome, string notes, string expected)
+        => ReadReceipt(ReceiptJsonFor(step, new StepReceipt { Status = ReceiptStatus.Succeeded, Outcome = outcome, Notes = notes })).Outcome.Should().Be(expected);
+
+    private const string OwnOutcome = "its own outcome";
+
+    /// <summary>What the check found and whether the check counts are two facts. Without the second, repo-hygiene proposes nothing and says what was found.</summary>
+    [TestCase(ReceiptStatus.Succeeded, null, null, true)]
+    [TestCase(ReceiptStatus.Blocked, null, null, true)]
+    [TestCase(ReceiptStatus.Succeeded, OwnOutcome, null, true)]
+    [TestCase(ReceiptStatus.Blocked, OwnOutcome, ActionOutcome.Done, true)]
+    [TestCase(ReceiptStatus.Succeeded, "step.failed", null, false)]
+    [TestCase(ReceiptStatus.Blocked, "step.failed", null, false)]
+    [TestCase(ReceiptStatus.Succeeded, OwnOutcome + "; step.failed", null, false)]
+    [TestCase(ReceiptStatus.Succeeded, "hygiene_action.a_new_word", null, false)]
+    [TestCase(ReceiptStatus.Succeeded, null, ActionOutcome.Denied, false)]
+    [TestCase(ReceiptStatus.Blocked, null, ActionOutcome.NeedsApproval, false)]
+    [TestCase(ReceiptStatus.Failed, null, null, false)]
+    [TestCase(ReceiptStatus.NeedsRevision, null, null, false)]
+    public void A_secret_and_whether_the_check_counts_are_two_facts(ReceiptStatus status, string? notes, ActionOutcome? action, bool counts)
+    {
+        foreach (var outcome in new[] { "secret-staged", "secret-tracked" })
+        {
+            var receipt = ReadReceipt(ReceiptJsonFor(HygieneCheck, new StepReceipt
+            {
+                Status = status, Outcome = outcome, Notes = notes?.Replace(OwnOutcome, outcome), ActionOutcome = action, Counts = new() { ["secret"] = 1 },
+            }));
+            receipt.Should().Be(new RepoGitReceipt(outcome, Secret: 1) { CheckCounts = counts });
+
+            Advance(Run(GitCommitPushId, "staged"), receipt).Outcome.Should().Be(GitOutcomes.BlockedSecret, "nothing is delivered either way");
+
+            var hygiene = Advance(Initial(RepoHygieneId), receipt);
+            (hygiene.Step, hygiene.Outcome).Should().Be(counts ? (Propose, null) : (HygieneCheck, HygieneOutcomes.SecretTrackedRotate));
+            hygiene.Secret.Should().Be(1);
+            if (counts) continue;
+            (TerminalDirective(hygiene).Kind, EventType(hygiene)).Should().Be((DesktopDirectiveKinds.Escalate, "REPO.HYGIENE.SECRET_TRACKED"));
+        }
+    }
+
+    /// <summary>Only what a step may report as its outcome can be allowed for it, and each has its reason.</summary>
+    [Test]
+    public void The_words_a_step_may_name_beside_a_success_are_its_own_outcomes()
+    {
+        DesktopResultWords.AllowedInStep.Keys.Should().BeEquivalentTo(new[] { (HygieneCheck, "gaps-found"), (Apply, "skipped") });
+        foreach (var ((step, word), reason) in DesktopResultWords.AllowedInStep)
+        {
+            reason.Should().NotBeNullOrWhiteSpace();
+            DesktopResultWords.DenySuccess(word).Should().BeTrue("elsewhere it refuses the success");
+            ReadReceipt(ReceiptJsonFor(step, new StepReceipt { Status = ReceiptStatus.Succeeded, Outcome = word })).Outcome.Should().Be(word);
+        }
+    }
+
     [TestCase(Commit, "failed")]
     [TestCase(Push, "pushed")]
     public void Checkout_secret_report_blocks_after_approval(string step, string outcome)

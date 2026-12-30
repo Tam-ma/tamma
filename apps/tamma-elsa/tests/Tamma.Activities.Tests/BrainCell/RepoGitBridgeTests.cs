@@ -118,6 +118,75 @@ public class RepoGitBridgeTests
         (await OutcomeAsync(r)).Should().Be(expected);
     }
 
+    [TestCase("pushed", "step.failed", "failed")]
+    [TestCase("pushed", "pushed", "pushed")]
+    public async Task A_push_that_its_own_words_deny_is_none(string outcome, string notes, string expected)
+    {
+        var r = await StartAsync(RepoGitPolicy.GitCommitPushId, RepoGitPolicy.AgentPushTrigger);
+        r = await NextAsync(r, "push", new StepReceipt { Status = ReceiptStatus.Succeeded, Outcome = outcome, Notes = notes });
+        (await OutcomeAsync(r)).Should().Be(expected);
+    }
+
+    [TestCase("skipped", "needs-you")]
+    [TestCase("skipped; step.failed", "failed")]
+    public async Task A_step_may_name_its_own_outcome_beside_a_success(string notes, string expected)
+    {
+        var r = await StartAsync(RepoGitPolicy.RepoHygieneId);
+        r = await NextAsync(r, "hygiene-check", new StepReceipt { Status = ReceiptStatus.Succeeded, Outcome = "gaps-found", Notes = "gaps-found" });
+        r = await NextAsync(r, "propose", Receipt("proposed"));
+        r = await RespondAsync(r, r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.WaitId, "approve");
+        r = await NextAsync(r, "apply", new StepReceipt { Status = ReceiptStatus.Succeeded, Outcome = "skipped", Notes = notes });
+        (await OutcomeAsync(r)).Should().Be(expected);
+    }
+
+    /// <summary>
+    /// A receipt with nothing but a secret, in the shapes the contract allows: the outcome and the counts, and no notes and no action.
+    /// Hygiene goes on to the repair.
+    /// </summary>
+    [TestCase("secret-staged", ReceiptStatus.Succeeded, "fixed")]
+    [TestCase("secret-staged", ReceiptStatus.Blocked, "fixed")]
+    [TestCase("secret-tracked", ReceiptStatus.Succeeded, "secret-tracked-rotate")]
+    [TestCase("secret-tracked", ReceiptStatus.Blocked, "secret-tracked-rotate")]
+    public async Task RepoHygiene_with_only_a_secret_goes_on_to_the_repair(string outcome, ReceiptStatus status, string expected)
+    {
+        var r = await StartAsync(RepoGitPolicy.RepoHygieneId);
+        r = await NextAsync(r, "hygiene-check", Receipt(outcome, status, secret: 1));
+        ExpectExecute(r, "propose");
+        r = await NextAsync(r, "propose", Receipt("proposed"));
+        r = await RespondAsync(r, r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.WaitId, "approve");
+        ExpectExecute(r, "apply");
+        (await OutcomeAsync(await NextAsync(r, "apply", Receipt("applied")))).Should().Be(expected);
+    }
+
+    /// <summary>Something else failed beside it: neither flow goes on, and both say that there is a secret.</summary>
+    [Test]
+    public async Task A_check_that_does_not_count_ends_the_run_and_the_secret_is_still_told(
+        [Values("secret-staged", "secret-tracked")] string outcome, [Values("step.failed", "hygiene_action.a_new_word", null)] string? notes)
+    {
+        var receipt = new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded, Outcome = outcome, Notes = notes, ActionOutcome = notes is null ? ActionOutcome.Denied : null,
+            Counts = new() { ["secret"] = 1 },
+        };
+        foreach (var (flow, expected) in new[] { (RepoGitPolicy.GitCommitPushId, "blocked-secret"), (RepoGitPolicy.RepoHygieneId, "secret-tracked-rotate") })
+        {
+            var r = await StartAsync(flow);
+            if (flow == RepoGitPolicy.GitCommitPushId) r = await NextAsync(r, "stage", Receipt("staged"));
+            r = await NextAsync(r, "hygiene-check", receipt);
+            r.Decision.Should().BeOfType<InternalCellDecision.Escalate>().Which.Directive.ReasonCode.Should().Be(expected);
+            (await OutcomeAsync(r)).Should().Be(expected);
+        }
+    }
+
+    /// <summary>A client that does not have this step answers with a failure, without an outcome and without counts.</summary>
+    [Test]
+    public async Task RepoHygiene_a_client_without_the_step_ends_the_run_as_failed([Values("step.failed", null)] string? notes)
+    {
+        var r = await StartAsync(RepoGitPolicy.RepoHygieneId);
+        r = await NextAsync(r, "hygiene-check", new StepReceipt { Status = ReceiptStatus.Failed, Notes = notes });
+        (await OutcomeAsync(r)).Should().Be("failed");
+    }
+
     [Test]
     public async Task GitCommitPush_declined_is_not_delivered()
     {

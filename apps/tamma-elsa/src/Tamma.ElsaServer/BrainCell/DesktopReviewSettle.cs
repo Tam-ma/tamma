@@ -523,7 +523,7 @@ public static partial class DesktopReviewSettle
         return t.Length <= max ? t : t[..max];
     }
 
-    /// <summary>What is carried out is kept whole or not at all: a proposal cut short would be approved without its end.</summary>
+    /// <summary>What is carried out is kept whole or not at all: a proposal cut short would be approved without its end. White space at its ends is not counted.</summary>
     private static string? Whole(string? raw)
         => WireText.Length((raw ?? string.Empty).Trim()) <= MaxReasonChars && Text(raw, int.MaxValue) is { } text && WireText.Length(text) <= MaxReasonChars ? text : null;
 
@@ -817,6 +817,10 @@ public static partial class DesktopReviewSettle
         if (c == ChoiceRevise && s.ReviseAllowed) return (SettleOutcome.Revise, s);
         return (SettleOutcome.Escalate, s);
     }
+
+    /// <summary>The person sent the work back themselves. Agreeing to a round that was proposed to them is not that.</summary>
+    internal static bool SentBackByPerson(string? choice, string by)
+        => by == DesktopLoopSettle.ByPerson && string.Equals(choice?.Trim(), ChoiceRevise, StringComparison.OrdinalIgnoreCase);
 
     // ── The step ────────────────────────────────────────────────────────
 

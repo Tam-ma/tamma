@@ -1119,37 +1119,27 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return (null, (409, "stale_bookmark"));
         if (!string.Equals(directive.StageId, request.StageId, StringComparison.Ordinal))
             return (null, (409, "stage_mismatch"));
-        // Every workflow but a catalog flow would keep it as it is, so it must be a closed code, where it means something.
-        if (request.Receipt.ReasonCode is { } reasonCode
-            && !((CatalogFillReasons.IsKnown(reasonCode) || reasonCode == CatalogFlowPolicy.ReasonPromptInvalid) && IsCatalogRun(state))
-            && !(tempRetryOn && StepErrorClassifier.IsKnownReasonCode(reasonCode)))
-            return (null, (400, "invalid_reason_code"));
-        // Contract: retry_after_ms only on temporary failures, not negative.
-        if (request.Receipt.RetryAfterMs is { } raMs
-            && (!tempRetryOn || raMs < 0 || request.Receipt.Status != ReceiptStatus.Failed || !StepErrorClassifier.IsTemporaryCode(request.Receipt.ReasonCode)))
-            return (null, (400, "invalid_receipt"));
-        if (UnaskedField(directive, request.Receipt) is { } unasked)
-            return (null, (400, unasked));
-
         var workflowId = PropString(state, PropWorkflowId);
-        if (request.Receipt is not { Refusal: null, Dispute: null, Verification: null } && (workflowId != DesktopCodingPolicy.WorkflowId || IsCatalogRun(state)))
-            return (null, (400, "unexpected_dispute"));
+        if (SentReceiptError(state, directive, request.Receipt, workflowId, tempRetryOn) is { } malformed)
+            return (null, malformed);
+        // From here on only this one is read: a receipt that does not count stays a failed one, whatever is made of it.
+        var (receipt, counts) = Counted(state, workflowId, request.Receipt);
         var receiptJson = workflowId switch
         {
             // First: the version decides, not the id. A catalog flow may also name any stage "accept".
-            _ when IsCatalogRun(state) => CatalogFlowPolicy.ReceiptJsonFor(request.Receipt),
-            DesktopRequirementsPolicy.WorkflowId => DesktopRequirementsPolicy.ReceiptJsonFor(request.Receipt),
-            DesktopCodingPolicy.WorkflowId => DesktopCodingPolicy.ReceiptJsonFor(directive.StageId, request.Receipt),
-            DesktopDebugPolicy.WorkflowId => DesktopDebugPolicy.ReceiptJsonFor(request.Receipt, directive.StageId, PropString(state, PropApprovalChanges) == "true"),
-            _ when directive.StageId == DesktopCyclePolicy.Accept => DesktopCyclePolicy.AcceptanceReceiptJson(request.Receipt),
-            DesktopTriagePolicy.WorkflowId => DesktopTriagePolicy.ReceiptJsonFor(request.Receipt, directive.StageId),
-            var id when RepoGitPolicy.IsRepoWorkflow(id) => RepoGitPolicy.ReceiptJsonFor(directive.StageId!, request.Receipt),
-            _ => BrainCellWire.Serialize(request.Receipt),
+            _ when IsCatalogRun(state) => CatalogFlowPolicy.ReceiptJsonFor(receipt),
+            DesktopRequirementsPolicy.WorkflowId => DesktopRequirementsPolicy.ReceiptJsonFor(receipt),
+            DesktopCodingPolicy.WorkflowId => DesktopCodingPolicy.ReceiptJsonFor(directive.StageId, receipt),
+            DesktopDebugPolicy.WorkflowId => DesktopDebugPolicy.ReceiptJsonFor(receipt, directive.StageId, PropString(state, PropApprovalChanges) == "true"),
+            _ when directive.StageId == DesktopCyclePolicy.Accept => DesktopCyclePolicy.AcceptanceReceiptJson(receipt),
+            DesktopTriagePolicy.WorkflowId => DesktopTriagePolicy.ReceiptJsonFor(receipt, directive.StageId),
+            var id when RepoGitPolicy.IsRepoWorkflow(id) => RepoGitPolicy.ReceiptJsonFor(directive.StageId!, receipt),
+            _ => BrainCellWire.Serialize(receipt),
         };
         if (receiptJson is null)
             return (null, (400, "invalid_receipt"));
         if (tempRetryOn)
-            receiptJson = AttachRetryReceiptFields(receiptJson, request.Receipt);
+            receiptJson = AttachRetryReceiptFields(receiptJson, receipt);
         var input = new Dictionary<string, object>
         {
             [DesktopStepMailbox.InputReceipt] = receiptJson,
@@ -1159,7 +1149,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         {
             input[DesktopStepMailbox.InputTemporaryErrorRetry] = "true";
             input[DesktopStepMailbox.InputReceiptAcceptedAtMs] = _time.GetUtcNow().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
-            var preClassified = StepErrorClassifier.Classify(BrainCellWire.Serialize(request.Receipt));
+            var preClassified = StepErrorClassifier.Classify(BrainCellWire.Serialize(receipt));
             input[DesktopStepMailbox.InputPreClassifiedError] = JsonSerializer.Serialize(preClassified, BrainCellWire.Options);
         }
 
@@ -1171,15 +1161,15 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 break;
 
             case DesktopDirectiveKinds.AwaitChildren:
-                var fanIn = await VerifyFanInAsync(state, directive, request, ct).ConfigureAwait(false);
+                var fanIn = await VerifyFanInAsync(state, directive, request, receipt, ct).ConfigureAwait(false);
                 if (fanIn.Error is not null)
                     return (null, fanIn.Error);
                 input[DesktopStepMailbox.InputChildren] = JsonSerializer.Serialize(fanIn.Results, DesktopStepMailbox.Json);
                 if (directive is { SubFlow: true, ForEachJson: not null })
                     input[DesktopStepMailbox.InputReceipt] = CatalogFlowPolicy.ChildrenReceiptJson(
-                        request.Receipt, directive.ChildRequests!, directive.ChildInstanceIds!, fanIn.Results);
+                        receipt, directive.ChildRequests!, directive.ChildInstanceIds!, fanIn.Results, counts);
                 else if (directive.SubFlow)
-                    input[DesktopStepMailbox.InputReceipt] = CatalogFlowPolicy.ChildReceiptJson(request.Receipt, fanIn.Results.Single());
+                    input[DesktopStepMailbox.InputReceipt] = CatalogFlowPolicy.ChildReceiptJson(receipt, fanIn.Results.Single());
                 break;
 
             default:
@@ -1187,6 +1177,37 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         }
 
         return (input, null);
+    }
+
+    /// <summary>What is wrong with the form of a receipt as it was sent; null for nothing. It says nothing about whether the receipt counts.</summary>
+    private (int Status, string Code)? SentReceiptError(
+        WorkflowState state, DesktopStepDirective directive, StepReceipt sent, string? workflowId, bool tempRetryOn)
+    {
+        // Every workflow but a catalog flow would keep it as it is, so it must be a closed code, where it means something.
+        if (sent.ReasonCode is { } reasonCode
+            && !((CatalogFillReasons.IsKnown(reasonCode) || reasonCode == CatalogFlowPolicy.ReasonPromptInvalid) && IsCatalogRun(state))
+            && !(tempRetryOn && StepErrorClassifier.IsKnownReasonCode(reasonCode)))
+            return (400, "invalid_reason_code");
+        // Contract: retry_after_ms only on temporary failures, not negative.
+        if (sent.RetryAfterMs is { } raMs
+            && (!tempRetryOn || raMs < 0 || sent.Status != ReceiptStatus.Failed || !StepErrorClassifier.IsTemporaryCode(sent.ReasonCode)))
+            return (400, "invalid_receipt");
+        if (UnaskedField(directive, sent) is { } unasked)
+            return (400, unasked);
+        if (sent is not { Refusal: null, Dispute: null, Verification: null } && (workflowId != DesktopCodingPolicy.WorkflowId || IsCatalogRun(state)))
+            return (400, "unexpected_dispute");
+        return null;
+    }
+
+    /// <summary>
+    /// The receipt as it counts. A success whose fixed words say otherwise is none: the step's retries, or the person, take it from
+    /// there. The projection of the repository flows judges that itself, with what their steps may name.
+    /// </summary>
+    private (StepReceipt Receipt, bool Counts) Counted(WorkflowState state, string? workflowId, StepReceipt sent)
+    {
+        var denied = sent is { Status: ReceiptStatus.Succeeded, Notes: { } notes } && (IsCatalogRun(state) || !RepoGitPolicy.IsRepoWorkflow(workflowId))
+            && DesktopResultWords.DenySuccess(notes);
+        return denied ? (AsFailed(sent), false) : (sent, true);
     }
 
     /// <summary>
@@ -2767,6 +2788,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             ? (isCatalog ? "stage_failed" : "step_failed")
             : reasonCode;
 
+    /// <summary>The same receipt as a failed one.</summary>
+    private static StepReceipt AsFailed(StepReceipt receipt)
+    {
+        var failed = System.Text.Json.Nodes.JsonNode.Parse(BrainCellWire.Serialize(receipt))!.AsObject();
+        failed["status"] = "failed";
+        return BrainCellWire.Deserialize<StepReceipt>(failed.ToJsonString(BrainCellWire.Options))!;
+    }
+
     /// <summary>
     /// Attaches validated closed retry fields (<c>reason_code</c>, <c>retry_after_ms</c>)
     /// onto the sanitized receipt JSON so <see cref="WaitForDesktopStepActivity"/> can classify temporary errors
@@ -3256,7 +3285,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     // ── fan-in verification ─────────────────────────────────────────────
 
     private async Task<(List<DesktopChildResult> Results, (int Status, string Code)? Error)> VerifyFanInAsync(
-        WorkflowState parent, DesktopStepDirective directive, InternalCellNextStepRequest request, CancellationToken ct)
+        WorkflowState parent, DesktopStepDirective directive, InternalCellNextStepRequest request, StepReceipt receipt, CancellationToken ct)
     {
         var reported = request.Children ?? new List<InternalChildResult>();
         var expected = directive.ChildInstanceIds ?? Array.Empty<string>();
@@ -3298,7 +3327,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 if (directive.ForEachJson is not null)
                 {
                     var index = expected.ToList().IndexOf(child.ElsaInstanceId);
-                    var item = request.Receipt!.Items!.Single(i => i.Id == TargetIdOf(directive.ChildRequests![index]));
+                    var item = receipt.Items!.Single(i => i.Id == TargetIdOf(directive.ChildRequests![index]));
                     // A completed part may still not fit with the others. Nothing else the client says goes against the record.
                     if (ended.Outcome == CatalogFlowPolicy.OutcomeCompleted != (item.Status == CatalogTargets.Succeeded || item.ReasonCode == CatalogTargets.MergeConflict))
                         return (new(), (409, "child_outcome_mismatch"));
@@ -3310,10 +3339,17 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var actual = childState.Output.TryGetValue(DesktopStepMailbox.OutcomeOutput, out var o) ? o?.ToString() : null;
             // A cancel that stopped after Elsa cancelled the child, before the bridge wrote its
             // outcome: the child is still cancelled, so it counts as halted.
-            if (actual is null && childState.SubStatus == WorkflowSubStatus.Cancelled) actual = "halted";
+            var halfCancelled = actual is null && childState.SubStatus == WorkflowSubStatus.Cancelled;
+            if (halfCancelled) actual = "halted";
             var claimed = JsonSerializer.Serialize(child.Outcome, BrainCellWire.Options).Trim('"');
             if (!string.Equals(actual, claimed, StringComparison.Ordinal))
                 return (new(), (409, "child_outcome_mismatch"));
+            // Its last directive is still an open step, so the reason is given here: it was stopped from outside.
+            if (halfCancelled)
+            {
+                results.Add(new DesktopChildResult(child.ElsaInstanceId, claimed, CancelledCode));
+                continue;
+            }
             // An escalated or cancelled child: carry the reason from its own terminal directive, so the parent
             // can ask the person with it, or say who stopped it. The cell's record, never a client-supplied reason.
             var final = DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty));
@@ -3323,7 +3359,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var deferralsJson = deferrals.Count == 0 ? null : BrainCellWire.Serialize(deferrals);
             results.Add(actual == "escalated" && final is { Kind: DesktopDirectiveKinds.Escalate }
                     || actual == "halted" && final is { Kind: DesktopDirectiveKinds.Halt, ReasonCode: CancelledCode }
-                ? new DesktopChildResult(child.ElsaInstanceId, claimed, final.ReasonCode, final.Message, final.StageId, NeedsPerson: final.NeedsPerson, CommitSentBack: final.CommitSentBack)
+                ? new DesktopChildResult(child.ElsaInstanceId, claimed, final.ReasonCode, final.Message, final.StageId, NeedsPerson: final.NeedsPerson, CommitSentBack: final.CommitSentBack, EndedByPerson: final.EndedByPerson)
                 : new DesktopChildResult(child.ElsaInstanceId, claimed, DeferralsJson: deferralsJson,
                     AssumptionsJson: actual == "completed" ? final?.AssumptionsJson : null, CommitSentBack: final?.CommitSentBack == true));
         }
@@ -4300,7 +4336,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     /// <summary><c>tamma_brain_protocol::limits</c> bounds (the gateway checks them too).</summary>
     private static bool IsValidIssue(IssueContext issue, bool titleNeeded)
-        => (!titleNeeded || !string.IsNullOrWhiteSpace(issue.Title))
+        => (!titleNeeded || (!string.IsNullOrWhiteSpace(issue.Title) && !DesktopRequest.IsOnComputer(issue)))
            && (issue.Title?.Length ?? 0) <= 256
            && (issue.Summary?.Length ?? 0) <= 4_000
            && (issue.Labels?.Count ?? 0) <= 16

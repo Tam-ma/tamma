@@ -165,7 +165,10 @@ public class DesktopCodingDisputeBridgeTests
             Measured = new RefusalMeasurement { TestsTotal = 9, TestsFailed = 2, FailedChecks = new(), RedTestsSha256 = RedSha },
         };
         r = await NextAsync(r, P.Green, Dispute(refusal.RefusalId, check));
-        var next = await AnswerAsync(r, D.RealBug, AnsweredBy.Auto);
+        var others = await AnswerAsync(r, D.RealBug, AnsweredBy.Auto);
+        others.Ok.Should().BeTrue(others.Error);
+        Wait(others.Value!).ReasonCode.Should().Be("refusal_disputed", "it is the person's question now");
+        var next = await AnswerAsync(others.Value!, D.RealBug, AnsweredBy.User);
         next.Ok.Should().BeTrue(next.Error);
         var wait = Wait(next.Value!);
         wait.ReasonCode.Should().Be("needs_debug");
@@ -178,6 +181,102 @@ public class DesktopCodingDisputeBridgeTests
 
         (await AnswerAsync(next.Value!, "abort", AnsweredBy.User)).Ok.Should().BeTrue();
         JsonSerializer.Serialize(await StoredAsync(r.ElsaInstanceId)).Should().NotContain(DesktopRefusalEvents.MeasuredFailureProperty);
+    }
+
+    /// <summary>
+    /// "It is a bug" starts a normal debug run and allows nothing in it: its commit is asked about, refused or made exactly as in a debug
+    /// run the person started by hand, when the client's level asks for every action and when it does not.
+    /// </summary>
+    [TestCase(0, false)]
+    [TestCase(0, true)]
+    [TestCase(50, false)]
+    [TestCase(50, true)]
+    public async Task The_commit_of_a_debug_run_follows_its_own_rule_however_the_run_started(int level, bool changesFirst)
+    {
+        var capabilities = changesFirst ? Capable.Append(BrainCellCapabilities.ApprovalChanges).ToList() : Capable;
+        var r = await RefusedAsync();
+        var refusal = Execute(r, P.Green).Refusal!;
+        r = await NextAsync(r, P.Green, Dispute(refusal.RefusalId, Verification(refusal.RefusalId, D.Upheld, D.BlobDiffers, D.RefusalAgreed, D.RealBug) with
+        {
+            Measured = new RefusalMeasurement { TestsTotal = 9, TestsFailed = 2, FailedChecks = new(), RedTestsSha256 = RedSha },
+        }));
+        var click = Wait(r).Options!.Single(o => o.Id == D.RealBug);
+        click.Label.Should().Be("It is a bug: find the cause and repair it");
+        click.ActionKey.Should().BeNull("it stands for no action");
+        r = Value(await AnswerAsync(r, D.RealBug, AnsweredBy.User));
+        await EditStateAsync(r.ElsaInstanceId, state => (state["commitApproved"]?.GetValue<bool>() ?? false).Should().BeFalse());
+
+        var clicked = await AtFixAsync(Start(DesktopDebugPolicy.WorkflowId, capabilities, Wait(r).MeasuredFailure!), capabilities);
+        var byHand = await AtFixAsync(Start(DesktopDebugPolicy.WorkflowId, capabilities), capabilities);
+        foreach (var run in new[] { clicked, byHand })
+        {
+            var step = Execute(run, DesktopDebugPolicy.Fix);
+            step.ExactCalls!.OfType<ExactCall.GitAction>().Should().ContainSingle(c => c.ActionKey == "commit");
+            step.Brief.Should().NotContain("approved");
+        }
+
+        // What the client answers for the commit at this level: it asks, or it makes it. A denied one is its own case at every level.
+        foreach (var outcome in new[] { level == 0 ? ActionOutcome.NeedsApproval : ActionOutcome.Done, ActionOutcome.Denied })
+        {
+            var receipt = BrainCellWire.Deserialize<StepReceipt>(DesktopDebugPolicyTests.FixReceipt());
+            var json = System.Text.Json.Nodes.JsonNode.Parse(BrainCellWire.Serialize(receipt))!;
+            json["action_outcome"] = JsonSerializer.Serialize(outcome, BrainCellWire.Options).Trim('"');
+            json["autonomy_dial"] = level;
+            var sent = json.ToJsonString();
+            var afterClick = await NextAsync(await AtFixAsync(Start(DesktopDebugPolicy.WorkflowId, capabilities, Wait(r).MeasuredFailure!), capabilities), DesktopDebugPolicy.Fix, BrainCellWire.Deserialize<StepReceipt>(sent), capabilities);
+            var afterHand = await NextAsync(await AtFixAsync(Start(DesktopDebugPolicy.WorkflowId, capabilities), capabilities), DesktopDebugPolicy.Fix, BrainCellWire.Deserialize<StepReceipt>(sent), capabilities);
+            // Without the change-first capability the client keeps the commit's outcome to itself, in both.
+            Shape(afterClick).Should().Be(Shape(afterHand), outcome.ToString());
+            if (outcome == ActionOutcome.Done) Execute(afterClick, DesktopDebugPolicy.Verify);
+            else if (changesFirst)
+            {
+                var asked = Wait(afterClick);
+                asked.ReasonCode.Should().Be(outcome == ActionOutcome.Denied ? "action_denied" : "action_approval_required");
+                asked.ActionKey.Should().Be("commit");
+                foreach (var by in new[] { AnsweredBy.Auto, AnsweredBy.User })
+                {
+                    var (one, two) = (await AnswerAsync(afterClick, "approve", by, capabilities), await AnswerAsync(afterHand, "approve", by, capabilities));
+                    (one.StatusCode, one.Error).Should().Be((two.StatusCode, two.Error));
+                    if (one.Ok) { Shape(one.Value!).Should().Be(Shape(two.Value!)); break; }
+                }
+            }
+        }
+
+        static string Shape(InternalCellDirectiveResponse r) => r.Decision switch
+        {
+            InternalCellDecision.Execute e => $"step {e.Step.StageId}",
+            InternalCellDecision.AwaitHuman w => BrainCellWire.Serialize(w.Wait),
+            var other => BrainCellWire.Serialize(other),
+        };
+    }
+
+    private async Task<InternalCellDirectiveResponse> AtFixAsync(InternalCellStartRequest start, List<string> capabilities)
+    {
+        var r = Value(await Bridge(b => b.StartAsync(start, default)));
+        foreach (var (stage, receipt) in new[]
+        {
+            (DesktopDebugPolicy.Intake, DesktopDebugPolicyTests.Intake(DesktopDebugPolicy.VerdictReady, DesktopDebugPolicy.EnvLocal)),
+            (DesktopDebugPolicy.Gather, DesktopDebugPolicyTests.Gathered(DesktopDebugPolicy.EvidenceEnough)),
+            (DesktopDebugPolicy.Reproduce, DesktopDebugPolicyTests.Repro(true)),
+            (DesktopDebugPolicy.Hypothesize, DesktopDebugPolicyTests.Hypotheses("h1")),
+            (DesktopDebugPolicy.Experiment, DesktopDebugPolicyTests.Results(("h1", DesktopDebugPolicy.Confirmed))),
+            (DesktopDebugPolicy.RootCauseStage, DesktopDebugPolicyTests.RootCauseDoc()),
+            (DesktopDebugPolicy.RootCauseReview, DesktopDebugPolicyTests.Approved(true)),
+        }) r = await NextAsync(r, stage, BrainCellWire.Deserialize<StepReceipt>(receipt), capabilities);
+        return r;
+    }
+
+    [Test]
+    public async Task Another_automation_level_while_a_question_is_open_changes_nothing_about_who_answers()
+    {
+        var r = await RefusedAsync();
+        var refusal = Execute(r, P.Green).Refusal!;
+        r = await NextAsync(r, P.Green, Dispute(refusal.RefusalId, Verification(refusal.RefusalId, D.Upheld, D.BlobDiffers, D.RefusalAgreed, D.Unsettled)));
+        (await AnswerAsync(r, "abort", AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+        var louder = BrainCellWire.Deserialize<StepReceipt>(BrainCellWire.Serialize(Edited(30))[..^1] + ",\"autonomy_dial\":100}")!;
+        (await SendAsync(r, P.Green, louder)).Ok.Should().BeFalse("the run waits for an answer");
+        (await AnswerAsync(r, "abort", AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+        (await AnswerAsync(r, "abort", AnsweredBy.User)).Ok.Should().BeTrue();
     }
 
     [Test]
@@ -1139,6 +1238,7 @@ public class DesktopCodingDisputeBridgeTests
         {
             RunId = "run", Caller = Caller(), ElsaInstanceId = current.ElsaInstanceId, BookmarkToken = current.BookmarkToken,
             StepSeq = 1, StageId = stage, Receipt = receipt, Capabilities = capabilities,
+            ApprovalChanges = capabilities?.Contains(BrainCellCapabilities.ApprovalChanges),
         }, default));
 
     private async Task<InternalCellDirectiveResponse> NextAsync(InternalCellDirectiveResponse current, string stage, StepReceipt receipt, List<string>? capabilities = null)
@@ -1150,6 +1250,7 @@ public class DesktopCodingDisputeBridgeTests
         {
             RunId = "run", Caller = Caller(), ElsaInstanceId = asked.ElsaInstanceId, BookmarkToken = asked.BookmarkToken,
             WaitId = Wait(asked).WaitId, Choice = choice, AnsweredBy = by, Capabilities = capabilities,
+            ApprovalChanges = capabilities?.Contains(BrainCellCapabilities.ApprovalChanges),
         }, default));
 
     private static InternalAwaitHuman Wait(InternalCellDirectiveResponse r) => r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;

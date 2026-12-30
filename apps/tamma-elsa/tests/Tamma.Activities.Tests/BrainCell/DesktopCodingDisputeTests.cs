@@ -561,7 +561,7 @@ public class DesktopCodingDisputeTests
     public void A_real_bug_is_the_latest_measured_failure_and_goes_to_debugging(bool child)
     {
         var bug = Uphold() with { AllowedOutcomes = All.ToList(), Measured = new RefusalMeasurement { TestsTotal = 9, TestsFailed = 2, FailedChecks = new(), RedTestsSha256 = RedSha, ChangeSha256 = ChangeSha } };
-        var s = Answer(DisputeWith(Edited(AtGreen(child: child)), bug), "real_bug", by: DesktopLoopSettle.ByOrchestrator);
+        var s = Answer(DisputeWith(Edited(AtGreen(child: child)), bug), "real_bug");
         s.Attempts[P.Green].Should().Be(1);
         s.Attempts.Should().NotContainKey(P.GreenFailures);
         if (child)
@@ -569,13 +569,70 @@ public class DesktopCodingDisputeTests
             (s.Stage, s.ReasonCode).Should().Be((P.Escalate, "needs_debug"));
             return;
         }
-        s.PendingWait!.ReasonCode.Should().Be("needs_debug");
+        // The client starts debugging on this wait by itself: the person is not asked a second time.
+        (s.PendingWait!.ReasonCode, s.PendingWait.PersonOnly, s.PendingWait.HandedOver).Should().Be(("needs_debug", false, false));
         s.PendingWait.Question.Should().NotContain("failed 3 times");
         P.MeasuredFailureOf(s).Should().BeEquivalentTo(new MeasuredFailure
         {
             MeasuredSeq = 20, Stage = P.Green, TestsTotal = 9, TestsFailed = 2, FailedChecks = new(), RedTestsSha256 = RedSha, ChangeSha256 = ChangeSha,
         });
         P.ApplyHumanResponse(s, false, "retry", "The cache key.").DebugRounds.Should().Be(1);
+    }
+
+    /// <summary>Only the person's own word starts debugging. From anybody else it stays the question it was, for the person.</summary>
+    [TestCase(DesktopLoopSettle.ByOrchestrator, false)]
+    [TestCase(DesktopLoopSettle.ByUnknown, false)]
+    [TestCase(DesktopLoopSettle.ByOrchestrator, true)]
+    [TestCase(DesktopLoopSettle.ByUnknown, true)]
+    public void A_bug_somebody_else_sees_is_the_persons_question(string by, bool child)
+    {
+        var bug = Uphold() with { AllowedOutcomes = All.ToList(), Measured = new RefusalMeasurement { TestsTotal = 9, TestsFailed = 2, FailedChecks = new(), RedTestsSha256 = RedSha, ChangeSha256 = ChangeSha } };
+        var asked = DisputeWith(Edited(AtGreen(child: child)), bug);
+        var s = Answer(asked, "real_bug", by: by);
+        (s.IsTerminal, s.Stage).Should().Be((false, asked.Stage));
+        (s.PendingWait!.WaitId, s.PendingWait.ReasonCode, s.PendingWait.PersonOnly, s.PendingWait.HandedOver).Should().Be((asked.PendingWait!.WaitId, "refusal_disputed", true, true));
+        s.PendingWait.Options.Should().OnlyContain(o => !o.Orchestrator && o.ActionKey == null).And.Contain(o => o.Id == "real_bug");
+        (s.CommitApproved, s.CommitSentBack, s.DebugRounds).Should().Be((false, asked.CommitSentBack, 0));
+        Answer(s, "real_bug", by: by).PendingWait!.WaitId.Should().Be(asked.PendingWait.WaitId);
+
+        var persons = Answer(P.Deserialize(P.Serialize(s)), "real_bug");
+        if (child) (persons.Stage, persons.ReasonCode).Should().Be((P.Escalate, "needs_debug"));
+        else (persons.PendingWait!.ReasonCode, persons.PendingWait.PersonOnly).Should().Be(("needs_debug", false));
+        persons.CommitApproved.Should().BeFalse("it allows no commit");
+    }
+
+    /// <summary>A question saved with the earlier label comes once more with the present one before anything starts.</summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public void A_choice_under_its_earlier_label_is_asked_again_with_the_present_one(bool child)
+    {
+        var bug = Uphold() with { AllowedOutcomes = All.ToList(), Measured = new RefusalMeasurement { TestsTotal = 9, TestsFailed = 2, FailedChecks = new(), RedTestsSha256 = RedSha, ChangeSha256 = ChangeSha } };
+        var asked = DisputeWith(Edited(AtGreen(child: child)), bug);
+        var earlier = P.Deserialize(P.Serialize(asked with
+        {
+            PendingWait = asked.PendingWait! with { Options = asked.PendingWait.Options.Select(o => o.Id == "real_bug" ? o with { Label = "It is a bug: debug it" } : o).ToList() },
+        }));
+
+        var s = Answer(earlier, "real_bug", "It is the cache key.");
+
+        (s.IsTerminal, s.Stage, s.DebugRounds, s.CommitApproved).Should().Be((false, asked.Stage, 0, false));
+        (s.PendingWait!.ReasonCode, s.PendingWait.PersonOnly).Should().Be(("refusal_disputed", true));
+        s.PendingWait.WaitId.Should().NotBe(asked.PendingWait!.WaitId);
+        s.PendingWait.Options.Single(o => o.Id == "real_bug").Label.Should().Be("It is a bug: find the cause and repair it");
+        s.Said.Should().ContainSingle(w => w.Text == "It is the cache key.");
+        var second = Answer(s, "real_bug");
+        if (child) second.ReasonCode.Should().Be("needs_debug");
+        else second.PendingWait!.ReasonCode.Should().Be("needs_debug");
+        // Every other choice means what it meant.
+        Answer(earlier, "unsettled", "Look at the fixture.").PendingWait.Should().BeNull();
+    }
+
+    [Test]
+    public void The_persons_words_about_changing_the_tests_are_whole_in_the_next_brief()
+    {
+        var match = Check(D.Upheld, new[] { Fact(D.DocMatch) with { Kind = "requirement", ExpectedSha256 = PlanSha, ObservedSha256 = PlanSha } }, All);
+        var words = "Change them so. " + string.Concat(Enumerable.Repeat("word ", 770)) + "to the end.";
+        P.StepFor(Answer(DisputeWith(Send(AtGreen(), Result(passed: null)), match), "tests_change", words)).Brief.Should().Contain(words);
     }
 
     [Test]

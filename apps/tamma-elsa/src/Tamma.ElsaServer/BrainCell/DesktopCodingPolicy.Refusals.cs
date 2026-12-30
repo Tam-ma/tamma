@@ -384,7 +384,7 @@ public static partial class DesktopCodingPolicy
     {
         DesktopRefusals.RefusalWrong => "The refusal was wrong: accept the result",
         DesktopRefusals.RefusalAgreed => "The refusal is right: fix it",
-        DesktopRefusals.RealBug => "It is a bug: debug it",
+        DesktopRefusals.RealBug => "It is a bug: find the cause and repair it",
         DesktopRefusals.TestsChange => "The tests have to change",
         DesktopRefusals.DesignChange => "The design has to change",
         DesktopRefusals.RequirementUnclear => "The requirement is not clear",
@@ -430,6 +430,23 @@ public static partial class DesktopCodingPolicy
         if (s.Refusal?.Allowed is null || !s.DisputesOn) return Stands(cleared);
         var person = by == DesktopLoopSettle.ByPerson;
         var option = asked.Options.FirstOrDefault(o => o.Id == choice);
+        // Only the person's own word starts debugging: a normal debug run, which asks for its commit like any other. From anybody else
+        // it is the same question, for the person.
+        if (option is not null && choice == DesktopRefusals.RealBug && !person)
+            return s with
+            {
+                PendingWait = asked.ForThePerson() with
+                {
+                    HandedOver = true,
+                    Options = asked.Options.Select(o => o with { ActionKey = null, Orchestrator = false }).ToList(),
+                },
+            };
+        // A question from before the label said what the choice starts is asked once more with the present one.
+        if (option is not null && choice == DesktopRefusals.RealBug && option.Label != OutcomeLabel(DesktopRefusals.RealBug))
+        {
+            var again = RefusalWait(cleared with { Said = DesktopAuthors.Add(s.Said, $"answer at {s.Stage}", by, answer) });
+            return again with { PendingWait = again.PendingWait!.ForThePerson() };
+        }
         if (option is null || !(person || (option.Orchestrator && OrchestratorMayPick(s, choice)))) return RefusalWait(cleared);
         if (choice == "abort") return Stopped(cleared, RefusalDisputed, by);
         var target = TargetOf(s, choice);
@@ -459,7 +476,7 @@ public static partial class DesktopCodingPolicy
             Stage = r.BackTo,
             IsRevision = true,
             Refusal = r with { DisputeAllowed = false },
-            LastNotes = string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer.Trim(), DesktopAuthors.MaxAnswerChars(by)),
+            LastNotes = string.IsNullOrWhiteSpace(answer) ? s.LastNotes : DesktopAuthors.Answer(answer, by),
             LastNotesBy = string.IsNullOrWhiteSpace(answer) ? s.LastNotesBy : by,
         };
         switch (target)
@@ -485,8 +502,8 @@ public static partial class DesktopCodingPolicy
             case DesktopRefusals.ToDesign:
                 return back with { Stage = Design, Refusal = null, ProposedRedTestsSha256 = null, ProposedRedChangeReason = null };
             // The person had these tests restored: another change to them is theirs to decide, also when it comes as a dispute.
-            case DesktopRefusals.ToRedReview when r.Code == DesktopRefusals.RedTestsEdited && s.RedTestsKeptByPerson && CanAsk(s):
-                return AskAboutRedEdit(s with { Refusal = r with { DisputeAllowed = false } }, r.Subject!, "retries_exhausted",
+            case DesktopRefusals.ToRedReview when r.Code == DesktopRefusals.RedTestsEdited && s.RedTestsKeptByPerson:
+                return PersonDecidesRedChange(CanAsk(s) ? s with { Refusal = r with { DisputeAllowed = false } } : s, r.Subject!,
                     missing: Rejudged(s, r) is null ? NotComplete : null, DisputedChangeReason);
             case DesktopRefusals.ToRedReview when r.Code == DesktopRefusals.RedTestsEdited:
                 return s with
@@ -501,8 +518,8 @@ public static partial class DesktopCodingPolicy
             case DesktopRefusals.ToRedReview:
                 return back with
                 {
-                    LastNotes = Truncate("The tests may change: make the change and say why in coding.red_change_reason; a reviewer decides."
-                        + (string.IsNullOrWhiteSpace(answer) ? string.Empty : " " + answer.Trim()), 2_000),
+                    LastNotes = "The tests may change: make the change and say why in coding.red_change_reason; a reviewer decides."
+                        + (string.IsNullOrWhiteSpace(answer) ? string.Empty : " " + DesktopAuthors.Answer(answer, by)),
                 };
             default:
                 return back;

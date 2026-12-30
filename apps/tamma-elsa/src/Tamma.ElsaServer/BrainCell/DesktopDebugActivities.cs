@@ -63,7 +63,8 @@ public class DesktopDebugInitActivity : CodeActivity
             keepCountsOnAutoRetry: AutomaticAnswers.KeepCountsOnAutoRetry(context),
             settleChoices: settleChoices,
             markedAnswers: markedAnswers,
-            commitSentBack: DesktopAssumptions.OfIssue(context)?.CommitSentBack == true);
+            commitSentBack: DesktopAssumptions.OfIssue(context)?.CommitSentBack == true,
+            personSaid: DesktopAssumptions.OfIssue(context)?.PersonSaid);
         DebugStateJson.Set(context, DesktopDebugPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.Stage);
         DesktopFileIssue.RecordFollowUpStart(context, DesktopDebugPolicy.WorkflowId);
@@ -150,7 +151,7 @@ public class DesktopDebugAdvanceActivity : CodeActivity
 
     protected override void Execute(ActivityExecutionContext context)
     {
-        var current = DesktopDebugPolicy.Deserialize(DebugStateJson.Get(context));
+        var current = DesktopDebugPolicy.Deserialize(DebugStateJson.Get(context)) with { RunMark = DesktopFileIssue.RunMarkOf(context) };
         var lastingError = AutomaticAnswers.ConsumeLastingErrorReason(context);
         var abortedByPerson = AutomaticAnswers.ConsumeStepAbortedByPerson(context);
         var retryAutoRoundUsed = DesktopStepRetryState.HasUsedTempRetryAutoRound(context, current.Stage);
@@ -195,7 +196,7 @@ public class DesktopDebugApplyHumanResponseActivity : CodeActivity
 
     protected override void Execute(ActivityExecutionContext context)
     {
-        var current = DesktopDebugPolicy.Deserialize(DebugStateJson.Get(context));
+        var current = DesktopDebugPolicy.Deserialize(DebugStateJson.Get(context)) with { RunMark = DesktopFileIssue.RunMarkOf(context) };
         var timedOut = TimedOut.GetOrDefault(context);
         var by = DesktopAuthors.Of(context);
         var next = DesktopDebugPolicy.ApplyHumanResponse(

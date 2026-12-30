@@ -326,7 +326,7 @@ public class DesktopAssumptionsTests
 
         var coding = K.Initial(issue, isChild: true) with
         {
-            IsRevision = true, LastNotes = new string('n', 3_000), LastNotesBy = Orchestrator, Said = said, LoopDirection = new string('z', 1_000), IsRevisionRun = true,
+            IsRevision = true, LastNotes = new string('n', 3_000), LastNotesBy = Orchestrator, Said = said, LoopDirection = new string('z', 4_000), IsRevisionRun = true,
         };
         foreach (var stage in new[] { K.Design, K.Red, K.Green, K.RedReview, K.Refactor, K.Verify, K.SelfReview })
             K.StepFor(coding with { Stage = stage }).Brief.Length.Should().BeLessThanOrEqualTo(32_000, stage);
@@ -349,7 +349,7 @@ public class DesktopAssumptionsTests
         coding = coding with
         {
             IssueJson = System.Text.Json.JsonSerializer.Deserialize<List<DesktopChildRequest>>(C.FanOutJsonFor(backInLines)!, DesktopStepMailbox.Json)!.Single().IssueJson,
-            LastNotes = lines, LoopDirection = string.Concat(Enumerable.Repeat("z\n", 500)).Trim(), SelfReviewLoop = new ReviewLoop { SeenIds = ids },
+            LastNotes = lines, LoopDirection = string.Concat(Enumerable.Repeat("z\n", 2_000)).Trim(), SelfReviewLoop = new ReviewLoop { SeenIds = ids },
         };
         foreach (var stage in new[] { K.Design, K.Red, K.Green, K.RedReview, K.Refactor, K.Verify, K.SelfReview })
             K.StepFor(coding with { Stage = stage }).Brief.Should().Contain(lines).And.Contain("## Assumptions").And.Subject.Length.Should().BeLessThanOrEqualTo(32_000, stage);

@@ -113,6 +113,20 @@ public class DesktopFileIssueBridgeTests
         started.Should().ContainSingle().Which.Outcome.Should().Be(start.RunId, "the follow-up links back to the run that deferred it");
     }
 
+    /// <summary>The name has no room in the title of an issue, so the run's own mark tells the two apart.</summary>
+    [Test]
+    public async Task Two_runs_with_a_long_name_and_the_same_finding_file_two_issues()
+    {
+        var titles = new List<string>();
+        for (var i = 0; i < 2; i++)
+        {
+            var r = await DecideAsync(await StuckAtSettleAsync(Start(capabilities: new() { BrainCellCapabilities.FileIssue }, title: string.Concat(Enumerable.Repeat("export ", 28)).Trim())), "sum_order");
+            titles.Add(Execute(r, F.Stage).ExactCalls.OfType<ExactCall.FileIssue>().Single().Title);
+            titles[i].Should().Be($"Tech debt: self-review findings sum_order (run {F.RunMarkOf(r.ElsaInstanceId)})");
+        }
+        titles.Should().OnlyHaveUniqueItems();
+    }
+
     [Test]
     public async Task A_follow_up_with_another_run_id_is_refused()
     {
@@ -527,12 +541,12 @@ public class DesktopFileIssueBridgeTests
 
     private static InternalCellStartRequest Start(
         List<string>? capabilities = null, string? runId = null, FollowUpOf? followUpOf = null,
-        string workflowId = P.WorkflowId, List<string>? labels = null, string protocol = "v2", string tenant = Tenant) => new()
+        string workflowId = P.WorkflowId, List<string>? labels = null, string protocol = "v2", string tenant = Tenant, string title = "Add CSV export") => new()
     {
         RunId = runId ?? "run-" + Guid.NewGuid().ToString("N")[..8],
         Caller = Caller(tenant),
         WorkflowId = workflowId,
-        Issue = new IssueContext { Title = "Add CSV export", Summary = "Export the orders list as CSV.", Labels = labels ?? new() },
+        Issue = new IssueContext { Title = title, Summary = "Export the orders list as CSV.", Labels = labels ?? new() },
         ProtocolVersion = protocol,
         RunContext = new RunContext { DeviceId = "dev-1", ThreadId = "thread-1", ProjectId = "prj-1", Origin = RunOrigin.Chat },
         Capabilities = capabilities,

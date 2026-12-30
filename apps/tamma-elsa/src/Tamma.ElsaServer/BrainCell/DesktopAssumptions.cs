@@ -182,9 +182,20 @@ public static partial class DesktopAssumptions
             if (at >= 0) all[at] = a;
             else all.Add(a);
         }
-        // Over the limit, the ones that may change existing behaviour are kept first.
-        return all.Count <= MaxCount ? all : all.OrderBy(a => a.KeepsExisting).Take(MaxCount).ToList();
+        if (all.Count <= MaxCount) return all;
+        // Over the limit, the ones that may change existing behaviour are kept first, and one entry stands for the rest.
+        var before = all.FirstOrDefault(a => a.About == NotListedAbout);
+        var ordered = all.Where(a => a.About != NotListedAbout).OrderBy(a => a.KeepsExisting).ToList();
+        var left = ordered.Skip(MaxCount - 1).ToList();
+        return ordered.Take(MaxCount - 1).Append(new Assumption
+        {
+            Description = "Tamma assumed more than this list holds; the rest is not listed.",
+            About = NotListedAbout,
+            KeepsExisting = before?.KeepsExisting != false && left.All(a => a.KeepsExisting),
+        }).ToList();
     }
+
+    private const string NotListedAbout = "assumptions that are not listed";
 
     private static bool Same(Assumption a, Assumption b)
         => a.AskId is not null && b.AskId is not null
@@ -349,8 +360,12 @@ public sealed record SaidAtWait(string What, string By, string? Text = null);
 public static class DesktopAuthors
 {
     private const int MaxKept = 32;
-    private const int MaxKeptTexts = 8;
     private const int MaxTextChars = 300;
+
+    /// <summary>What a run keeps of the person's texts together. No brief could show more.</summary>
+    private const int MaxPersonsTextsChars = 24_000;
+
+    private const string GoesOn = " [cut here: the person wrote more]";
 
     /// <summary>The longest answer the next step gets: what a person writes is kept whole, up to what the client and the gateway take.</summary>
     public static int MaxAnswerChars(string by) => by == DesktopLoopSettle.ByPerson ? 4_000 : 2_000;
@@ -376,17 +391,76 @@ public static class DesktopAuthors
     };
 
     public static IReadOnlyList<SaidAtWait> Add(IReadOnlyList<SaidAtWait> said, string what, string by)
-        => said.Append(new SaidAtWait(what, by)).TakeLast(MaxKept).ToList();
+        => Newest(said.Append(new SaidAtWait(what, by)));
+
+    /// <summary>The newest entries. Where words of the person had to go, the first entry says so.</summary>
+    private static List<SaidAtWait> Newest(IEnumerable<SaidAtWait> said)
+    {
+        var all = said.ToList();
+        if (all.Count <= MaxKept) return all;
+        var kept = all.TakeLast(MaxKept - 1).ToList();
+        var gone = all.Take(all.Count - kept.Count).Any(s => s is { By: DesktopLoopSettle.ByPerson, Text: not null });
+        return gone ? kept.Prepend(new SaidAtWait("earlier answers", DesktopLoopSettle.ByPerson, EarlierAreGone)).ToList() : all.TakeLast(MaxKept).ToList();
+    }
+
+    private const string EarlierAreGone = "[earlier answers are no longer kept here]";
+
+    /// <summary>The person's texts <paramref name="before"/> this run and in <paramref name="said"/>, oldest first, with their direction whole.</summary>
+    internal static List<string> PersonsTexts(IEnumerable<string>? before, IEnumerable<SaidAtWait> said, string? direction, string? directionBy)
+    {
+        var texts = (before ?? Array.Empty<string>()).Concat(said.Where(w => w is { By: DesktopLoopSettle.ByPerson, Text: not null }).Select(w => w.Text!)).ToList();
+        if (directionBy != DesktopLoopSettle.ByPerson || DesktopLoopSettle.IsTammasSentence(direction) || Kept(direction, directionBy) is not { } whole || texts.Contains(whole))
+            return texts;
+        // A run from before kept the start of it only.
+        var start = texts.FindIndex(t => t.EndsWith('…') && whole.StartsWith(t[..^1], StringComparison.Ordinal));
+        if (start >= 0) texts[start] = whole;
+        else texts.Insert(0, whole);
+        return texts;
+    }
 
     /// <summary>As above, with the text of the answer. Nothing is added when there is none.</summary>
     public static IReadOnlyList<SaidAtWait> Add(IReadOnlyList<SaidAtWait> said, string what, string by, string? text)
-        => string.IsNullOrWhiteSpace(text)
-            ? said
-            : said.Append(new SaidAtWait(what, by, Kept(text)))
-                .TakeLast(MaxKeptTexts).ToList();
+    {
+        if (string.IsNullOrWhiteSpace(text)) return said;
+        var all = Newest(said.Append(new SaidAtWait(what, by, Kept(text, by))));
+        var over = all.Where(s => s.By == DesktopLoopSettle.ByPerson).Sum(s => WireText.Length(s.Text ?? string.Empty)) - MaxPersonsTextsChars;
+        for (var i = 0; i < all.Count - 1 && over > 0; i++)
+            if (all[i] is { By: DesktopLoopSettle.ByPerson, Text: { } old } && WireText.Length(old) > MaxTextChars)
+            {
+                all[i] = all[i] with { Text = $"[{Count(WireText.Length(old))} characters, no longer kept here]" };
+                over -= WireText.Length(old) - WireText.Length(all[i].Text!);
+            }
+        return all;
+    }
 
-    /// <summary>A text as it is kept for the later briefs.</summary>
-    internal static string? Kept(string? text) => DesktopAssumptions.Text(text, MaxTextChars);
+    /// <summary>An answer for the next step: a person's whole, up to what a card takes, and anybody else's shorter. A cut one says so.</summary>
+    internal static string Answer(string answer, string by)
+    {
+        var text = answer.Trim();
+        return WireText.Length(text) <= MaxAnswerChars(by) ? text
+            : by == DesktopLoopSettle.ByPerson ? WireText.Cut(text, MaxAnswerChars(by) - GoesOn.Length) + GoesOn
+            : WireText.Shorten(text, MaxAnswerChars(by));
+    }
+
+    /// <summary>A text as it is kept for the later briefs, on one line: the person's whole.</summary>
+    internal static string? Kept(string? text, string? by)
+        => string.IsNullOrWhiteSpace(text) ? null : by == DesktopLoopSettle.ByPerson ? DesktopAssumptions.Text(Answer(text, by), int.MaxValue) : DesktopAssumptions.Text(text, MaxTextChars);
+
+    private static string Count(int n) => n.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>Makes texts shorter until <paramref name="over"/> characters are gone: the oldest first, the newest last.</summary>
+    private static int Shorten(string?[] texts, int over)
+    {
+        foreach (var least in new[] { MaxTextChars, 0 })
+            for (var i = 0; i < texts.Length && over > 0; i++)
+            {
+                if (texts[i] is not { } text || WireText.Length(text) is var length && length <= Math.Max(least, 60)) continue;
+                var some = least > 0 ? WireText.Shorten(text, Math.Max(least, length - over)) : $"[{Count(length)} characters are not shown here]";
+                over -= length - WireText.Length(some);
+                texts[i] = some;
+            }
+        return over;
+    }
 
     private const int MaxQuoteMarks = 250;
 
@@ -412,30 +486,64 @@ public static class DesktopAuthors
         return $"> [{WireText.Length(notes).ToString(CultureInfo.InvariantCulture)} characters of notes are not shown here]";
     }
 
-    /// <summary>The brief's section with a person's own words: the newest whole, what they wrote before as context.</summary>
-    public static string PersonsSection(IReadOnlyList<string>? said)
+    /// <summary>The brief's section with a person's own words: the newest whole, what they wrote before as long as there is room.</summary>
+    public static string PersonsSection(IReadOnlyList<string>? said, int room = int.MaxValue)
     {
         if (said is not { Count: > 0 }) return string.Empty;
-        var sb = new StringBuilder("\n## What the person wrote\n\nTheir own words, about the previous result. They count first.\n\n")
-            .Append(Quote(said[^1])).Append('\n');
-        if (said.Count > 1)
+        var before = said.Take(said.Count - 1).ToArray<string?>();
+        string Render(int from)
         {
+            var sb = new StringBuilder("\n## What the person wrote\n\nTheir own words. They count first, except where the person said something newer in this part.\n\n")
+                .Append(Quote(said[^1])).Append('\n');
+            if (before.Length == 0) return sb.ToString();
             sb.Append("\nBefore that they wrote (where it differs, the words above count):\n\n");
-            foreach (var before in said.Take(said.Count - 1)) sb.Append("- \"").Append(before).Append("\"\n");
+            if (from > 0) sb.Append("- [").Append(Count(from)).Append(" earlier answers are not shown here]\n");
+            foreach (var text in before.Skip(from)) sb.Append("- \"").Append(text).Append("\"\n");
+            return sb.ToString();
         }
-        return sb.ToString();
+        return InRoom(Render, before, room);
     }
 
     /// <summary>The brief's section on who said what; empty when nobody was asked.</summary>
-    public static string Section(IReadOnlyList<SaidAtWait> said)
+    /// <param name="room">What the rest of the brief leaves. The oldest texts give way first, and each says how much is missing.</param>
+    /// <param name="shown">What else the brief shows: a long text that is whole there is not here a second time.</param>
+    public static string Section(IReadOnlyList<SaidAtWait> said, int room = int.MaxValue, params string?[] shown)
     {
         if (said.Count == 0) return string.Empty;
-        var sb = new StringBuilder("\n## Who said what\n\n");
-        foreach (var s in said) sb.Append("- ").Append(s.What).Append(": the ").Append(Name(s.By)).Append(s.Text is null ? "" : $": \"{s.Text}\"").Append('\n');
-        sb.Append("\nKeep the author with each answer and each requested change in what you write. ")
-            .Append("What the Orchestrator said is Tamma's own choice, not the person's.");
-        if (said.Any(s => s.By is not (DesktopLoopSettle.ByPerson or DesktopLoopSettle.ByOrchestrator)))
-            sb.Append(" Nobody recorded who the unknown author is: do not take that for the person, or for an approval of an assumption.");
-        return sb.Append('\n').ToString();
+        var others = shown.Select(s => DesktopAssumptions.Text(s, int.MaxValue)).OfType<string>().ToList();
+        var texts = said.Select(s => s.Text is { Length: > MaxTextChars } text && others.Any(o => o.Contains(text, StringComparison.Ordinal))
+            ? DesktopAssumptions.Text(text, MaxTextChars) + " (whole in another place of this step)" : s.Text).ToArray();
+        string Render(int from)
+        {
+            var sb = new StringBuilder("\n## Who said what\n\n");
+            if (from > 0) sb.Append("- [").Append(Count(from)).Append(" earlier answers are not shown here]\n");
+            for (var i = from; i < said.Count; i++)
+                sb.Append("- ").Append(said[i].What).Append(": the ").Append(Name(said[i].By)).Append(texts[i] is null ? "" : $": \"{texts[i]}\"").Append('\n');
+            if (said.Count >= MaxKept) sb.Append("\nOf what was said only the last ").Append(Count(MaxKept)).Append(" are kept.\n");
+            sb.Append("\nKeep the author with each answer and each requested change in what you write. ")
+                .Append("What the Orchestrator said is Tamma's own choice, not the person's.");
+            if (said.Any(s => s.By is not (DesktopLoopSettle.ByPerson or DesktopLoopSettle.ByOrchestrator)))
+                sb.Append(" Nobody recorded who the unknown author is: do not take that for the person, or for an approval of an assumption.");
+            return sb.Append('\n').ToString();
+        }
+        return InRoom(Render, texts, room);
+    }
+
+    private static string InRoom(Func<int, string> render, string?[] texts, int room)
+    {
+        if (render(0) is var whole && WireText.Length(whole) <= room) return whole;
+        Shorten(texts, WireText.Length(whole) - room);
+        var from = 0;
+        while (render(from) is var some && WireText.Length(some) > room && from < texts.Length) from++;
+        return render(from);
+    }
+
+    /// <summary>For a reviewer who is told the direction: the person wrote something after it.</summary>
+    internal static string NewerThanDirection(IReadOnlyList<SaidAtWait> said, string? direction)
+    {
+        var at = said.ToList().FindLastIndex(s => s.What.StartsWith("direction", StringComparison.Ordinal));
+        return !string.IsNullOrWhiteSpace(direction) && at >= 0 && said.Skip(at + 1).Any(s => s is { By: DesktopLoopSettle.ByPerson, Text: not null })
+            ? " After that the person wrote more (under \"Who said what\"): where the two differ, the newer words count."
+            : string.Empty;
     }
 }

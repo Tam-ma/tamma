@@ -488,11 +488,16 @@ public class DesktopReviewProgressTests
     private static DesktopCodingState StuckOn(string id, string severity, string category)
         => RepeatTwice(AtSelfReview(Start()), category, id, severity);
 
+    internal static DesktopCodingState StuckOnAll(IReadOnlyList<string> ids) => RepeatTwice(AtSelfReview(Start()), ids.Select(id => (id, "major", "acceptance")).ToArray());
+
     private static DesktopCodingState RepeatTwice(DesktopCodingState s, string category = "acceptance", string id = "sum_order", string severity = "major")
+        => RepeatTwice(s, (id, severity, category));
+
+    private static DesktopCodingState RepeatTwice(DesktopCodingState s, params (string Id, string Severity, string Category)[] issues)
     {
         for (var i = 0; i < 3; i++)
         {
-            s = P.Advance(s, W.OutcomeNeedsRevision, Rejected(40, Sha((char)('1' + i)), (id, severity, category)));
+            s = P.Advance(s, W.OutcomeNeedsRevision, Rejected(40, Sha((char)('1' + i)), issues));
             if (s.Stage != P.Green) break;
             s = BackToSelfReview(s, 40, Sha((char)('a' + i)));
         }
