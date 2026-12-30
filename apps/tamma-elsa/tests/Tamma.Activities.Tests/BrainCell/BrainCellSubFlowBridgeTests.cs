@@ -350,6 +350,90 @@ public class BrainCellSubFlowBridgeTests
             .Should().Be(stage);
     }
 
+    // Results the parent has routes for: one goes on, one is a question, one is the person's stop.
+    private const string Endings = """ "outcomes": {"done": "complete", "not_available": "complete", "stopped_by_person": "complete", "no": "complete"} """;
+    private const string EndingsContract = """
+        { "inputs": [], "outputs": [ { "name": "status", "meaning": "How it ended.", "codes": ["done", "not_available", "stopped_by_person", "no"] } ] }
+        """;
+
+    private static BrainFlowFile ChildWithEndings() => SampleSubFlows.File("sample-child", Flow(Endings, S("look", """
+        "result": ["done", "not_available", "stopped_by_person", "no", "wait"],
+        "routes": { "done": {"end": "done"}, "not_available": {"end": "not_available"}, "stopped_by_person": {"end": "stopped_by_person"}, "no": {"end": "no"}, "failed": "escalate",
+                    "wait": {"ask": {"choices": {"on": {"end": "done"}, "stop": {"end": "stopped_by_person"}, "no": {"end": "no"}}}} }
+        """)), EndingsContract);
+
+    private static BrainFlowFile ParentOfEndings(string stopped, string escalated = """{"ask": {"answers": "orchestrator"}}""") => SampleSubFlows.File("plan",
+        Flow(""" "outcomes": {"needs_person": "escalate", "over": "complete"} """,
+            S("first"), Sub("run", "sample-child", $$"""
+                "routes": { "done": {"goto": "after"}, "not_available": {"ask": {"choices": {"on": {"goto": "after"} } } }, "stopped_by_person": {{stopped}},
+                            "no": "halt", "completed": "next", "escalated": {{escalated}}, "halted": "halt" }
+                """), S("after")));
+
+    private static readonly string?[] Joins = { null, "step.failed", "sub_flow.a_new_word", "sent as failed" };
+
+    private static StepReceipt Join(string? how) => how == "sent as failed"
+        ? new() { Status = ReceiptStatus.Failed }
+        : new() { Status = ReceiptStatus.Succeeded, Result = "done", Notes = how };
+
+    /// <summary>Takes a run to where its child ended with <paramref name="result"/>, by a person's choice or by its step, and joins it.</summary>
+    private async Task<InternalCellDirectiveResponse> EndedAsync(BrainFlowFile parentFlow, string result, bool byPerson, string? how)
+    {
+        await CellAsync(parentFlow, ChildWithEndings());
+        var parent = await StartAsync();
+        var child = ChildOf(parent);
+        if (byPerson)
+        {
+            var waiting = await _cell.NextAsync(child, "look", Step("wait"));
+            var choice = result switch { "done" => "on", "no" => "no", _ => "stop" };
+            (await AnswerAsync(waiting, ((InternalCellDecision.AwaitHuman)waiting.Decision).Wait.WaitId, choice, AnsweredBy.User)).Ok.Should().BeTrue();
+        }
+        else await _cell.NextAsync(child, "look", Step(result));
+        return (await JoinAsync(parent, child.ElsaInstanceId, ChildOutcome.Completed, Join(how))).Value!;
+    }
+
+    /// <summary>The person ended the child: the run takes the same end whatever the receipt says that brings it.</summary>
+    [Test]
+    public async Task A_persons_stop_in_a_child_ends_the_run_whatever_the_receipt_says(
+        [ValueSource(nameof(Joins))] string? how, [Values("""{"end": "needs_person"}""", """{"end": "over"}""", "\"halt\"", "\"escalate\"")] string route)
+    {
+        var r = await EndedAsync(ParentOfEndings(route), "stopped_by_person", byPerson: true, how);
+        if (route.Contains("over")) r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+        else if (route.Contains("halt")) r.Decision.Should().BeOfType<InternalCellDecision.Halt>();
+        else r.Decision.Should().BeOfType<InternalCellDecision.Escalate>();
+    }
+
+    /// <summary>The same for any other choice of theirs that ends the run.</summary>
+    [Test]
+    public async Task A_persons_no_in_a_child_ends_the_run_whatever_the_receipt_says([ValueSource(nameof(Joins))] string? how)
+        => (await EndedAsync(ParentOfEndings("\"halt\""), "no", byPerson: true, how)).Decision.Should().BeOfType<InternalCellDecision.Halt>();
+
+    [Test]
+    public async Task A_result_that_is_a_question_is_asked_whatever_the_receipt_says([ValueSource(nameof(Joins))] string? how)
+    {
+        var r = await EndedAsync(ParentOfEndings("\"halt\""), "not_available", byPerson: false, how);
+        var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        wait.Options.Select(o => o.Id).Should().Contain("on");
+        (await AnswerAsync(r, wait.WaitId, "on", AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+        StageOf((await AnswerAsync(r, wait.WaitId, "on", AnsweredBy.User)).Value!).Should().Be("after");
+    }
+
+    /// <summary>A good result, and a stop that only a step reported, need a receipt that counts. A person who had answered in the child is asked themselves.</summary>
+    [TestCase("done", false, true)]
+    [TestCase("done", true, false)]
+    [TestCase("stopped_by_person", false, true)]
+    [TestCase("no", false, true)]
+    public async Task Any_other_result_is_not_used_when_the_receipt_does_not_count(string result, bool byPerson, bool orchestratorMayAnswer)
+    {
+        foreach (var how in Joins.Skip(1))
+        {
+            if (_cell is not null) await _cell.DisposeAsync();
+            var r = await EndedAsync(ParentOfEndings("""{"end": "over"}"""), result, byPerson, how);
+            var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>($"the receipt was {how}").Subject.Wait;
+            wait.Options.Select(o => o.Id).Should().NotContain("on");
+            wait.Options.Any(o => o.Orchestrator == true).Should().Be(orchestratorMayAnswer);
+        }
+    }
+
     /// <summary>
     /// Whether a receipt counts is worked out once. What is read of the receipt as it was sent is here, each with its reason; all
     /// else takes the one that was worked out.
@@ -374,7 +458,7 @@ public class BrainCellSubFlowBridgeTests
             ["NextStepAsync"] = 1,
             // Hands it once to the checks of its form, and once to the rule.
             ["TryBuildNextStepInputAsync"] = 2,
-            // Another call: it judges a receipt for the client and moves no run.
+            // Another call that moves no run: the checks of values, and once to the same rule.
             ["EvaluateAsync"] = 4,
         });
         // The checks of its form return an error or nothing, so nothing of the receipt can come out of them.

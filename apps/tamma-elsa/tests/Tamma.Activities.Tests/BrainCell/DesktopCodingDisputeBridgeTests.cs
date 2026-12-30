@@ -632,11 +632,18 @@ public class DesktopCodingDisputeBridgeTests
         ElsaInstanceId = c.ElsaInstanceId, BookmarkToken = c.BookmarkToken, WorkflowVersion = "x", PackVersion = "x", Decision = new InternalCellDecision.Execute(c.Step),
     };
 
-    private Task<BrainCellResult<InternalCellDirectiveResponse>> JoinAsync(InternalCellDirectiveResponse parent, string childId, ChildOutcome outcome)
+    /// <summary>The receipt that brings a flow's result to the run: one that counts (null), one with a word that refuses it, or one sent as failed.</summary>
+    private static StepReceipt Join(string? how) => how == SentFailed
+        ? new() { Status = ReceiptStatus.Failed }
+        : new() { Status = ReceiptStatus.Succeeded, Result = "available", Notes = how };
+
+    private const string SentFailed = "sent as failed";
+
+    private Task<BrainCellResult<InternalCellDirectiveResponse>> JoinAsync(InternalCellDirectiveResponse parent, string childId, ChildOutcome outcome, string? how = null)
         => Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
         {
             RunId = "run", Caller = Caller(), ElsaInstanceId = parent.ElsaInstanceId, BookmarkToken = parent.BookmarkToken, StepSeq = 1, StageId = FlowStage,
-            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, Result = "available" },
+            Receipt = Join(how),
             Children = new() { new InternalChildResult { ElsaInstanceId = childId, Outcome = outcome } },
         }, default));
 
@@ -712,6 +719,84 @@ public class DesktopCodingDisputeBridgeTests
         var r = await FlowEndsAsync(await ToolMissingAsync(await GreenAsync()), "not_available");
         Wait(r).ReasonCode.Should().Be(P.RefusalDisputed);
         (await AnswerAsync(r, D.RefusalAgreed, AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+        Execute(Value(await AnswerAsync(r, D.ToolMissing, AnsweredBy.User)), P.Green);
+    }
+
+    // What the flow's own record says holds, whatever the receipt says that brings it to the run. Such a receipt can only take away a good result.
+
+    [Test]
+    public async Task Not_available_asks_the_person_whatever_the_receipt_says([Values(null, "step.failed", "sub_flow.a_new_word", SentFailed)] string? how)
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync(await GreenAsync());
+        var flow = At(Spawned(r));
+        await NextAsync(flow, "look", Look("not_available"));
+        r = Value(await JoinAsync(r, flow.ElsaInstanceId, ChildOutcome.Completed, how));
+        Wait(r).ReasonCode.Should().Be(P.RefusalDisputed);
+        (await AnswerAsync(r, D.RefusalAgreed, AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+        Execute(Value(await AnswerAsync(r, D.ToolMissing, AnsweredBy.User)), P.Green);
+    }
+
+    [Test]
+    public async Task The_persons_stop_ends_the_run_whatever_the_receipt_says([Values(null, "step.failed", "sub_flow.a_new_word", SentFailed)] string? how, [Values] bool byPerson)
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync(await GreenAsync());
+        var at = At(Spawned(r));
+        if (byPerson) await AnswerAsync(await NextAsync(at, "look", Look("ask")), "yes", AnsweredBy.User);
+        else await NextAsync(at, "look", Look("stopped_by_person"));
+        r = Value(await JoinAsync(r, at.ElsaInstanceId, ChildOutcome.Completed, how));
+        if (byPerson) r.Decision.Should().BeOfType<InternalCellDecision.Escalate>();
+        else Execute(r, P.Green);
+    }
+
+    /// <summary>The client took its support for these flows back after the person had answered.</summary>
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task The_persons_stop_ends_the_run_also_after_a_cut_off_request(bool disputes)
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync(await GreenAsync());
+        var at = At(Spawned(r));
+        await AnswerAsync(await NextAsync(at, "look", Look("ask")), "yes", AnsweredBy.User);
+        await CutOffAsync(r, disputes ? Capable : Older);
+        Value(await JoinAsync(r, at.ElsaInstanceId, ChildOutcome.Completed)).Decision.Should().BeOfType<InternalCellDecision.Escalate>();
+    }
+
+    /// <summary>No advice comes of it. That no tool is vouched for either is tested with the policy.</summary>
+    [Test]
+    public async Task A_good_result_is_not_used_when_the_receipt_does_not_count(
+        [Values("available", "alternative", "proceed_without")] string result, [Values("step.failed", "sub_flow.a_new_word", SentFailed)] string how)
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync(await GreenAsync());
+        var flow = At(Spawned(r));
+        await NextAsync(flow, "look", Look(result));
+        r = Value(await JoinAsync(r, flow.ElsaInstanceId, ChildOutcome.Completed, how));
+        Execute(r, P.Green).Brief.Should().NotContain(result);
+    }
+
+    /// <summary>The person had answered, and the answer could not be used: they are asked, and the question does not say more than is known.</summary>
+    [TestCase("step.failed", AnsweredBy.User, true)]
+    [TestCase(SentFailed, AnsweredBy.User, true)]
+    [TestCase("step.failed", AnsweredBy.Auto, false)]
+    [TestCase(null, AnsweredBy.User, false)]
+    public async Task A_person_who_answered_in_the_flow_is_asked_when_the_receipt_does_not_count(string? how, AnsweredBy by, bool asked)
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync(await GreenAsync());
+        var at = Value(await AnswerAsync(await NextAsync(At(Spawned(r)), "look", Look("ask_next")), "on", by));
+        await NextAsync(at, "close", Look("proceed_without"));
+        r = Value(await JoinAsync(r, at.ElsaInstanceId, ChildOutcome.Completed, how));
+        if (!asked)
+        {
+            Execute(r, P.Green);
+            return;
+        }
+        var wait = Wait(r);
+        (wait.ReasonCode, wait.Question!.Contains("not available"), wait.Question.Contains("could not be used")).Should().Be((P.RefusalDisputed, false, true));
+        (await AnswerAsync(r, D.ToolMissing, AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+        // It ends: the person's answer goes to the stage and starts no second flow.
         Execute(Value(await AnswerAsync(r, D.ToolMissing, AnsweredBy.User)), P.Green);
     }
 

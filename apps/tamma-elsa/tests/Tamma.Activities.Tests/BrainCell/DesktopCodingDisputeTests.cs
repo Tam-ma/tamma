@@ -832,6 +832,43 @@ public class DesktopCodingDisputeTests
         (s.Stage, s.ReasonCode).Should().Be((P.Escalate, "refusal_disputed"));
     }
 
+    /// <summary>The receipt that brings the result does not count: a good result is not used, and only what the person decided or has to decide still is.</summary>
+    [TestCase("requirement_unclear", "answered", false, false)]
+    [TestCase("requirement_unclear", "answered", true, true)]
+    [TestCase("requirement_unclear", "declined", true, false)]
+    [TestCase("tool_missing", "available", false, false)]
+    [TestCase("tool_missing", "alternative", false, false)]
+    [TestCase("tool_missing", "alternative", true, true)]
+    [TestCase("tool_missing", "proceed_without", false, false)]
+    [TestCase("tool_missing", "install_requested", true, true)]
+    [TestCase("tool_missing", "not_available", false, true)]
+    public void A_receipt_that_does_not_count_takes_away_only_a_good_result(string outcome, string result, bool answered, bool asked)
+    {
+        foreach (var child in new[] { false, true })
+        {
+            var s = NotJoined(InFlow(outcome, child, install: true), result, person: answered && result == "install_requested", answered: answered);
+            // The record names what a question came from, and a good result as not taken.
+            s.RefusalEvents.Last(e => e.Kind == "routed").Data["result"].Should().Be(result == "not_available" ? result : "escalated");
+            s = P.Deserialize(P.Serialize(s));
+            (s.Stage, s.PendingWait is not null, s.Attempts[P.Green], s.VouchedTools.Count).Should().Be((P.Green, asked, 1, 0));
+            if (asked) s.PendingWait!.Options.Should().OnlyContain(o => !o.Orchestrator);
+            else P.StepFor(s).Brief.Should().NotContain(result);
+            // The answer goes to the stage, not to a second flow.
+            if (asked) s = Answer(s, outcome, "Use the other runner.");
+            (s.Stage, s.PendingWait).Should().Be((P.Green, null));
+        }
+    }
+
+    /// <summary>Nothing was vouched for, so the tool is looked into when it is missing somewhere else.</summary>
+    [TestCase("available")]
+    [TestCase("alternative")]
+    public void A_receipt_that_does_not_count_vouches_for_no_tool(string result)
+    {
+        var s = MissingAt(P.Refactor, NotJoined(InToolFlow(Cargo), result), Cargo);
+        s.RefusalEvents.Should().NotContain(e => e.Kind == "flow_skipped");
+        Answer(s, "tool_missing", by: DesktopLoopSettle.ByOrchestrator).Stage.Should().Be("refusal_flow");
+    }
+
     [Test]
     public void The_persons_install_choice_sends_the_work_back_to_the_same_stage()
     {
@@ -1133,6 +1170,14 @@ public class DesktopCodingDisputeTests
         => P.Advance(P.Deserialize(P.Serialize(s)), result is null ? W.OutcomeFailed : W.OutcomeSucceeded,
             result is null ? null : BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Succeeded, Result = result }),
             JsonSerializer.Serialize(new[] { new DesktopChildResult("child", "completed", FlowOutcome: result, EndedByPerson: person, AnsweredByPerson: answered) }, DesktopStepMailbox.Json));
+
+    /// <summary>The same as the bridge resumes with when the receipt that brings the result does not count.</summary>
+    private static DesktopCodingState NotJoined(DesktopCodingState s, string result, bool person = false, bool answered = false)
+    {
+        var child = new DesktopChildResult("child", "completed", FlowOutcome: result, EndedByPerson: person, AnsweredByPerson: answered);
+        return P.Advance(P.Deserialize(P.Serialize(s)), W.OutcomeFailed, CatalogFlowPolicy.ChildReceiptJson(new StepReceipt { Status = ReceiptStatus.Failed }, child),
+            JsonSerializer.Serialize(new[] { child }, DesktopStepMailbox.Json));
+    }
 
     private static readonly string[] All =
     {

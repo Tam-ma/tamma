@@ -380,6 +380,10 @@ anything else fails it for good.
 | escalated, not delivered, failed and undone, undo failed, or complete but the client could not use it | `escalated` |
 | halted, cancelled, expired or broken | `halted` |
 
+"Could not use it" takes away only a good result. If the child's own outcome has a route that is an `ask`, the run still takes it. So does a
+person's choice that ended the child, when the outcome is `stopped_by_person` or its route stops the run. For any other
+result, when a person had answered in the child, an ask on `escalated` is the person's alone.
+
 The result comes from the cell's own record. The client's claim only has to agree on whether the child
 completed (else `409 child_outcome_mismatch`). One ending is not routed at all: a refused delivery, see
 engine 9 below. A child is never started again by itself, since it may

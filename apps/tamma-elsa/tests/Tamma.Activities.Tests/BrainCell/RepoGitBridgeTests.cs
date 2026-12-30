@@ -127,6 +127,24 @@ public class RepoGitBridgeTests
         (await OutcomeAsync(r)).Should().Be(expected);
     }
 
+    /// <summary>An evaluation judges the receipt as advancing does, with the words this step may name.</summary>
+    [TestCase("pushed", null, GateVerdict.Pass)]
+    [TestCase("pushed", "pushed", GateVerdict.Pass)]
+    [TestCase("pushed", "step.failed", GateVerdict.Revise)]
+    [TestCase("committed", null, GateVerdict.Revise)]
+    [TestCase("blocked-secret", "blocked-secret", GateVerdict.Escalate)]
+    public async Task An_evaluation_judges_the_receipt_as_it_counts(string outcome, string? notes, GateVerdict verdict)
+    {
+        var r = await StartAsync(RepoGitPolicy.GitCommitPushId, RepoGitPolicy.AgentPushTrigger);
+        var judged = await Bridge(b => b.EvaluateAsync(new InternalCellEvaluateRequest
+        {
+            RunId = "run-1", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
+            Kind = EvaluateKind.Gate, Autonomy = AutonomyLevel.Guided,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, Outcome = outcome, Notes = notes },
+        }, default));
+        judged.Value!.Verdict.Should().Be(verdict);
+    }
+
     [TestCase("skipped", "needs-you")]
     [TestCase("skipped; step.failed", "failed")]
     public async Task A_step_may_name_its_own_outcome_beside_a_success(string notes, string expected)

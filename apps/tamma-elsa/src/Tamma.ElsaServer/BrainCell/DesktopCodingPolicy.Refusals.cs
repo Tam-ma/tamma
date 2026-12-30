@@ -543,8 +543,9 @@ public static partial class DesktopCodingPolicy
     }
 
     /// <summary>
-    /// The flow ended. <paramref name="receipt"/> has its outcome from the cell's own record. An answer sends the work back to
-    /// the same stage; without one the refusal stands. Neither costs another attempt.
+    /// The flow ended. An answer sends the work back to the same stage; without one the refusal stands. Neither costs another attempt.
+    /// A good result comes from <paramref name="receipt"/>, which has it only when the client could take it. What the person stopped or
+    /// has to decide comes from the cell's own record in <paramref name="childResultsJson"/>.
     /// </summary>
     private static DesktopCodingState AfterRefusalFlow(DesktopCodingState s, string outcome, StepReceipt? receipt, string? childResultsJson)
     {
@@ -552,34 +553,48 @@ public static partial class DesktopCodingPolicy
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired) return Terminal(s, Halt, "wait_expired", "The step was not finished in time.");
         if (s.Refusal is not { Flow: { } flow, Outcome: { } settled } r) return Terminal(s, Escalate, "unknown_stage", "No refusal started a flow.");
         // Also when the client went on without the support and the flow was not cancelled: what it brings no longer counts.
-        var result = s.DisputesOn && s.RefusalFlowsSupported ? receipt?.Result : null;
-        var note = (flow, result) switch
+        var supported = s.DisputesOn && s.RefusalFlowsSupported;
+        var result = supported ? receipt?.Result : null;
+        var ended = ChildOf(childResultsJson);
+        var recorded = ended?.FlowOutcome;
+        string? NoteOn(string? said) => (flow, said) switch
         {
             (DesktopRefusals.RequirementQuestion, DesktopRefusals.Answered) => "The question about the requirement was answered (answered). Go on with that answer.",
             (DesktopRefusals.ToolAvailability, DesktopRefusals.Available) => "The missing tool was looked into (available): it can be used. Go on with it.",
             (DesktopRefusals.ToolAvailability, DesktopRefusals.Alternative) => "The missing tool was looked into (alternative): use the other tool that was named.",
             (DesktopRefusals.ToolAvailability, DesktopRefusals.ProceedWithout) => "The missing tool was looked into (proceed_without): go on without the checks that need it.",
             // Only on the person's own choice: a step or the Orchestrator that says so changes nothing.
-            (DesktopRefusals.ToolAvailability, DesktopRefusals.InstallRequested) when s.MissingToolRulesSupported && EndedByPerson(childResultsJson)
+            (DesktopRefusals.ToolAvailability, DesktopRefusals.InstallRequested) when s.MissingToolRulesSupported && ended is { EndedByPerson: true }
                 => "The person chose to install the missing tool (install_requested). Install it the way they chose, as a normal action under the run's action levels, then go on with it.",
             _ => null,
         };
         // The flow alone cannot say that a person stopped it: the cell has to have it on record that their choice ended it.
-        if (flow == DesktopRefusals.ToolAvailability && result == DesktopRefusals.StoppedByPerson && EndedByPerson(childResultsJson))
-            return Stopped(Went(DesktopRefusals.Person), RefusalDisputed);
-        if (flow == DesktopRefusals.ToolAvailability && result == DesktopRefusals.NotAvailable)
-            return RefusalWait(Went(DesktopRefusals.Person) with { Refusal = r with { PersonOnly = true } });
+        if (flow == DesktopRefusals.ToolAvailability && recorded == DesktopRefusals.StoppedByPerson && ended is { EndedByPerson: true })
+            return Stopped(Went(DesktopRefusals.Person, recorded), RefusalDisputed);
+        if (flow == DesktopRefusals.ToolAvailability && supported && recorded == DesktopRefusals.NotAvailable)
+            return RefusalWait(Went(DesktopRefusals.Person, recorded) with { Refusal = r with { PersonOnly = true } });
+        var note = NoteOn(result);
+        // A person had a say in a result that cannot be used: they are asked, instead of going on as if they had said nothing.
+        if (note is null && supported && ended is ({ EndedByPerson: true } or { AnsweredByPerson: true }) && NoteOn(recorded) is not null)
+        {
+            var again = RefusalWait(Went(DesktopRefusals.Person, result) with { Refusal = r with { PersonOnly = true } });
+            return again with
+            {
+                PendingWait = again.PendingWait! with
+                {
+                    Question = $"The {r.Stage} result was refused ({r.Code}) and the refusal is disputed. A person answered in the flow about it, but its result could not be used. How does the work go on?",
+                },
+            };
+        }
         if (flow == DesktopRefusals.ToolAvailability && result is DesktopRefusals.Available or DesktopRefusals.Alternative
-            && r.ToolSha256 is { } tool && ChildOf(childResultsJson) is { EndedByPerson: false, AnsweredByPerson: false } child && s.VouchedTools.All(t => t.ToolSha256 != tool))
+            && r.ToolSha256 is { } tool && ended is { EndedByPerson: false, AnsweredByPerson: false } child && s.VouchedTools.All(t => t.ToolSha256 != tool))
             s = s with { VouchedTools = s.VouchedTools.Append(new VouchedTool(tool, child.InstanceId)).ToList() };
-        s = Went(DesktopRefusals.SameStage) with { Stage = r.BackTo, IsRevision = true };
+        s = Went(DesktopRefusals.SameStage, result) with { Stage = r.BackTo, IsRevision = true };
         return note is null ? s : s with { LastNotes = note, LastNotesBy = null };
 
-        DesktopCodingState Went(string target)
-            => Say(s, RefusalEvent.Routed, r.Stage, settled, target, ("outcome", settled), ("target", target), ("flow", flow), ("result", result ?? "none"));
+        DesktopCodingState Went(string target, string? said)
+            => Say(s, RefusalEvent.Routed, r.Stage, settled, target, ("outcome", settled), ("target", target), ("flow", flow), ("result", said ?? "none"));
     }
-
-    private static bool EndedByPerson(string? childResultsJson) => ChildOf(childResultsJson) is { EndedByPerson: true };
 
     private static DesktopChildResult? ChildOf(string? childResultsJson)
         => !string.IsNullOrWhiteSpace(childResultsJson)

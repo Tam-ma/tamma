@@ -9,7 +9,7 @@ namespace Tamma.ElsaServer.BrainCell;
 ///
 /// <para>Docker restarts a container only after its process has ended. A process that hangs on its way
 /// out answers nothing and is never restarted. Saved runs are not touched: the next start continues
-/// them, as after a kill.</para>
+/// them, as after a kill. How long a cell takes to notice that something is wrong is not limited here.</para>
 /// </summary>
 public sealed class CellEnd(Action<int> end, TextWriter errors)
 {

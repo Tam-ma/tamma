@@ -1210,6 +1210,17 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         return denied ? (AsFailed(sent), false) : (sent, true);
     }
 
+    /// <summary>The receipt as an evaluation judges it: with the status it has when the run advances.</summary>
+    private StepReceipt Judged(WorkflowState state, StepReceipt sent)
+    {
+        var workflowId = PropString(state, PropWorkflowId);
+        if (IsCatalogRun(state) || !RepoGitPolicy.IsRepoWorkflow(workflowId)) return Counted(state, workflowId, sent).Receipt;
+        if (sent.Status != ReceiptStatus.Succeeded) return sent;
+        var stage = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty))?.StageId ?? string.Empty;
+        var projected = System.Text.Json.Nodes.JsonNode.Parse(RepoGitPolicy.ReceiptJsonFor(stage, sent))!["status"]!.GetValue<string>();
+        return WithStatus(sent, projected);
+    }
+
     /// <summary>
     /// Only a step with <c>for_each</c> reports items, and only a well-formed list, and so do the children of a
     /// stage with <c>for_each</c>; only one with <c>count_targets</c> reports a number of targets, one with
@@ -1738,7 +1749,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
         var bound = BrainCellWire.Deserialize<IssueContext>(PropString(state!, PropIssueJson) ?? "{\"title\":\"\"}");
         return BrainCellResult<EvaluateResponse>.Success(
-            BrainCellEvaluator.Evaluate(request.Kind, request.Autonomy, request.Issue, request.Receipt, bound));
+            BrainCellEvaluator.Evaluate(request.Kind, request.Autonomy, request.Issue, request.Receipt is { } sent ? Judged(state!, sent) : null, bound));
     }
 
     public async Task<BrainCellResult<OrcDecideResponse>> OrcDecideAsync(
@@ -2792,11 +2803,13 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             : reasonCode;
 
     /// <summary>The same receipt as a failed one.</summary>
-    private static StepReceipt AsFailed(StepReceipt receipt)
+    private static StepReceipt AsFailed(StepReceipt receipt) => WithStatus(receipt, "failed");
+
+    private static StepReceipt WithStatus(StepReceipt receipt, string status)
     {
-        var failed = System.Text.Json.Nodes.JsonNode.Parse(BrainCellWire.Serialize(receipt))!.AsObject();
-        failed["status"] = "failed";
-        return BrainCellWire.Deserialize<StepReceipt>(failed.ToJsonString(BrainCellWire.Options))!;
+        var copy = System.Text.Json.Nodes.JsonNode.Parse(BrainCellWire.Serialize(receipt))!.AsObject();
+        copy["status"] = status;
+        return BrainCellWire.Deserialize<StepReceipt>(copy.ToJsonString(BrainCellWire.Options))!;
     }
 
     /// <summary>
