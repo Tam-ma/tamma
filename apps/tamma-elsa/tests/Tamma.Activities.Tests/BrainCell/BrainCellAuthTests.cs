@@ -474,6 +474,15 @@ public class BrainCellAuthTests
         public Task<BrainCellResult<InternalCellDirectiveResponse>> CancelAsync(InternalCellCancelRequest r, CancellationToken ct)
             => throw new NotSupportedException();
 
+        public Task<BrainCellResult<Tamma.ElsaServer.BrainCell.Blocks.BlockRunResponse>> StartRunAsync(Tamma.ElsaServer.BrainCell.Blocks.BlockStartRequest r, CancellationToken ct)
+            => throw new NotSupportedException();
+        public Task<BrainCellResult<Tamma.ElsaServer.BrainCell.Blocks.BlockRunResponse>> ReportAsync(Tamma.ElsaServer.BrainCell.Blocks.BlockReportRequest r, CancellationToken ct)
+            => throw new NotSupportedException();
+        public Task<BrainCellResult<Tamma.ElsaServer.BrainCell.Blocks.BlockRunResponse>> WhereAsync(Tamma.ElsaServer.BrainCell.Blocks.BlockRunRequest r, CancellationToken ct)
+            => throw new NotSupportedException();
+        public Task<BrainCellResult<Tamma.ElsaServer.BrainCell.Blocks.BlockRunResponse>> EndAsync(Tamma.ElsaServer.BrainCell.Blocks.BlockRunRequest r, CancellationToken ct)
+            => throw new NotSupportedException();
+
         public Task<BrainCellResult<InternalCellTriggerDecision>> FireTriggerAsync(InternalCellFireTriggerRequest r, CancellationToken ct)
         {
             FireTriggers.Add(r);

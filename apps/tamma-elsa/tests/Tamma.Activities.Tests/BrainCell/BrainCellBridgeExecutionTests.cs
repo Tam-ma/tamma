@@ -1211,6 +1211,23 @@ public class BrainCellBridgeExecutionTests
         }, default))).Value!.ElsaInstanceId.Should().NotBe(advanced.Value.ElsaInstanceId, "run ids are tenant-scoped");
     }
 
+    /// <summary>A success whose fixed words say otherwise is none here either.</summary>
+    [TestCase(null, GateVerdict.Pass, true)]
+    [TestCase("git_action.no_remote", GateVerdict.Pass, true)]
+    [TestCase("It is in step.failed form.", GateVerdict.Pass, true)]
+    [TestCase("step.failed", GateVerdict.Revise, false)]
+    [TestCase("sub_flow.a_new_word", GateVerdict.Revise, false)]
+    public async Task An_evaluation_judges_the_receipt_as_it_counts(string? notes, GateVerdict verdict, bool proceeds)
+    {
+        var start = await StartAsync("Add a CSV export to the reports page");
+        var judged = await Bridge(b => b.EvaluateAsync(new InternalCellEvaluateRequest
+        {
+            RunId = "run-1", Caller = Caller(), ElsaInstanceId = start.ElsaInstanceId, BookmarkToken = start.BookmarkToken,
+            Kind = EvaluateKind.Gate, Autonomy = AutonomyLevel.Guided, Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, Notes = notes },
+        }, default));
+        (judged.Value!.Verdict, judged.Value.ProceedAutonomously).Should().Be((verdict, proceeds));
+    }
+
     [Test]
     public async Task EvaluateAndOrc_RequireTheLiveToken_AndAnswerFromTheCurrentStep()
     {

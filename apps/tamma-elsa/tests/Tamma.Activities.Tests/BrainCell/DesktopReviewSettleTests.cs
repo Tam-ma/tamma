@@ -739,6 +739,133 @@ public class DesktopReviewSettleTests
         markedAuto.PendingWait.Should().BeNull();
     }
 
+    /// <summary>The same document again, or another one: a cause the person sent back is replaced only with their approval.</summary>
+    [TestCase('d')]
+    [TestCase('e')]
+    public void After_the_person_sent_a_cause_back_the_next_one_is_their_decision(char document)
+    {
+        var s = NextCause(D.ApplyHumanResponse(CauseQuestion(), false, S.ChoiceRevise), document);
+
+        s = D.Advance(s, Ok, DesktopDebugPolicyTests.Approved(true));
+
+        s.Stage.Should().NotBe(D.Fix);
+        s.PendingWait!.PersonOnly.Should().BeTrue();
+        s.PendingWait.Question.Should().Contain("the decision is yours");
+        s.PendingWait.Options.Select(o => o.Id).Should().Equal(S.ChoiceAccept, S.ChoiceRevise, S.ChoiceEscalate);
+        s.PendingWait.Options.Should().OnlyContain(o => o.ActionKey == null && !o.Orchestrator);
+        s.Settle!.DocumentSha256.Should().Be(new string(document, 64));
+
+        // Nobody else's answer starts the fix, however often it comes.
+        foreach (var by in new[] { DesktopLoopSettle.ByOrchestrator, DesktopLoopSettle.ByUnknown })
+        {
+            var other = s;
+            for (var i = 0; i < 3; i++)
+            {
+                other = D.ApplyHumanResponse(other, false, S.ChoiceAccept, by: by);
+                other.Stage.Should().NotBe(D.Fix);
+                other.PendingWait!.PersonOnly.Should().BeTrue();
+            }
+        }
+
+        // Sent back once more, the one after it is theirs too.
+        var again = NextCause(D.ApplyHumanResponse(s, false, S.ChoiceRevise), document);
+        D.Advance(again, Ok, DesktopDebugPolicyTests.Approved(true)).PendingWait!.PersonOnly.Should().BeTrue();
+
+        // Their approval ends it: a later cause goes by its review again.
+        var fix = D.ApplyHumanResponse(s, false, S.ChoiceAccept);
+        (fix.Stage, fix.PendingWait).Should().Be((D.Fix, null));
+        D.Advance(NextCause(fix with { Stage = D.Hypothesize }, document), Ok, DesktopDebugPolicyTests.Approved(true)).Stage.Should().Be(D.Fix);
+    }
+
+    [Test]
+    public void A_cause_after_the_persons_refusal_that_its_review_rejects_is_their_decision_too()
+    {
+        var s = NextCause(D.ApplyHumanResponse(CauseQuestion(), false, S.ChoiceRevise), 'e');
+        s = D.Advance(s, Ok, ReviewRejected(D.ReceiptJsonFor, Issue("r1", "minor", "style")));
+        s = D.Advance(s, Ok, TeamVotes(D.ReceiptJsonFor, "accept", "accept", "accept"));
+
+        s.PendingWait!.PersonOnly.Should().BeTrue();
+        D.ApplyHumanResponse(s, false, S.ChoiceApprove, by: DesktopLoopSettle.ByOrchestrator).Stage.Should().NotBe(D.Fix);
+        D.ApplyHumanResponse(s, false, S.ChoiceApprove).Stage.Should().Be(D.Fix);
+    }
+
+    [Test]
+    public void Another_round_that_was_only_proposed_is_no_refusal_by_the_person()
+    {
+        var proposed = D.Advance(AtCappedCauseReview(), Ok, TeamVotes(D.ReceiptJsonFor, "revise", "revise", "accept"));
+        proposed.Settle!.Decision.Should().Be(S.Revise);
+        foreach (var by in new[] { DesktopLoopSettle.ByPerson, DesktopLoopSettle.ByOrchestrator })
+        {
+            var s = D.ApplyHumanResponse(proposed, false, S.ChoiceApprove, by: by);
+            s.Stage.Should().Be(D.Hypothesize);
+            D.Advance(NextCause(s, 'e'), Ok, DesktopDebugPolicyTests.Approved(true)).Stage.Should().Be(D.Fix);
+        }
+    }
+
+    /// <summary>The person ended the debugging at this question: the work that waits for it stops with their answer and asks nothing more.</summary>
+    [TestCase(DesktopLoopSettle.ByPerson, true)]
+    [TestCase(DesktopLoopSettle.ByUnknown, false)]
+    public void Ending_the_debugging_at_the_question_about_its_cause_is_kept_as_the_answer_of_who_gave_it(string by, bool persons)
+    {
+        var ended = D.TerminalDirective(D.Deserialize(D.Serialize(D.ApplyHumanResponse(CauseQuestion() with { SettleChoices = false }, false, S.ChoiceEscalate, by: by))));
+        (ended.Kind, ended.EndedByPerson).Should().Be((DesktopDirectiveKinds.Escalate, persons));
+
+        var coding = C.Initial("""{"title":"t"}""", isChild: false, protocolVersion: "v2") with { Stage = C.Debug, DebugAvailable = true };
+        var after = C.Advance(coding, W.OutcomeFailed, null, JsonSerializer.Serialize(new[]
+        {
+            new DesktopChildResult("debug-1", "escalated", ended.ReasonCode, ended.Message, ended.StageId, NeedsPerson: ended.NeedsPerson, EndedByPerson: ended.EndedByPerson),
+        }, DesktopStepMailbox.Json));
+        after.IsTerminal.Should().Be(persons);
+        if (persons) after.ReasonCode.Should().Be("user_aborted");
+    }
+
+    private static DesktopDebugState AtCappedCauseReview()
+        => D.Advance(DesktopDebugPolicyTestsAccess.AtRootCauseReview() with { MaxRounds = 1, SettleChoices = true }, Ok,
+            ReviewRejected(D.ReceiptJsonFor, Issue("r1", "minor", "style")));
+
+    private static DesktopDebugState CauseQuestion()
+    {
+        var s = D.Advance(AtCappedCauseReview(), Ok, TeamVotes(D.ReceiptJsonFor, "accept", "accept", "revise"));
+        s.PendingWait!.Options.Select(o => o.Id).Should().Contain(S.ChoiceRevise);
+        return s;
+    }
+
+    private static DesktopDebugState NextCause(DesktopDebugState s, char document)
+    {
+        s.Stage.Should().Be(D.Hypothesize);
+        s = D.Advance(s, Ok, DesktopDebugPolicyTests.Hypotheses("h2"));
+        s = D.Advance(s, Ok, DesktopDebugPolicyTests.Results(("h2", D.Confirmed)));
+        s = D.Advance(s, Ok, DesktopDebugPolicyTests.RootCauseDoc().Replace(new string('d', 64), new string(document, 64)));
+        s.Stage.Should().Be(D.RootCauseReview);
+        return s;
+    }
+
+    /// <summary>The refused tests again, or other ones: a change to tests the person sent back is theirs to approve.</summary>
+    [TestCase(OtherSha, false)]
+    [TestCase("3333333333333333333333333333333333333333333333333333333333333333", false)]
+    [TestCase(OtherSha, true)]
+    public void After_the_person_sent_a_test_change_back_the_next_one_is_their_decision(string sha, bool part)
+    {
+        var s = C.Advance(AtRedReviewOnLastGreenAttempt(), W.OutcomeNeedsRevision, ReviewRejected(r => C.ReceiptJsonFor(C.RedReview, r), Issue("t1", "major", "test")));
+        s = C.Advance(s, Ok, TeamVotes(r => C.ReceiptJsonFor(C.Settle, r), "accept", "accept", "revise")) with { IsChild = part };
+
+        s = C.Advance(C.ApplyHumanResponse(s, false, S.ChoiceRevise, null), Ok, TestsAt(C.Green, sha, "The test asserted the wrong status."));
+
+        s.Stage.Should().NotBe(C.RedReview, "no reviewer decides it");
+        s.RedTestsSha256.Should().Be(RedSha);
+        if (part) C.TerminalDirective(s).NeedsPerson.Should().BeTrue("the issue asks the person");
+        else s.PendingWait!.Question.Should().Contain("yours to decide");
+    }
+
+    [Test]
+    public void Another_round_for_a_test_change_that_was_only_proposed_is_no_refusal_by_the_person()
+    {
+        var s = C.Advance(AtRedReviewOnLastGreenAttempt(), W.OutcomeNeedsRevision, ReviewRejected(r => C.ReceiptJsonFor(C.RedReview, r), Issue("t1", "major", "test")));
+        s = C.Advance(s, Ok, TeamVotes(r => C.ReceiptJsonFor(C.Settle, r), "revise", "revise", "accept"));
+        s = C.ApplyHumanResponse(s, false, S.ChoiceApprove, null);
+        C.Advance(s, Ok, TestsAt(C.Green, OtherSha, "The test asserted the wrong status.")).Stage.Should().Be(C.RedReview);
+    }
+
     [Test]
     public void A_blocked_settle_step_asks_the_person_and_retry_runs_the_settle_again()
     {

@@ -23,6 +23,7 @@ using Tamma.ElsaServer.BrainCell;
 using Tamma.ElsaServer.BrainFlows;
 using Tamma.ElsaServer.BrainFlows.Store;
 using Tamma.ElsaServer.Endpoints;
+using Tamma.FlowStore;
 
 namespace Tamma.Activities.Tests.BrainCell.BrainFlows;
 
@@ -592,7 +593,7 @@ public class BrainFlowStoreTests
         ManifestText().Should().Contain("\"left_out\":[{\"flow_id\":\"sample-limits\",\"version\":\"1.1.0\"");
         // The health endpoint has the same part.
         var health = (Microsoft.AspNetCore.Http.HttpResults.JsonHttpResult<Dictionary<string, object?>>)Tamma.ElsaServer.Endpoints.BrainCellEndpoints.Health(
-            _cell.GetRequiredService<BrainCellOptions>(), state, _cell.GetRequiredService<WorkflowSeedReadiness>());
+            _cell.GetRequiredService<BrainCellOptions>(), state, _cell.GetRequiredService<WorkflowSeedReadiness>(), new Tamma.ElsaServer.Scheduling.RecurringTaskFailures(TimeProvider.System));
         ((BrainReleaseManifest.ManifestStore)health.Value!["flows"]!).LeftOut.Should().ContainSingle().Which.Detail.Should().Be(because);
         _logs.Text.Should().Contain(because);
 
@@ -992,7 +993,7 @@ public class BrainFlowStoreTests
     private (int? Status, string? Reason, long? Seq) Health(BrainFlowStoreState? state = null)
     {
         var result = BrainCellEndpoints.Health(_cell.GetRequiredService<BrainCellOptions>(),
-            state ?? _cell.GetRequiredService<BrainFlowStoreState>(), _cell.GetRequiredService<WorkflowSeedReadiness>());
+            state ?? _cell.GetRequiredService<BrainFlowStoreState>(), _cell.GetRequiredService<WorkflowSeedReadiness>(), new Tamma.ElsaServer.Scheduling.RecurringTaskFailures(TimeProvider.System));
         var body = JsonSerializer.SerializeToNode(((Microsoft.AspNetCore.Http.IValueHttpResult)result).Value)!;
         body["ready"]!.GetValue<bool>().Should().Be(body["reason"] is null);
         return (((Microsoft.AspNetCore.Http.IStatusCodeHttpResult)result).StatusCode, body["reason"]?.GetValue<string>(), body["flows"]!["seq"]?.GetValue<long>());
@@ -1081,6 +1082,29 @@ public class BrainFlowStoreTests
         _store.Objects["production/index.json"] = Seal(3, _key, new[] { Entry(Loop("1.0.0")) }, enabled: true);
         await CheckAsync();
         (await StartAsync()).Ok.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task The_index_says_which_versions_are_withdrawn_and_a_version_for_a_later_engine_stays_known()
+    {
+        var files = new[]
+        {
+            Loop("1.0.0"), Blocks.BlockRunBridgeTests.Blocks("2.0.0"), Blocks.BlockRunBridgeTests.Blocks("2.1.0", "sample-flow-of-piece-2.json"),
+            Blocks.BlockRunBridgeTests.Blocks("2.2.0", spec: f => f["title"] = ""),
+            Blocks.BlockRunBridgeTests.Blocks("2.3.0", change: j => j["root"]!["activities"]!.AsArray().Add(new JsonObject { ["id"] = "Two", ["type"] = "Elsa.Finish", ["version"] = 1 })),
+        };
+        var entries = files.Select(f => Entry(f, $$"""{"engine":">={{f.RequiresEngine}}"}""")).ToArray();
+        Publish(1, entries);
+        await CheckAsync();
+        _cell.GetRequiredService<BrainFlowStoreState>().Active!.Index.Withdrawn.Should().BeEmpty();
+        _cell.GetRequiredService<BrainFlowStoreState>().Active!.Blocks.Select(f => f.Version.ToString()).Should().BeEquivalentTo(new[] { "2.0.0", "2.1.0", "2.2.0" }, "the index has its name, version and hash; the form's rules are for publishing");
+        _cell.GetRequiredService<BrainFlowStoreState>().Active!.Lost.Select(l => (l.Version.ToString(), l.IsMissing, l.IsBlocks)).Should().Equal(("2.3.0", false, true));
+        _cell.GetRequiredService<BrainFlowStoreState>().Active!.Files.Select(f => f.Version.ToString()).Should().Equal("1.0.0");
+
+        _store.Objects["production/index.json"] = Seal(2, _key, entries, withdrawn: ["2.1.0"]);
+        await CheckAsync();
+        _cell.GetRequiredService<BrainFlowStoreState>().Active!.Index.Withdrawn.Select(w => $"{w.FlowId}@{w.Version}").Should().Equal("sample-flow@2.1.0");
+        (_cell.GetRequiredService<BrainFlowStoreState>().Active!.Index.IsWithdrawn("sample-flow", FlowSemVer.Parse("2.1.0")), _cell.GetRequiredService<BrainFlowStoreState>().Active!.Index.IsWithdrawn("sample-flow", FlowSemVer.Parse("2.0.0"))).Should().Be((true, false));
     }
 
     // ── stored prompts ──────────────────────────────────────────────────
@@ -1381,7 +1405,7 @@ public class BrainFlowStoreTests
     private static byte[] Seal(long seq, Signer signer, BrainFlowFile[] files, string target = "brain", string channel = "production")
         => Seal(seq, signer, files.Select(f => Entry(f)).ToArray(), target, channel);
 
-    private static byte[] Seal(long seq, Signer signer, Published[] files, string target = "brain", string channel = "production", string? active = null, bool? enabled = null, JsonNode? prompts = null)
+    private static byte[] Seal(long seq, Signer signer, Published[] files, string target = "brain", string channel = "production", string? active = null, bool? enabled = null, JsonNode? prompts = null, string[]? withdrawn = null)
     {
         var flows = new JsonObject();
         foreach (var flow in files.GroupBy(f => f.FlowId))
@@ -1396,6 +1420,7 @@ public class BrainFlowStoreTests
                     ["requires"] = JsonNode.Parse(f.Requires),
                 };
                 if (f.Calls is not null) versions[f.Version]!["calls"] = JsonNode.Parse(f.Calls);
+                if (withdrawn is not null) versions[f.Version]!["withdrawn"] = withdrawn.Contains(f.Version);
             }
             flows[flow.Key] = new JsonObject { ["source"] = "brain", ["active"] = active ?? flow.Last().Version, ["versions"] = versions };
             if (enabled is { } on) flows[flow.Key]!["enabled"] = on;

@@ -23,6 +23,10 @@ public static class BrainFlowReasons
     // A file the index names was refused.
     public const string MissingDefinition = "definition_missing";
     public const string WrongHash = "wrong_hash";
+    /// <summary>The version was published before with another flow in it. A version never changes.</summary>
+    public const string VersionTaken = "version_taken";
+    /// <summary>As many versions in the form <c>blocks.v1</c> are stored as there may be.</summary>
+    public const string TooManyVersions = "too_many_versions";
 
     // The cell's own problem (its database, or an unexpected error).
     public const string CellError = "cell_error";

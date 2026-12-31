@@ -897,7 +897,7 @@ public static partial class DesktopRequirementsPolicy
         if (s.Stage == Ask && s.AskAgain)
             sb.Append("\nSomething is still open: the assessment of the request said so, and the last reply asked nothing. ")
               .Append("Turn the open point into a question.\n");
-        sb.Append(DesktopAuthors.Section(s.Said)).AppendAssumptions(s.Assumptions);
+        sb.AppendSaid(s.Said).AppendAssumptions(s.Assumptions);
         if (s.IsRevision)
         {
             var attempt = s.Attempts.TryGetValue(s.Stage, out var a) ? a : 0;

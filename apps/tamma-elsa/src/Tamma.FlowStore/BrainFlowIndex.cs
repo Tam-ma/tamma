@@ -72,6 +72,9 @@ public sealed record BrainFlowIndex
     public required IReadOnlySet<string> FlowIds { get; init; }
     /// <summary>The flows switched off with <c>"enabled": false</c>: nobody can start one. Without the flag a flow is on.</summary>
     public IReadOnlySet<string> Disabled { get; init; } = new HashSet<string>();
+    /// <summary>The versions marked <c>"withdrawn": true</c>: no new run in the form <c>blocks.v1</c> takes one. Sorted by flow and version.</summary>
+    public IReadOnlyList<(string FlowId, FlowSemVer Version)> Withdrawn { get; init; } = Array.Empty<(string, FlowSemVer)>();
+    public bool IsWithdrawn(string flowId, FlowSemVer version) => Withdrawn.Contains((flowId, version));
     /// <summary>The prompts, by <c>&lt;role&gt;/&lt;action&gt;</c> and <c>&lt;role&gt;/_system</c>. An index may have none.</summary>
     public IReadOnlyDictionary<string, BrainPromptIndexEntry> Prompts { get; init; } = new Dictionary<string, BrainPromptIndexEntry>();
     /// <summary>The names in the prompt list whose entry cannot be read; they are not in <see cref="Prompts"/>.</summary>
@@ -105,10 +108,13 @@ public sealed record BrainFlowIndex
             var versions = new List<BrainFlowIndexEntry>();
             var ids = new HashSet<string>(StringComparer.Ordinal);
             var disabled = new HashSet<string>(StringComparer.Ordinal);
+            var withdrawn = new List<(string FlowId, FlowSemVer Version)>();
             foreach (var flow in root.GetProperty("flows").EnumerateObject())
             {
                 ids.Add(flow.Name);
                 if (flow.Value.TryGetProperty("enabled", out var enabled) && !enabled.GetBoolean()) disabled.Add(flow.Name);
+                withdrawn.AddRange(flow.Value.GetProperty("versions").EnumerateObject()
+                    .Where(v => v.Value.TryGetProperty("withdrawn", out var mark) && mark.GetBoolean()).Select(v => (flow.Name, FlowSemVer.Parse(v.Name))));
                 var active = FlowSemVer.Parse(flow.Value.GetProperty("active").GetString()!);
                 versions.AddRange(flow.Value.GetProperty("versions").EnumerateObject()
                     .Select(v => Entry(flow.Name, v))
@@ -124,6 +130,7 @@ public sealed record BrainFlowIndex
                 Versions = versions.OrderBy(v => v.FlowId, StringComparer.Ordinal).ThenBy(v => v.Version).ToList(),
                 FlowIds = ids,
                 Disabled = disabled,
+                Withdrawn = withdrawn.OrderBy(w => w.FlowId, StringComparer.Ordinal).ThenBy(w => w.Version).ToList(),
                 Prompts = prompts,
                 UnreadablePrompts = unreadable,
             };

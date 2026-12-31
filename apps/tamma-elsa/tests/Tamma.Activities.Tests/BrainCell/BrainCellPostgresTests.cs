@@ -334,7 +334,7 @@ public class BrainCellPostgresTests
             readiness.FailureReason.Should().Be("claim_fence_failed");
 
             var healthResult = (Microsoft.AspNetCore.Http.HttpResults.JsonHttpResult<Dictionary<string, object?>>)
-                BrainCellEndpoints.Health(options, flowState, readiness);
+                BrainCellEndpoints.Health(options, flowState, readiness, new Tamma.ElsaServer.Scheduling.RecurringTaskFailures(TimeProvider.System));
             healthResult.StatusCode.Should().Be(503);
             healthResult.Value!["ready"].Should().Be(false);
             healthResult.Value!["reason"].Should().Be("claim_fence_failed");
@@ -1949,7 +1949,7 @@ public class BrainCellPostgresTests
 
     // ── Helpers ─────────────────────────────────────────────────────────
 
-    private static Process StartWorkerProcess(string connStr, string cmd, string args)
+    internal static Process StartWorkerProcess(string connStr, string cmd, string args)
     {
         var dllPath = typeof(BrainCellPostgresTests).Assembly.Location;
         var psi = new ProcessStartInfo("dotnet")
@@ -1967,7 +1967,7 @@ public class BrainCellPostgresTests
         return Process.Start(psi) ?? throw new InvalidOperationException("Failed to start worker process.");
     }
 
-    private static async Task WaitForFileAsync(string path, Process worker, TimeSpan timeout)
+    internal static async Task WaitForFileAsync(string path, Process worker, TimeSpan timeout)
     {
         var deadline = DateTimeOffset.UtcNow + timeout;
         while (DateTimeOffset.UtcNow < deadline)
@@ -2256,6 +2256,9 @@ public class BrainCellKillWorker
                 fence.IsReady.Should().BeTrue();
                 break;
             }
+            case "blocks":
+                await Blocks.PostgresBlockTablesTests.WorkAsync(connStr, parts);
+                break;
             case "kill-fanout":
             {
                 var (instId, bm, marker) = (parts[0], parts[1], parts[2]);

@@ -561,7 +561,7 @@ public class DesktopCodingDisputeTests
     public void A_real_bug_is_the_latest_measured_failure_and_goes_to_debugging(bool child)
     {
         var bug = Uphold() with { AllowedOutcomes = All.ToList(), Measured = new RefusalMeasurement { TestsTotal = 9, TestsFailed = 2, FailedChecks = new(), RedTestsSha256 = RedSha, ChangeSha256 = ChangeSha } };
-        var s = Answer(DisputeWith(Edited(AtGreen(child: child)), bug), "real_bug", by: DesktopLoopSettle.ByOrchestrator);
+        var s = Answer(DisputeWith(Edited(AtGreen(child: child)), bug), "real_bug");
         s.Attempts[P.Green].Should().Be(1);
         s.Attempts.Should().NotContainKey(P.GreenFailures);
         if (child)
@@ -569,13 +569,70 @@ public class DesktopCodingDisputeTests
             (s.Stage, s.ReasonCode).Should().Be((P.Escalate, "needs_debug"));
             return;
         }
-        s.PendingWait!.ReasonCode.Should().Be("needs_debug");
+        // The client starts debugging on this wait by itself: the person is not asked a second time.
+        (s.PendingWait!.ReasonCode, s.PendingWait.PersonOnly, s.PendingWait.HandedOver).Should().Be(("needs_debug", false, false));
         s.PendingWait.Question.Should().NotContain("failed 3 times");
         P.MeasuredFailureOf(s).Should().BeEquivalentTo(new MeasuredFailure
         {
             MeasuredSeq = 20, Stage = P.Green, TestsTotal = 9, TestsFailed = 2, FailedChecks = new(), RedTestsSha256 = RedSha, ChangeSha256 = ChangeSha,
         });
         P.ApplyHumanResponse(s, false, "retry", "The cache key.").DebugRounds.Should().Be(1);
+    }
+
+    /// <summary>Only the person's own word starts debugging. From anybody else it stays the question it was, for the person.</summary>
+    [TestCase(DesktopLoopSettle.ByOrchestrator, false)]
+    [TestCase(DesktopLoopSettle.ByUnknown, false)]
+    [TestCase(DesktopLoopSettle.ByOrchestrator, true)]
+    [TestCase(DesktopLoopSettle.ByUnknown, true)]
+    public void A_bug_somebody_else_sees_is_the_persons_question(string by, bool child)
+    {
+        var bug = Uphold() with { AllowedOutcomes = All.ToList(), Measured = new RefusalMeasurement { TestsTotal = 9, TestsFailed = 2, FailedChecks = new(), RedTestsSha256 = RedSha, ChangeSha256 = ChangeSha } };
+        var asked = DisputeWith(Edited(AtGreen(child: child)), bug);
+        var s = Answer(asked, "real_bug", by: by);
+        (s.IsTerminal, s.Stage).Should().Be((false, asked.Stage));
+        (s.PendingWait!.WaitId, s.PendingWait.ReasonCode, s.PendingWait.PersonOnly, s.PendingWait.HandedOver).Should().Be((asked.PendingWait!.WaitId, "refusal_disputed", true, true));
+        s.PendingWait.Options.Should().OnlyContain(o => !o.Orchestrator && o.ActionKey == null).And.Contain(o => o.Id == "real_bug");
+        (s.CommitApproved, s.CommitSentBack, s.DebugRounds).Should().Be((false, asked.CommitSentBack, 0));
+        Answer(s, "real_bug", by: by).PendingWait!.WaitId.Should().Be(asked.PendingWait.WaitId);
+
+        var persons = Answer(P.Deserialize(P.Serialize(s)), "real_bug");
+        if (child) (persons.Stage, persons.ReasonCode).Should().Be((P.Escalate, "needs_debug"));
+        else (persons.PendingWait!.ReasonCode, persons.PendingWait.PersonOnly).Should().Be(("needs_debug", false));
+        persons.CommitApproved.Should().BeFalse("it allows no commit");
+    }
+
+    /// <summary>A question saved with the earlier label comes once more with the present one before anything starts.</summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public void A_choice_under_its_earlier_label_is_asked_again_with_the_present_one(bool child)
+    {
+        var bug = Uphold() with { AllowedOutcomes = All.ToList(), Measured = new RefusalMeasurement { TestsTotal = 9, TestsFailed = 2, FailedChecks = new(), RedTestsSha256 = RedSha, ChangeSha256 = ChangeSha } };
+        var asked = DisputeWith(Edited(AtGreen(child: child)), bug);
+        var earlier = P.Deserialize(P.Serialize(asked with
+        {
+            PendingWait = asked.PendingWait! with { Options = asked.PendingWait.Options.Select(o => o.Id == "real_bug" ? o with { Label = "It is a bug: debug it" } : o).ToList() },
+        }));
+
+        var s = Answer(earlier, "real_bug", "It is the cache key.");
+
+        (s.IsTerminal, s.Stage, s.DebugRounds, s.CommitApproved).Should().Be((false, asked.Stage, 0, false));
+        (s.PendingWait!.ReasonCode, s.PendingWait.PersonOnly).Should().Be(("refusal_disputed", true));
+        s.PendingWait.WaitId.Should().NotBe(asked.PendingWait!.WaitId);
+        s.PendingWait.Options.Single(o => o.Id == "real_bug").Label.Should().Be("It is a bug: find the cause and repair it");
+        s.Said.Should().ContainSingle(w => w.Text == "It is the cache key.");
+        var second = Answer(s, "real_bug");
+        if (child) second.ReasonCode.Should().Be("needs_debug");
+        else second.PendingWait!.ReasonCode.Should().Be("needs_debug");
+        // Every other choice means what it meant.
+        Answer(earlier, "unsettled", "Look at the fixture.").PendingWait.Should().BeNull();
+    }
+
+    [Test]
+    public void The_persons_words_about_changing_the_tests_are_whole_in_the_next_brief()
+    {
+        var match = Check(D.Upheld, new[] { Fact(D.DocMatch) with { Kind = "requirement", ExpectedSha256 = PlanSha, ObservedSha256 = PlanSha } }, All);
+        var words = "Change them so. " + string.Concat(Enumerable.Repeat("word ", 770)) + "to the end.";
+        P.StepFor(Answer(DisputeWith(Send(AtGreen(), Result(passed: null)), match), "tests_change", words)).Brief.Should().Contain(words);
     }
 
     [Test]
@@ -773,6 +830,85 @@ public class DesktopCodingDisputeTests
     {
         var s = Ended(InFlow("tool_missing"), "stopped_by_person", person: true);
         (s.Stage, s.ReasonCode).Should().Be((P.Escalate, "refusal_disputed"));
+    }
+
+    /// <summary>The receipt that brings the result does not count: a good result is not used, and only what the person decided or has to decide still is.</summary>
+    [TestCase("requirement_unclear", "answered", false, false)]
+    [TestCase("requirement_unclear", "answered", true, true)]
+    [TestCase("requirement_unclear", "declined", true, false)]
+    [TestCase("tool_missing", "available", false, false)]
+    [TestCase("tool_missing", "alternative", false, false)]
+    [TestCase("tool_missing", "alternative", true, true)]
+    [TestCase("tool_missing", "proceed_without", false, false)]
+    [TestCase("tool_missing", "install_requested", true, true)]
+    [TestCase("tool_missing", "not_available", false, true)]
+    public void A_receipt_that_does_not_count_takes_away_only_a_good_result(string outcome, string result, bool answered, bool asked)
+    {
+        foreach (var child in new[] { false, true })
+        {
+            var s = NotJoined(InFlow(outcome, child, install: true), result, person: answered && result == "install_requested", answered: answered);
+            // The record names what a question came from, and a good result as not taken.
+            s.RefusalEvents.Last(e => e.Kind == "routed").Data["result"].Should().Be(result == "not_available" ? result : "escalated");
+            s = P.Deserialize(P.Serialize(s));
+            (s.Stage, s.PendingWait is not null, s.Attempts[P.Green], s.VouchedTools.Count).Should().Be((P.Green, asked, 1, 0));
+            if (asked) s.PendingWait!.Options.Should().OnlyContain(o => !o.Orchestrator);
+            else P.StepFor(s).Brief.Should().NotContain(result);
+            // The answer goes to the stage, not to a second flow.
+            if (asked) s = Answer(s, outcome, "Use the other runner.");
+            (s.Stage, s.PendingWait).Should().Be((P.Green, null));
+        }
+    }
+
+    private static readonly string?[] Endings =
+        { "available", "alternative", "proceed_without", "install_requested", "answered", "declined", "not_available", "stopped_by_person", null };
+
+    /// <summary>
+    /// Every way one of the two flows can end x how the child itself ended x what the person did in it x whether the receipt counts x whether the
+    /// client still supports the flows. What has to come of it is written down here by hand. A halted child has no named outcome.
+    /// What the person stops ends a coding run below an issue as <c>cancelled</c>, which stops the issue, and one of its own as escalated.
+    /// </summary>
+    [Test]
+    public void Whatever_the_flow_brings_a_stop_and_a_question_hold_and_only_a_counting_receipt_brings_a_good_result(
+        [Values("tool_missing", "requirement_unclear")] string outcome, [ValueSource(nameof(Endings))] string? named, [Values("completed", "escalated", "halted")] string how)
+    {
+        if (how == "halted" && named is not null) Assert.Ignore("a halted child has no named outcome");
+        var tool = outcome == "tool_missing";
+        var wrong = new List<string>();
+        foreach (var (answered, ended) in new[] { (false, false), (true, false), (true, true) })
+        foreach (var counts in new[] { true, false })
+        foreach (var support in new[] { "all", "no flows", "no disputes" })
+        foreach (var level in new[] { false, true })
+        {
+            var child = new DesktopChildResult("child", how, FlowOutcome: named, EndedByPerson: ended, AnsweredByPerson: answered);
+            var receipt = CatalogFlowPolicy.ChildReceiptJson(new StepReceipt { Status = counts ? ReceiptStatus.Succeeded : ReceiptStatus.Failed }, child);
+            var s = (tool ? InToolFlow(Cargo, level) : InFlow(outcome, level, install: true)) with
+                { RefusalFlowsSupported = support == "all", RefusalDisputeSupported = support != "no disputes" };
+            s = P.Advance(P.Deserialize(P.Serialize(s)), W.OutcomeForFanIn(receipt, new[] { child }, new[] { "child" }), receipt,
+                JsonSerializer.Serialize(new[] { child }, DesktopStepMailbox.Json));
+
+            var stops = tool && named == "stopped_by_person" && ended;
+            var good = tool ? named is "available" or "alternative" or "proceed_without" || (named == "install_requested" && ended) : named == "answered";
+            var used = good && how == "completed" && counts && support == "all";
+            var asks = support == "all" && ((tool && named == "not_available") || (good && !used && answered));
+            var vouched = used && !answered && named is ("available" or "alternative");
+            var right = stops ? (s.Stage, s.ReasonCode) == (level ? (P.Halt, "cancelled") : (P.Escalate, P.RefusalDisputed))
+                : !s.IsTerminal && s.Stage == P.Green && s.PendingWait is not null == asks
+                  && (!asks || s.PendingWait!.Options.All(o => !o.Orchestrator))
+                  && s.VouchedTools.Count == (vouched ? 1 : 0)
+                  && (asks || named is null || P.StepFor(s).Brief!.Contains($"({named})") == used);
+            if (!right) wrong.Add($"answered {answered}, ended {ended}, counts {counts}, {support}, child run {level}: {s.Stage}, asks {s.PendingWait is not null}, vouched {s.VouchedTools.Count}");
+        }
+        wrong.Should().BeEmpty();
+    }
+
+    /// <summary>Nothing was vouched for, so the tool is looked into when it is missing somewhere else.</summary>
+    [TestCase("available")]
+    [TestCase("alternative")]
+    public void A_receipt_that_does_not_count_vouches_for_no_tool(string result)
+    {
+        var s = MissingAt(P.Refactor, NotJoined(InToolFlow(Cargo), result), Cargo);
+        s.RefusalEvents.Should().NotContain(e => e.Kind == "flow_skipped");
+        Answer(s, "tool_missing", by: DesktopLoopSettle.ByOrchestrator).Stage.Should().Be("refusal_flow");
     }
 
     [Test]
@@ -1076,6 +1212,14 @@ public class DesktopCodingDisputeTests
         => P.Advance(P.Deserialize(P.Serialize(s)), result is null ? W.OutcomeFailed : W.OutcomeSucceeded,
             result is null ? null : BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Succeeded, Result = result }),
             JsonSerializer.Serialize(new[] { new DesktopChildResult("child", "completed", FlowOutcome: result, EndedByPerson: person, AnsweredByPerson: answered) }, DesktopStepMailbox.Json));
+
+    /// <summary>The same as the bridge resumes with when the receipt that brings the result does not count.</summary>
+    private static DesktopCodingState NotJoined(DesktopCodingState s, string result, bool person = false, bool answered = false)
+    {
+        var child = new DesktopChildResult("child", "completed", FlowOutcome: result, EndedByPerson: person, AnsweredByPerson: answered);
+        return P.Advance(P.Deserialize(P.Serialize(s)), W.OutcomeFailed, CatalogFlowPolicy.ChildReceiptJson(new StepReceipt { Status = ReceiptStatus.Failed }, child),
+            JsonSerializer.Serialize(new[] { child }, DesktopStepMailbox.Json));
+    }
 
     private static readonly string[] All =
     {

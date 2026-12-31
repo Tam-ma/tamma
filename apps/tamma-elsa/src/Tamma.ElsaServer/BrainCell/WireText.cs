@@ -33,6 +33,10 @@ public static class WireText
         return text[..at];
     }
 
+    /// <summary>A title in at most <paramref name="max"/> characters; a shortened one ends with "…".</summary>
+    public static string CutTitle(string title, int max)
+        => Length(title) <= max ? title : Cut(title, max - 1).TrimEnd() + "…";
+
     /// <summary>One of Tamma's own texts in at most <paramref name="max"/> characters. A shortened one says how much is missing; empty when not even that fits.</summary>
     public static string Shorten(string text, int max)
     {
@@ -81,10 +85,24 @@ internal sealed class QuestionText
         => Add(before + string.Join(separator, items) + after, importance, room =>
         {
             for (var n = items.Count - 1; n > 0; n--)
-                if (before + string.Join(separator, items.Take(n)) + $"{separator}and {Count(items.Count - n)} more" + after is var some && WireText.Length(some) <= room)
+                if (Listed(before, items, separator, after, n) is var some && WireText.Length(some) <= room)
                     return some;
-            return before + Count(items.Count) + after;
+            return Listed(before, items, separator, after, 0);
         });
+
+    /// <summary>A list with its first <paramref name="shown"/> entries.</summary>
+    private static string Listed(string before, IReadOnlyList<string> items, string separator, string after, int shown)
+        => before + (shown == items.Count ? string.Join(separator, items)
+            : shown == 0 ? Count(items.Count)
+            : string.Join(separator, items.Take(shown)) + $"{separator}and {Count(items.Count - shown)} more") + after;
+
+    /// <summary>How many entries of a <see cref="List"/> stand in <paramref name="question"/>; none when the list is not there as it was built.</summary>
+    public static int ShownIn(string question, string before, IReadOnlyList<string> items, string separator, string after)
+    {
+        for (var n = items.Count; n > 0; n--)
+            if (question.Contains(Listed(before, items, separator, after, n), StringComparison.Ordinal)) return n;
+        return 0;
+    }
 
     private QuestionText Add(string? text, int importance, Func<int, string>? inRoom)
     {
@@ -110,26 +128,33 @@ internal sealed class QuestionText
 }
 
 /// <summary>
-/// A brief as it is put together. The rules, the task and what a person wrote go in as they are. The assumptions, and then the
-/// notes that are Tamma's own, take the room that is left: the gateway refuses a longer brief, and the run would stand still.
+/// A brief as it is put together. The rules, the task and the newest of what a person wrote go in as they are. The rest takes the
+/// room that is left, the most important first: the notes, what the person wrote before, and the assumptions. The gateway refuses a
+/// longer brief, and the run would stand still.
 /// </summary>
 internal sealed class BriefText
 {
     private readonly List<StringBuilder> _fixed = new() { new() };
-    private readonly List<(int After, Func<int, string> InRoom)> _shrinking = new();
+    private readonly List<(int Importance, Func<int, string> InRoom)> _shrinking = new();
 
     public BriefText Append(string? text) { _fixed[^1].Append(text); return this; }
     public BriefText Append(char c) { _fixed[^1].Append(c); return this; }
 
     /// <summary>The assumptions, which every brief shows in some form.</summary>
-    public BriefText AppendAssumptions(IReadOnlyList<Assumption>? list) => Shrinking(room => DesktopAssumptions.Section(list, room));
+    public BriefText AppendAssumptions(IReadOnlyList<Assumption>? list) => Shrinking(1, room => DesktopAssumptions.Section(list, room));
+
+    /// <summary>Who said what so far. <paramref name="shown"/>: what else the brief shows.</summary>
+    public BriefText AppendSaid(IReadOnlyList<SaidAtWait> said, params string?[] shown) => Shrinking(2, room => DesktopAuthors.Section(said, room, shown));
+
+    /// <summary>What the person wrote before this run, the newest always whole.</summary>
+    public BriefText AppendPersons(IReadOnlyList<string>? said) => Shrinking(3, room => DesktopAuthors.PersonsSection(said, room));
 
     /// <summary>A step's or Tamma's own words as a quote. A person's go through <see cref="Append(string)"/>.</summary>
-    public BriefText AppendNotes(string notes) => Shrinking(room => DesktopAuthors.QuoteIn(notes, room));
+    public BriefText AppendNotes(string notes) => Shrinking(4, room => DesktopAuthors.QuoteIn(notes, room));
 
-    private BriefText Shrinking(Func<int, string> inRoom)
+    private BriefText Shrinking(int importance, Func<int, string> inRoom)
     {
-        _shrinking.Add((_fixed.Count - 1, inRoom));
+        _shrinking.Add((importance, inRoom));
         _fixed.Add(new());
         return this;
     }
@@ -137,13 +162,14 @@ internal sealed class BriefText
     public override string ToString()
     {
         var left = DesktopAssumptions.MaxBriefChars - _fixed.Sum(f => WireText.Length(f.ToString()));
-        // The last ones first: they are what the step has to act on.
         var texts = new string[_shrinking.Count];
-        for (var i = _shrinking.Count - 1; i >= 0; i--)
+        var least = _shrinking.Select(s => WireText.Length(s.InRoom(0))).ToArray();
+        // What is less important keeps its least.
+        var others = least.Sum();
+        foreach (var i in Enumerable.Range(0, _shrinking.Count).OrderByDescending(i => _shrinking[i].Importance))
         {
-            // What comes earlier keeps its least.
-            var least = Enumerable.Range(0, i).Sum(j => WireText.Length(_shrinking[j].InRoom(0)));
-            texts[i] = _shrinking[i].InRoom(Math.Max(0, left - least));
+            others -= least[i];
+            texts[i] = _shrinking[i].InRoom(Math.Max(0, left - others));
             left -= WireText.Length(texts[i]);
         }
         var sb = new StringBuilder(_fixed[0].ToString());

@@ -314,6 +314,184 @@ public class BrainCellSubFlowBridgeTests
             JsonSerializer.Serialize(instance.WorkflowState).Should().NotContain("PRIVATE_").And.NotContain("Private summary");
     }
 
+    /// <summary>A success whose fixed words say otherwise moves a catalog flow on as little as any other.</summary>
+    [TestCase("step.failed", false)]
+    [TestCase("tracker_action.denied", false)]
+    [TestCase("project_probe.unsupported", false)]
+    [TestCase("skipped", false)]
+    [TestCase("git_action.no_remote; cancelled", false)]
+    [TestCase("tracker_action.a_new_word", false)]
+    [TestCase("git_action.no_remote", true)]
+    [TestCase("git_action.merged_locally_no_pr; hash_missing", true)]
+    [TestCase("It is in step.failed form.", true)]
+    public async Task A_success_that_its_own_words_deny_is_none(string notes, bool goesOn)
+    {
+        await CellAsync(SampleSubFlows.File("plan", Flow("", S("first"), S("look"), S("after"))));
+        var next = await _cell.NextAsync(await StartAsync(), "look", new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer, Notes = notes });
+        var stage = (next.Decision as InternalCellDecision.Execute)?.Step.StageId;
+        if (goesOn) stage.Should().Be("after");
+        else stage.Should().NotBe("after");
+        foreach (var instance in await InstancesAsync())
+            JsonSerializer.Serialize(instance.WorkflowState).Should().NotContain(notes);
+    }
+
+    /// <summary>The same for the receipt that brings a child's result to its parent. How the child itself ended still comes from the cell.</summary>
+    [TestCase("found", ChildOutcome.Completed, "step.failed", "gave")]
+    [TestCase("found", ChildOutcome.Completed, "sub_flow.a_new_word", "gave")]
+    [TestCase("found", ChildOutcome.Completed, "git_action.no_remote", "after")]
+    [TestCase("missing", ChildOutcome.Escalated, "step.failed", "other")]
+    [TestCase("stopped", ChildOutcome.Halted, "step.failed", "stop")]
+    public async Task A_join_that_its_own_words_deny_is_none(string result, ChildOutcome ended, string notes, string stage)
+    {
+        await CellAsync(Parent(), Child());
+        var parent = await StartAsync();
+        await _cell.NextAsync(ChildOf(parent), "look", Step(result));
+        StageOf((await JoinAsync(parent, ChildOf(parent).ElsaInstanceId, ended, new StepReceipt { Status = ReceiptStatus.Succeeded, Notes = notes })).Value!)
+            .Should().Be(stage);
+    }
+
+    // Results the parent has routes for: one goes on, one is a question, one is the person's stop.
+    private const string Endings = """ "outcomes": {"done": "complete", "not_available": "complete", "stopped_by_person": "complete", "no": "complete"} """;
+    private const string EndingsContract = """
+        { "inputs": [], "outputs": [ { "name": "status", "meaning": "How it ended.", "codes": ["done", "not_available", "stopped_by_person", "no"] } ] }
+        """;
+
+    private static BrainFlowFile ChildWithEndings() => SampleSubFlows.File("sample-child", Flow(Endings, S("look", """
+        "result": ["done", "not_available", "stopped_by_person", "no", "wait"],
+        "routes": { "done": {"end": "done"}, "not_available": {"end": "not_available"}, "stopped_by_person": {"end": "stopped_by_person"}, "no": {"end": "no"}, "failed": "escalate",
+                    "wait": {"ask": {"choices": {"on": {"end": "done"}, "stop": {"end": "stopped_by_person"}, "no": {"end": "no"}}}} }
+        """)), EndingsContract);
+
+    private static BrainFlowFile ParentOfEndings(string stopped, string no = "\"halt\"") => SampleSubFlows.File("plan",
+        Flow(""" "outcomes": {"needs_person": "escalate", "over": "complete"} """,
+            S("first"), Sub("run", "sample-child", $$"""
+                "routes": { "done": {"goto": "after"}, "not_available": {"ask": {"choices": {"on": {"goto": "after"} } } }, "stopped_by_person": {{stopped}},
+                            "no": {{no}}, "completed": "next", "escalated": {"ask": {"answers": "orchestrator"} }, "halted": "halt" }
+                """), S("after")));
+
+    private static readonly string?[] Joins = { null, "step.failed", "sub_flow.a_new_word", "sent as failed" };
+
+    private static StepReceipt Join(string? how) => how == "sent as failed"
+        ? new() { Status = ReceiptStatus.Failed }
+        : new() { Status = ReceiptStatus.Succeeded, Result = "done", Notes = how };
+
+    /// <summary>Takes a run to where its child ended with <paramref name="result"/>, by a person's choice or by its step, and joins it.</summary>
+    private async Task<InternalCellDirectiveResponse> EndedAsync(BrainFlowFile parentFlow, string result, bool byPerson, string? how)
+    {
+        await CellAsync(parentFlow, ChildWithEndings());
+        var parent = await StartAsync();
+        var child = ChildOf(parent);
+        if (byPerson)
+        {
+            var waiting = await _cell.NextAsync(child, "look", Step("wait"));
+            var choice = result switch { "done" => "on", "no" => "no", _ => "stop" };
+            (await AnswerAsync(waiting, ((InternalCellDecision.AwaitHuman)waiting.Decision).Wait.WaitId, choice, AnsweredBy.User)).Ok.Should().BeTrue();
+        }
+        else await _cell.NextAsync(child, "look", Step(result));
+        return (await JoinAsync(parent, child.ElsaInstanceId, ChildOutcome.Completed, Join(how))).Value!;
+    }
+
+    /// <summary>The person ended the child: the run takes the same end whatever the receipt says that brings it.</summary>
+    [Test]
+    public async Task A_persons_stop_in_a_child_ends_the_run_whatever_the_receipt_says(
+        [ValueSource(nameof(Joins))] string? how, [Values("""{"end": "needs_person"}""", """{"end": "over"}""", "\"halt\"", "\"escalate\"")] string route)
+    {
+        var r = await EndedAsync(ParentOfEndings(route), "stopped_by_person", byPerson: true, how);
+        if (route.Contains("over")) r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+        else if (route.Contains("halt")) r.Decision.Should().BeOfType<InternalCellDecision.Halt>();
+        else r.Decision.Should().BeOfType<InternalCellDecision.Escalate>();
+    }
+
+    /// <summary>The same for any other choice of theirs that ends the run.</summary>
+    [Test]
+    public async Task A_persons_no_in_a_child_ends_the_run_whatever_the_receipt_says(
+        [ValueSource(nameof(Joins))] string? how, [Values("\"halt\"", "\"escalate\"", """{"end": "needs_person"}""")] string route)
+    {
+        var r = await EndedAsync(ParentOfEndings("\"halt\"", no: route), "no", byPerson: true, how);
+        if (route.Contains("halt")) r.Decision.Should().BeOfType<InternalCellDecision.Halt>();
+        else r.Decision.Should().BeOfType<InternalCellDecision.Escalate>();
+    }
+
+    /// <summary>A choice of theirs that would complete the run or go on is a good result: it needs the receipt, and without it they are asked.</summary>
+    [TestCase("""{"end": "over"}""")]
+    [TestCase("""{"goto": "after"}""")]
+    public async Task A_persons_choice_that_goes_on_is_asked_again_when_the_receipt_does_not_count(string route)
+    {
+        var r = await EndedAsync(ParentOfEndings("\"halt\"", no: route), "no", byPerson: true, "step.failed");
+        r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.Options.Should().NotContain(o => o.Orchestrator == true);
+    }
+
+    [Test]
+    public async Task A_result_that_is_a_question_is_asked_whatever_the_receipt_says([ValueSource(nameof(Joins))] string? how)
+    {
+        var r = await EndedAsync(ParentOfEndings("\"halt\""), "not_available", byPerson: false, how);
+        var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        wait.Options.Select(o => o.Id).Should().Contain("on");
+        (await AnswerAsync(r, wait.WaitId, "on", AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+        StageOf((await AnswerAsync(r, wait.WaitId, "on", AnsweredBy.User)).Value!).Should().Be("after");
+    }
+
+    /// <summary>The same for a child that names no outcome.</summary>
+    [Test]
+    public async Task A_child_without_a_named_outcome_is_asked_about_whatever_the_receipt_says([ValueSource(nameof(Joins))] string? how)
+    {
+        await CellAsync(SampleSubFlows.File("plan", Flow("", S("first"), Sub("run", "sample-child", """
+            "routes": { "completed": {"ask": {"choices": {"on": {"goto": "after"} } } }, "escalated": {"goto": "other"}, "halted": "halt" }
+            """), S("after"), S("other"))), Leaf());
+        var parent = await StartAsync();
+        await _cell.NextAsync(ChildOf(parent), "look", Step());
+        var r = (await JoinAsync(parent, ChildOf(parent).ElsaInstanceId, ChildOutcome.Completed, Join(how))).Value!;
+        r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.Options.Select(o => o.Id).Should().Contain("on");
+    }
+
+    /// <summary>A good result, and a stop that only a step reported, need a receipt that counts. A person who had answered in the child is asked themselves.</summary>
+    [TestCase("done", false, true)]
+    [TestCase("done", true, false)]
+    [TestCase("stopped_by_person", false, true)]
+    [TestCase("no", false, true)]
+    public async Task Any_other_result_is_not_used_when_the_receipt_does_not_count(string result, bool byPerson, bool orchestratorMayAnswer)
+    {
+        foreach (var how in Joins.Skip(1))
+        {
+            if (_cell is not null) await _cell.DisposeAsync();
+            var r = await EndedAsync(ParentOfEndings("""{"end": "over"}"""), result, byPerson, how);
+            var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>($"the receipt was {how}").Subject.Wait;
+            wait.Options.Select(o => o.Id).Should().NotContain("on");
+            wait.Options.Any(o => o.Orchestrator == true).Should().Be(orchestratorMayAnswer);
+        }
+    }
+
+    /// <summary>
+    /// Whether a receipt counts is worked out once. What is read of the receipt as it was sent is here, each with its reason; all
+    /// else takes the one that was worked out.
+    /// </summary>
+    [Test]
+    public void The_receipt_as_it_was_sent_is_read_only_where_its_form_is_checked()
+    {
+        var dir = new DirectoryInfo(TestContext.CurrentContext.TestDirectory);
+        while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "src", "Tamma.ElsaServer", "BrainCell"))) dir = dir.Parent;
+        var code = System.IO.File.ReadAllLines(Path.Combine(dir!.FullName, "src", "Tamma.ElsaServer", "BrainCell", "BrainCellBridgeService.cs"));
+        var reads = new List<(string Method, int Count)>();
+        var method = string.Empty;
+        foreach (var line in code)
+        {
+            if (System.Text.RegularExpressions.Regex.Match(line, @"^    (?:public|private|internal) [^=;]*?(\w+)\(") is { Success: true } m) method = m.Groups[1].Value;
+            var n = System.Text.RegularExpressions.Regex.Matches(line, @"\brequest\s*[!?]?\.\s*Receipt\b").Count;
+            if (n > 0) reads.Add((method, n));
+        }
+        reads.GroupBy(r => r.Method).ToDictionary(g => g.Key, g => g.Sum(r => r.Count)).Should().BeEquivalentTo(new Dictionary<string, int>
+        {
+            // The checks of values, before the run is even loaded.
+            ["NextStepAsync"] = 1,
+            // Hands it once to the checks of its form, and once to the rule.
+            ["TryBuildNextStepInputAsync"] = 2,
+            // Another call that moves no run: the checks of values, and once to the same rule.
+            ["EvaluateAsync"] = 4,
+        });
+        // The checks of its form return an error or nothing, so nothing of the receipt can come out of them.
+        code.Should().ContainSingle(l => l.Contains("SentReceiptError(") && l.TrimStart().StartsWith("private (int Status, string Code)? "));
+    }
+
     // ── waiting for a person ────────────────────────────────────────────
 
     [Test]

@@ -170,6 +170,17 @@ public static class DesktopReviewProgress
         _ => "the review still rejected it",
     };
 
+    /// <summary>The same for a text that may name only the findings in <paramref name="shown"/>, and at most <paramref name="most"/> of them: the others are counted.</summary>
+    public static string ExplainNamed(ReviewLoop loop, IReadOnlyList<SettleIssue> shown, int most = int.MaxValue)
+    {
+        if (loop.LastReason != FindingRepeated) return Explain(loop);
+        var named = loop.Repeated.Where(id => shown.Any(i => i.Id == id)).Take(most).ToList();
+        var others = loop.Repeated.Count - named.Count;
+        var count = others.ToString(CultureInfo.InvariantCulture);
+        if (named.Count == 0) return $"{count} {(others == 1 ? "finding" : "findings")} came back unfixed";
+        return Explain(loop with { Repeated = named }) + (others > 0 ? $" and {count} more" : string.Empty);
+    }
+
     /// <summary>The fix brief's instruction for a different approach after a round without progress.</summary>
     public static string DifferentApproachNote(ReviewLoop loop)
         => "The previous fix was rejected: " + Explain(loop) + ". Do not repeat that approach. "

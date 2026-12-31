@@ -103,6 +103,13 @@ if (!brainCell.Enabled && connectionString is null)
 if (string.IsNullOrWhiteSpace(connectionString))
     throw new InvalidOperationException("Connection string 'DefaultConnection' is required.");
 
+// For whoever runs the server: look at the tables for runs in blocks, or put one entry right, and stop.
+if (args is ["blocks", .. var asked])
+{
+    Environment.ExitCode = await Tamma.ElsaServer.BrainCell.Blocks.BlockRepair.RunAsync(asked, connectionString, Console.Out, CancellationToken.None);
+    return;
+}
+
 // Downstream services read the resolved name from IConfiguration too.
 builder.Configuration["ConnectionStrings:DefaultConnection"] = connectionString;
 
@@ -128,6 +135,10 @@ builder.Services.AddSingleton(distributedLockProvider);
 // transactions so a cell whose advisory lock dropped cannot write stale state, bookmarks,
 // child instances, or events after another cell took over.
 var runClaimFence = new Tamma.ElsaServer.BrainCell.PostgresRunClaimFence(connectionString);
+if (brainCell is { Enabled: true, Pool: Tamma.ElsaServer.BrainCell.CellPool.Desktop })
+    builder.Services.AddSingleton<Tamma.ElsaServer.BrainCell.Blocks.IBlockTables>(sp => new Tamma.ElsaServer.BrainCell.Blocks.PostgresBlockTables(
+        connectionString, sp.GetRequiredService<ILogger<Tamma.ElsaServer.BrainCell.Blocks.PostgresBlockTables>>(), makes: brainCell.BlocksPiece > 0,
+        lockConnectionString: Tamma.ElsaServer.BrainCell.PostgresAdvisoryDistributedLockProvider.BuildLockConnectionString(connectionString, lockMaxPoolSize)));
 var runClaimSaveInterceptor = new Tamma.ElsaServer.BrainCell.RunClaimFencingSaveChangesInterceptor();
 var runClaimCommandInterceptor = new Tamma.ElsaServer.BrainCell.RunClaimFencingCommandInterceptor();
 builder.Services.AddSingleton<Tamma.ElsaServer.BrainCell.IRunClaimFence>(runClaimFence);
@@ -234,6 +245,8 @@ builder.Services.AddElsa(elsa =>
 
 // Every pool: Elsa's own scheduler can end the process on an overdue wait and lose the wait.
 Tamma.ElsaServer.Scheduling.SingleFireSchedulerExtensions.AddSingleFireScheduler(builder.Services);
+// Every pool: a recurring Elsa task runs again at its next interval after an error, such as a database that does not answer.
+Tamma.ElsaServer.Scheduling.RecurringTaskErrorsExtensions.AddRecurringTaskErrors(builder.Services);
 
 // Story 43-14 (D5) — decorate IWorkflowDispatcher so every dispatched
 // sub-workflow inherits the run correlation (the cycle instance id) from the
@@ -327,6 +340,10 @@ if (Tamma.ElsaServer.BrainCell.DesktopCellRetentionService.AppliesTo(brainCell))
 // children ended too) after BrainCell:ParkedRunHours (default 24) with nothing in them updated.
 if (Tamma.ElsaServer.BrainCell.BrainCellParkedRunService.AppliesTo(brainCell))
     builder.Services.AddHostedService<Tamma.ElsaServer.BrainCell.BrainCellParkedRunService>();
+
+// Every pool: once a day, how many saved runs cannot be read (a count, no ids).
+if (Tamma.ElsaServer.BrainCell.BrainCellUnreadableRunsService.AppliesTo(brainCell))
+    builder.Services.AddHostedService<Tamma.ElsaServer.BrainCell.BrainCellUnreadableRunsService>();
 
 // SaaS-only autonomous schedulers and watchdogs — gated OFF in Desktop cells.
 if (cellCapabilities.AllowsAdlWatchdog)
@@ -934,7 +951,10 @@ app.MapGet("/elsa/api/agent-runs/reconciliation-inventory",
 // and the cell must listen on the internal network only (no public ingress).
 Tamma.ElsaServer.Endpoints.BrainCellEndpoints.MapBrainCellEndpoints(app, brainCell);
 if (brainCell.Enabled)
+{
     Log.Information("Brain cell enabled: pool={Pool} cell={CellId}", brainCell.Pool.ToString().ToLowerInvariant(), brainCell.CellId);
+    new Tamma.ElsaServer.BrainCell.CellEnd().Watch(app.Lifetime);
+}
 
 app.UseSerilogRequestLogging();
 

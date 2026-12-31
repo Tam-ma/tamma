@@ -36,6 +36,9 @@ namespace Tamma.ElsaServer.BrainCell;
 /// </summary>
 public static class WorkflowInstanceLock
 {
+    /// <summary>A state that cannot be read says nothing about the run, not even which engine started it, so nothing goes on without it.</summary>
+    internal static InvalidOperationException Unreadable() => new("The saved workflow state could not be read; the resume must be tried again.");
+
     /// <summary>Matches Elsa's <c>DistributedLockingOptions.LockAcquisitionTimeout</c> default (10 minutes).</summary>
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromMinutes(10);
 
@@ -280,7 +283,8 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
             async () =>
             {
                 var client = await _inner.CreateClientAsync(workflowInstanceId, ct).ConfigureAwait(false);
-                return await client.ExportStateAsync(ct).ConfigureAwait(false) is { } state && ElsaBrainCellBridgeService.IsFromEarlierEngine(state)
+                var state = await client.ExportStateAsync(ct).ConfigureAwait(false) ?? throw WorkflowInstanceLock.Unreadable();
+                return ElsaBrainCellBridgeService.IsFromEarlierEngine(state)
                     ? null
                     : await _inner.ResumeWorkflowAsync(workflowInstanceId, options).ConfigureAwait(false);
             }, _claimFence);
@@ -370,9 +374,13 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
                 _distributedLocks, _localLocks, WorkflowInstanceLock.KeyForInstance(WorkflowInstanceId), _lockTimeout, cancellationToken,
                 async lockCt =>
                 {
-                    var saved = await _inner.ExportStateAsync(lockCt).ConfigureAwait(false);
+                    // Let ExportStateAsync exceptions propagate so SingleFireScheduler retries
+                    // ResumeWorkflowTask instead of skipping StoredClaimFinisher and expiring a
+                    // wait that already has a stored approval.
+                    // Elsa answers null when it could not read the saved state: that is a failure too, with and without a bookmark.
+                    var saved = await _inner.ExportStateAsync(lockCt).ConfigureAwait(false) ?? throw WorkflowInstanceLock.Unreadable();
                     // Of a run an earlier engine started not even a timer moves anything. Its bookmark stays with it.
-                    if (saved is not null && ElsaBrainCellBridgeService.IsFromEarlierEngine(saved))
+                    if (ElsaBrainCellBridgeService.IsFromEarlierEngine(saved))
                         return new RunWorkflowInstanceResponse { WorkflowInstanceId = WorkflowInstanceId, Status = saved.Status, SubStatus = saved.SubStatus, Incidents = saved.Incidents };
 
                     // When resuming a specific bookmark (e.g. a DelayFor timer firing via
@@ -383,13 +391,7 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
                     // newer state.
                     if (!string.IsNullOrEmpty(request?.BookmarkId))
                     {
-                        // Let ExportStateAsync exceptions propagate so SingleFireScheduler retries
-                        // ResumeWorkflowTask instead of skipping StoredClaimFinisher and expiring a
-                        // wait that already has a stored approval.
-                        // Elsa answers null when it could not read the saved state: that is a failure too.
-                        var fresh = saved
-                            ?? throw new InvalidOperationException("The saved workflow state could not be read; the resume must be tried again.");
-                        (fresh, _) = await StoredClaimFinisher.FinishIfPendingAsync(_inner, fresh, bookmarks: null, lockCt)
+                        var (fresh, _) = await StoredClaimFinisher.FinishIfPendingAsync(_inner, saved, bookmarks: null, lockCt)
                             .ConfigureAwait(false);
 
                         if (fresh.Status == WorkflowStatus.Finished

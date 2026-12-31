@@ -380,6 +380,13 @@ anything else fails it for good.
 | escalated, not delivered, failed and undone, undo failed, or complete but the client could not use it | `escalated` |
 | halted, cancelled, expired or broken | `halted` |
 
+"Could not use it" takes away only a good result. If the route of the child's own outcome, or of `completed` for a child that names none, is an
+`ask`, the run still takes it. So does a person's choice that ended the child, when the outcome is `stopped_by_person` or its route stops the run.
+What counts is where the route leads now: a `loop` without a round left counts as its `else`, or as the `failed` route. For any other result, when a
+person had answered in the child, an ask on `escalated` is the person's alone. A stage with `for_each` does the same with `completed`, when every
+part completed, and its stop holds when a person's choice ended every part. A completed part that does not fit with the others (`merge_conflict`)
+is the person's question too when they had answered in it. In all of this the stage's result for a later `when` is `escalated`, also after the answer.
+
 The result comes from the cell's own record. The client's claim only has to agree on whether the child
 completed (else `409 child_outcome_mismatch`). One ending is not routed at all: a refused delivery, see
 engine 9 below. A child is never started again by itself, since it may

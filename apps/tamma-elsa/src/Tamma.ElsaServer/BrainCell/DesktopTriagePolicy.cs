@@ -964,7 +964,7 @@ public static class DesktopTriagePolicy
             sb.Append("\nDecision so far: kind `").Append(s.Kind).Append("`, priority `").Append(s.Priority)
               .Append("`, automation `").Append(s.Automation).Append("`, split `")
               .Append(s.Split ? "true" : "false").Append("`.\n");
-        sb.Append(DesktopAuthors.Section(s.Said)).AppendAssumptions(s.Assumptions);
+        sb.AppendSaid(s.Said).AppendAssumptions(s.Assumptions);
         if (s.IsRevision)
         {
             var attempt = Math.Max(Math.Max(s.ReviewRounds, s.SplitReviewRounds), s.Attempts.TryGetValue(s.Stage, out var a) ? a : 0);

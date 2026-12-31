@@ -1,10 +1,9 @@
-using Elsa.Common.Entities;
-using Elsa.Common.Models;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Management.Models;
 using Medallion.Threading;
+using Tamma.ElsaServer.BrainCell.Blocks;
 
 namespace Tamma.ElsaServer.BrainCell;
 
@@ -23,7 +22,8 @@ namespace Tamma.ElsaServer.BrainCell;
 /// <para>The scan pages instance ids and loads state in batches, so it does not hold every
 /// instance in memory. The lock wait is short because this is an HTTP call: when a run is busy
 /// the other runs are still deleted and the call answers 503 <c>seat_busy</c>; the gateway
-/// retries. A repeat call finds nothing and returns 0.</para>
+/// retries. A run that cannot be read could be the seat's, so then the call answers 503
+/// <c>seat_erase_not_complete</c>, also after the rest is deleted. A repeat call finds nothing and returns 0.</para>
 /// </summary>
 public sealed class BrainCellSeatEraser(
     IServiceScopeFactory scopeFactory,
@@ -31,6 +31,9 @@ public sealed class BrainCellSeatEraser(
     ILogger<BrainCellSeatEraser> logger)
 {
     public const string BusyError = "seat_busy";
+
+    /// <summary>A run could not be read, so nobody can say whether it is the seat's: what can be read is deleted, and the answer is not "complete".</summary>
+    public const string NotCompleteError = "seat_erase_not_complete";
     public const int PageSize = 100;
 
     /// <summary>How long to wait for one run instance's lock before answering busy.</summary>
@@ -41,20 +44,59 @@ public sealed class BrainCellSeatEraser(
         if (string.IsNullOrEmpty(caller.TenantId) || string.IsNullOrEmpty(caller.SeatId))
             return BrainCellResult<EraseSeatResponse>.Fail(400, "invalid_caller");
 
-        var runs = await OwnedRunIdsAsync(caller, ct).ConfigureAwait(false);
+        var (runs, unreadable) = await OwnedRunIdsAsync(caller, ct).ConfigureAwait(false);
         long deleted = 0;
         var busy = 0;
         foreach (var rootId in runs)
         {
-            var result = await DeleteRunAsync(rootId, caller, ct).ConfigureAwait(false);
-            if (result is null) busy++;
-            else deleted += result.Value;
+            try
+            {
+                var result = await DeleteRunAsync(rootId, caller, ct).ConfigureAwait(false);
+                if (result is null) busy++;
+                else deleted += result.Value;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // A part of this run cannot be read or deleted now. The other runs still go.
+                unreadable++;
+                logger.LogWarning("Seat erase could not delete a run ({Error}).", ex.GetType().Name);
+            }
         }
 
-        logger.LogInformation("Seat erase deleted {Count} workflow instance(s); {Busy} run(s) were busy.", deleted, busy);
-        return busy > 0
-            ? BrainCellResult<EraseSeatResponse>.Fail(503, BusyError)
+        var (inBlocks, unclear) = await EraseInBlocksAsync(caller, ct).ConfigureAwait(false);
+        deleted += inBlocks;
+        unreadable += unclear;
+
+        logger.LogInformation("Seat erase deleted {Count} workflow instance(s); {Busy} run(s) were busy, {Unreadable} could not be read.", deleted, busy, unreadable);
+        return busy > 0 ? BrainCellResult<EraseSeatResponse>.Fail(503, BusyError)
+            : unreadable > 0 ? BrainCellResult<EraseSeatResponse>.Fail(503, NotCompleteError)
             : BrainCellResult<EraseSeatResponse>.Success(new EraseSeatResponse { Deleted = deleted });
+    }
+
+    /// <summary>
+    /// The seat's runs in the form <c>blocks.v1</c>: record, note and separate end of each go together. What may be the seat's and can't be
+    /// told apart from somebody else's stays as it is, its id is logged for whoever runs the server, and the answer is not "complete". It
+    /// waits a moment for starts of this seat that are under way; if they take longer, that isn't "complete" either.
+    /// </summary>
+    private async Task<(int Deleted, int Unclear)> EraseInBlocksAsync(InternalCaller caller, CancellationToken ct)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        if (scope.ServiceProvider.GetService<IBlockTables>() is not { } tables) return default;
+        try
+        {
+            if (tables.State != BlockTablesState.Ready) await tables.EnsureAsync(ct).ConfigureAwait(false);
+            // They are not there, as this very look has seen, so nothing in them is the seat's.
+            if (tables.State == BlockTablesState.Absent) return default;
+            var person = ElsaBrainCellBridgeService.PersonOf(caller);
+            var (count, left) = await tables.WorkAsync(BlockReads.Erase(person), t => BlockServer.Erase(t, person) is var (change, stays) ? ((change.RemovedRuns.Count, stays), change) : default, ct).ConfigureAwait(false);
+            foreach (var id in left) logger.LogError("Seat erase left run {RunId} as it is: nobody can tell whose it is until it is put right.", id);
+            return (count, left.Count);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogWarning("Seat erase could not look into the runs in blocks ({Error}).", ex.GetType().Name);
+            return (0, 1);
+        }
     }
 
     private bool Owns(WorkflowInstance instance, InternalCaller caller)
@@ -68,34 +110,41 @@ public sealed class BrainCellSeatEraser(
     private static string RootOf(WorkflowInstance i)
         => string.IsNullOrEmpty(i.ParentWorkflowInstanceId) ? i.Id : i.ParentWorkflowInstanceId;
 
-    /// <summary>The root ids of every run that has at least one instance owned by the caller.</summary>
-    private async Task<List<string>> OwnedRunIdsAsync(InternalCaller caller, CancellationToken ct)
+    /// <summary>The root ids of every run that has at least one instance owned by the caller, and how many instances nobody can say that of.</summary>
+    private async Task<(List<string> Roots, int Unreadable)> OwnedRunIdsAsync(InternalCaller caller, CancellationToken ct)
     {
         await using var scope = scopeFactory.CreateAsyncScope();
-        var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
         var roots = new SortedSet<string>(StringComparer.Ordinal);
-        var unreadable = 0;
-        for (var offset = 0; ; offset += PageSize)
-        {
-            var page = await store.SummarizeManyAsync(new WorkflowInstanceFilter(), PageArgs.FromRange(offset, PageSize),
-                new WorkflowInstanceOrder<string>(x => x.Id, OrderDirection.Ascending), ct).ConfigureAwait(false);
-            if (page.Items.Count == 0) break;
+        var unreadable = await ReadAllAsync(scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>(),
+            i => { if (Owns(i, caller)) roots.Add(RootOf(i)); }, ct).ConfigureAwait(false);
+        return (roots.ToList(), unreadable);
+    }
 
-            var ids = page.Items.Select(s => s.Id).ToList();
+    /// <summary>
+    /// Shows every instance in the store to <paramref name="each"/> and returns how many could not be read. After a page
+    /// that fails its instances are shown one by one, so <paramref name="each"/> may see one twice. The ids are read first and at
+    /// once: a run that is deleted meanwhile moves no other one out of the pages.
+    /// </summary>
+    internal static async Task<int> ReadAllAsync(IWorkflowInstanceStore store, Action<WorkflowInstance> each, CancellationToken ct)
+    {
+        var unreadable = 0;
+        var all = await store.FindManyIdsAsync(new WorkflowInstanceFilter(), ct).ConfigureAwait(false);
+        foreach (var ids in all.Chunk(PageSize))
+        {
             try
             {
                 foreach (var i in await store.FindManyAsync(new WorkflowInstanceFilter { Ids = ids }, ct).ConfigureAwait(false))
-                    if (Owns(i, caller)) roots.Add(RootOf(i));
+                    each(i);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                // One bad row must not block every seat's erase: read this page one by one.
+                // One bad row must not hide the others: read this page one by one.
                 foreach (var id in ids)
                 {
                     try
                     {
                         var i = await store.FindAsync(new WorkflowInstanceFilter { Id = id }, ct).ConfigureAwait(false);
-                        if (i is not null && Owns(i, caller)) roots.Add(RootOf(i));
+                        if (i is not null) each(i);
                     }
                     catch (Exception one) when (one is not OperationCanceledException)
                     {
@@ -103,11 +152,8 @@ public sealed class BrainCellSeatEraser(
                     }
                 }
             }
-            if (page.Items.Count < PageSize) break;
         }
-        if (unreadable > 0)
-            logger.LogWarning("Seat erase could not read {Count} workflow instance(s); they were skipped.", unreadable);
-        return roots.ToList();
+        return unreadable;
     }
 
     /// <summary>

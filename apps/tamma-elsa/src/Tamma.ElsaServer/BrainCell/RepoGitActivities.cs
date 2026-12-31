@@ -65,6 +65,8 @@ public class RepoGitPrepareStepActivity : Activity
     {
         var s = RepoGitPolicy.Deserialize(RepoGitStateJson.Get(context));
         StageId.Set(context, s.Step);
+        if (RepoGitPolicy.SecretToReplace(s))
+            context.WorkflowExecutionContext.Properties[RepoGitPolicy.SecretToReplaceProperty] = "true";
         StageOutputs.ClearStepRequestsActionOutcome(context);
         WaitPurposes.SetOnWait(context, s is { IsTerminal: false, Step: RepoGitPolicy.Approve } ? WaitPurposes.Approval : null);
         if (s.IsTerminal)

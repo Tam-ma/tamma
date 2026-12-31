@@ -124,6 +124,12 @@
             }
           }
         },
+        "tamma:blocks": {
+          "description": "The flow in the form blocks.v1. The version then has no activity, and only clients that know the form can start it. The cell checks the rest.",
+          "type": "object",
+          "required": ["form", "workflow_id", "outcomes", "stages"],
+          "properties": { "form": { "const": "blocks.v1" } }
+        },
         "tamma:rollbackOf": {
           "description": "Set on a rollback: the earlier version whose content this version republishes (a patch bump is then enough).",
           "type": "string",
@@ -224,8 +230,8 @@
           "type": "array"
         },
         "activities": {
+          "description": "At least one, except in a version with tamma:blocks, which has none.",
           "type": "array",
-          "minItems": 1,
           "items": {
             "$ref": "#/definitions/activity"
           }

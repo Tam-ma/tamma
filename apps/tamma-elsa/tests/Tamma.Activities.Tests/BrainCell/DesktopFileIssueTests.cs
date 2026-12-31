@@ -135,6 +135,209 @@ public class DesktopFileIssueTests
         paths.Should().Contain(p => p.EndsWith("/unknown/words/after it was handed over", StringComparison.Ordinal));
     }
 
+    /// <summary>The Orchestrator's reason and its risk notes follow the same rule: in the issue is what the question showed whole.</summary>
+    [TestCase(1, 40)]
+    [TestCase(2, 200)]
+    [TestCase(12, 200)]
+    public void Reasons_are_in_the_issue_only_when_the_question_showed_them_whole(int findings, int length)
+    {
+        string Text(string name) => name + " " + string.Concat(Enumerable.Repeat("word ", length / 5)) + name + "-end";
+        var ids = Enumerable.Range(0, findings).Select(i => $"finding-{i:00}").ToList();
+        var settle = new ReviewSettle
+        {
+            Seq = 1, ReviewStage = P.SelfReview, Mode = "orchestrator", ReviseAllowed = true, Trigger = DesktopReviewProgress.StuckReason, Level = 60,
+            Issues = ids.Select(i => new SettleIssue(i, "major", "acceptance")).ToList(),
+            Loop = new LoopDecision
+            {
+                DoneKind = "tech_debt", When = "backlog", SuggestedFix = "Pool the handles.", Rationale = Text("rationale"),
+                Assessment = ids.Select(i => new FindingAssessment(i, "degraded", "rare", "minor", null, null, null, false, Text(i + "-impact"), Text(i + "-probability"), Text(i + "-severity"))).ToList(),
+            },
+        };
+        var cut = 0;
+        foreach (var decision in new[] { DesktopReviewSettle.Accept, DesktopReviewSettle.Person })
+        foreach (var choice in new[] { "approve", "tech_debt", "known_issue" })
+        foreach (var by in new[] { DesktopLoopSettle.ByPerson, DesktopLoopSettle.ByOrchestrator })
+        {
+            var asks = settle with { Decision = decision, ActionKey = decision == DesktopReviewSettle.Accept ? DesktopReviewSettle.ActionAcceptProtected : null };
+            var wait = DesktopLoopSettle.WaitFor(asks, P.SettleOrchestrator, 1, 60, "The self-review loop is stuck.", null, string.Empty);
+            if (wait.Options.All(o => o.Id != choice) || DesktopLoopSettle.Answer(asks, wait, choice, null, by) is not LoopAnswer.Defer d) continue;
+            var body = F.Plan(P.WorkflowId, "self-review", d.Settle, d.Shown, d.Kind, d.When, d.By, d.SuggestedFix, null, null, null).Body;
+            foreach (var text in ids.SelectMany(i => new[] { Text(i + "-impact"), Text(i + "-probability"), Text(i + "-severity") }).Append(Text("rationale")))
+            {
+                var shown = wait.Question.Contains(text, StringComparison.Ordinal);
+                if (!shown) cut++;
+                var name = text[..text.IndexOf(' ')];
+                if (!shown) body.Should().NotContain(name + " word", $"{decision}/{choice}/{by}");
+            }
+            foreach (var id in ids.Take(F.MaxRiskEntries)) body.Should().Contain($"{id}: impact degraded").And.Contain("severity minor");
+            if (findings == 1) body.Should().Contain("rationale word").And.Contain("finding-00-impact word");
+        }
+        (cut > 0).Should().Be(findings > 1);
+    }
+
+    [TestCase("  Add CSV export  ", "in \"Add CSV export\"")]
+    [TestCase("Add a CSV export of every order of the year", "in \"Add a CSV export of every order of the year\"")]
+    [TestCase("<b></b>", null)]
+    public void The_title_of_the_issue_names_the_work_whole_or_not_at_all(string subject, string? expected)
+    {
+        ReviewSettle Of(int findings) => new() { Seq = 1, ReviewStage = "review", Mode = "orchestrator", Issues = Enumerable.Range(0, findings).Select(i => new SettleIssue($"finding-{i:00}-long-name", "major", "acceptance")).ToList() };
+        string TitleOf(int findings) => F.Plan(C.RootWorkflowId, "review", Of(findings), Of(findings).Issues!, "tech_debt", "backlog", "person", null, subject, null, "abcdefghij").Title;
+        if (expected is null) TitleOf(1).Should().NotContain(" in ");
+        else TitleOf(1).Should().EndWith(expected);
+        TitleOf(1).Contains("(run abcdefghij)").Should().Be(expected is null, "the name of the work tells it apart already");
+        TitleOf(8).Length.Should().BeLessThanOrEqualTo(F.MaxTitleChars);
+        TitleOf(12).Should().StartWith("Tech debt: review findings finding-00-long-name, ").And.MatchRegex(@" and \d+ more \(run abcdefghij\)$").And.NotContain(" in ");
+        TitleOf(8).Count(c => c == '"').Should().BeOneOf(0, 2);
+        TitleOf(7).Count(c => c == '"').Should().BeOneOf(0, 2);
+    }
+
+    /// <summary>The title decides whether an issue is used again: different work must not share one, the same filing must.</summary>
+    [Test]
+    public void Two_runs_with_the_same_finding_file_two_issues_and_a_repeat_files_the_same()
+    {
+        string Title(string flow, string mark)
+        {
+            var step = flow switch
+            {
+                "coding" => P.StepFor(P.ApplyHumanResponse(Asked(T.Stuck(category: "plan", severity: "medium") with { FileIssueSupported = true, IssueJson = """{"labels":["tamma:feature"]}""" }) with { RunMark = mark }, false, "known_issue", null)),
+                "debug" => D.StepFor(D.ApplyHumanResponse(O.DebugDecide(O.StuckDebug() with { FileIssueSupported = true }, "person", Assess("leak", "degraded", "rare", "minor")) with { RunMark = mark }, false, "known_issue")),
+                _ => C.StepFor(C.ApplyHumanResponse(O.CycleDecide(O.StuckCycle() with { FileIssueSupported = true, IssueJson = """{"labels":["tamma:docs"]}""" }, "person", Assess("ac1", "degraded", "rare", "minor")) with { RunMark = mark }, false, "known_issue", null)),
+            };
+            return ((ExactCall.FileIssue)step.ExactCalls.Single()).Title;
+        }
+        static DesktopCodingState Asked(DesktopCodingState s) => T.Decide(s, "person", Assess("sum_order", "degraded", "rare", "minor"));
+
+        var (one, two) = (F.RunMarkOf("instance-1"), F.RunMarkOf("instance-2"));
+        one.Should().MatchRegex("^[a-p]{10}$").And.NotBe(two).And.Be(F.RunMarkOf("instance-1"));
+        foreach (var flow in new[] { "coding", "debug", "cycle" })
+        {
+            Title(flow, one).Should().EndWith($" (run {one})").And.NotBe(Title(flow, two)).And.Be(Title(flow, one));
+        }
+    }
+
+    [Test]
+    public void Every_activity_that_moves_a_run_on_gives_it_its_mark()
+    {
+        var dir = new DirectoryInfo(TestContext.CurrentContext.TestDirectory);
+        while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "src", "Tamma.ElsaServer", "BrainCell"))) dir = dir.Parent;
+        foreach (var flow in new[] { "Coding", "Debug", "Cycle" })
+        {
+            var code = File.ReadAllText(Path.Combine(dir!.FullName, "src", "Tamma.ElsaServer", "BrainCell", $"Desktop{flow}Activities.cs"));
+            var loads = Regex.Matches(code, @"var current = .*StateJson\.Get\(context\).*;");
+            loads.Should().HaveCount(2, "a result and an answer").And.OnlyContain(m => m.Value.Contains("with { RunMark = DesktopFileIssue.RunMarkOf(context) }"));
+        }
+    }
+
+    /// <summary>A long list of findings is cut in the question. The issue names the ones that were there and counts the others.</summary>
+    [TestCase(3, 100, 3, 3)]
+    [TestCase(40, 100, 1, 39)]
+    [TestCase(40, 940, 0, 0)]
+    public void Only_findings_the_question_named_are_filed(int findings, int fix, int least, int most)
+    {
+        var issues = Enumerable.Range(0, findings).Select(i => new SettleIssue($"finding-{i:00}", "major", "acceptance")).ToList();
+        var settle = new ReviewSettle
+        {
+            Seq = 1, ReviewStage = P.SelfReview, Mode = "orchestrator", Trigger = DesktopReviewProgress.StuckReason, Level = 60, Issues = issues,
+            Decision = DesktopReviewSettle.Accept, ActionKey = DesktopReviewSettle.ActionAcceptProtected,
+            Loop = new LoopDecision
+            {
+                DoneKind = "tech_debt", When = "backlog", SuggestedFix = new string('f', fix),
+                Assessment = issues.Select(i => new FindingAssessment(i.Id, "degraded", "rare", "minor", null, null, null, false, string.Empty, string.Empty, string.Empty)).ToList(),
+            },
+        };
+        foreach (var by in new[] { DesktopLoopSettle.ByPerson, DesktopLoopSettle.ByOrchestrator })
+        {
+            var wait = DesktopLoopSettle.WaitFor(settle, P.SettleOrchestrator, 1, 60, "Stuck.", null, string.Empty);
+            // The longest proposal that can still be approved leaves room for the number only.
+            for (var length = fix; wait.Kind != "action_approval"; length--)
+            {
+                settle = settle with { Loop = settle.Loop! with { SuggestedFix = new string('f', length) } };
+                wait = DesktopLoopSettle.WaitFor(settle, P.SettleOrchestrator, 1, 60, "Stuck.", null, string.Empty);
+            }
+            var d = DesktopLoopSettle.Answer(settle, wait, "approve", null, by).Should().BeOfType<LoopAnswer.Defer>().Subject;
+            var named = issues.Where(i => Regex.IsMatch(wait.Question, $@"[ ]{i.Id} \(")).ToList();
+            named.Count.Should().BeInRange(least, most);
+            d.Shown.Should().Equal(named);
+            d.Settle.Issues.Should().HaveCount(findings, "the run itself forgets none");
+
+            var f = F.Plan(P.WorkflowId, "self-review", d.Settle, d.Shown, d.Kind, d.When, d.By, d.SuggestedFix, null, null, "abcdefghij");
+            f.FindingIds.Should().Equal(named.Select(i => i.Id));
+            foreach (var hidden in issues.Except(named)) (f.Title + f.Body).Should().NotContain(hidden.Id);
+            f.Body.Should().NotContain("gave no finding ids");
+            f.Body.Contains($"{findings - named.Count} more that the question did not list by name").Should().Be(named.Count < findings);
+            if (named.Count == 0) f.Title.Should().Contain($"({findings} open)");
+        }
+    }
+
+    /// <summary>The whole way from the review to the filing: the history tells of the findings the question named, and counts the others.</summary>
+    [Test]
+    public void A_long_history_names_no_finding_that_the_question_did_not_name(
+        [Values("coding", "debug", "cycle")] string flow, [Values("known_issue", "tech_debt")] string choice, [Values("finding-", "finding_repeated_in_abcdefghij")] string name)
+    {
+        var ids = Enumerable.Range(0, 32).Select(i => $"{name}{i:00}").ToList();
+        var first = Assess(ids[0], "degraded", "rare", "minor");
+        string question;
+        ExactCall call;
+        switch (flow)
+        {
+            case "coding":
+                var s = T.Decide(T.StuckOnAll(ids) with { FileIssueSupported = true }, "person", first);
+                s.SelfReviewLoop!.Repeated.Should().Equal(ids);
+                question = s.PendingWait!.Question;
+                call = P.StepFor(P.ApplyHumanResponse(s, false, choice, null)).ExactCalls.Single();
+                break;
+            case "debug":
+                var d = O.DebugDecide(O.StuckDebug(ids) with { FileIssueSupported = true }, "person", first);
+                d.ReviewLoop!.Repeated.Should().Equal(ids);
+                question = d.PendingWait!.Question;
+                call = D.StepFor(D.ApplyHumanResponse(d, false, choice)).ExactCalls.Single();
+                break;
+            default:
+                var c = O.CycleDecide(O.StuckCycle(ids) with { FileIssueSupported = true }, "person", first);
+                c.ReviewLoop!.Repeated.Should().Equal(ids);
+                question = c.PendingWait!.Question;
+                call = C.StepFor(C.ApplyHumanResponse(c, false, choice, null)).ExactCalls.Single();
+                break;
+        }
+
+        var named = ids.Where(id => question.Contains($"{id} (major, ")).ToList();
+        named.Count.Should().BeInRange(1, 31, "the question has no room for all of them");
+        var filed = call.Should().BeOfType<ExactCall.FileIssue>().Subject;
+        filed.FindingIds.Should().Equal(named);
+        // Whole ids, as many as there is room for, and the number of all the others.
+        var history = Regex.Match(filed.Body, @"## What was tried\n(.*; last result: these findings came back unfixed: (.*) and (\d+) more\.)\n");
+        history.Success.Should().BeTrue(filed.Body);
+        history.Groups[1].Length.Should().BeLessThanOrEqualTo(500);
+        var told = history.Groups[2].Value.Split(", ");
+        told.Should().Equal(named.Take(told.Length));
+        int.Parse(history.Groups[3].Value).Should().Be(32 - told.Length);
+        if (told.Length < named.Count) (history.Groups[1].Length + ids[0].Length + 2).Should().BeGreaterThan(500, "one more did not fit");
+        BrainCellWire.Serialize(filed).Should().NotContainAny(ids.Except(named));
+    }
+
+    [TestCase(0, "2 findings came back unfixed")]
+    [TestCase(1, "these findings came back unfixed: one and 1 more")]
+    [TestCase(2, "these findings came back unfixed: one, two")]
+    public void What_was_tried_counts_the_findings_it_does_not_name(int shown, string expected)
+    {
+        var loop = new ReviewLoop { LastReason = DesktopReviewProgress.FindingRepeated, Repeated = new[] { "one", "two" } };
+        var issues = new[] { "one", "two", "three" }.Select(id => new SettleIssue(id, "major", "acceptance")).ToList();
+        DesktopReviewProgress.ExplainNamed(loop, issues.Take(shown).ToList()).Should().Be(expected);
+        DesktopReviewProgress.ExplainNamed(loop with { Repeated = new[] { "two" } }, issues.Take(1).ToList()).Should().Be("1 finding came back unfixed");
+        DesktopReviewProgress.ExplainNamed(loop with { LastReason = DesktopReviewProgress.NoChange }, issues).Should().Be("the fix changed nothing");
+    }
+
+    [TestCase(3, "these findings came back unfixed: one, two, six")]
+    [TestCase(2, "these findings came back unfixed: one, two and 2 more")]
+    [TestCase(1, "these findings came back unfixed: one and 3 more")]
+    [TestCase(0, "4 findings came back unfixed")]
+    public void What_was_tried_counts_the_findings_it_has_no_room_for(int most, string expected)
+    {
+        var ids = new[] { "one", "two", "six", "not_shown" };
+        var loop = new ReviewLoop { LastReason = DesktopReviewProgress.FindingRepeated, Repeated = most == 3 ? ids.Take(3).ToArray() : ids };
+        DesktopReviewProgress.ExplainNamed(loop, ids.Take(3).Select(id => new SettleIssue(id, "major", "acceptance")).ToList(), most).Should().Be(expected);
+    }
+
     /// <summary>A new place that files a deferral or takes the proposed fix has to be added to the walk above.</summary>
     [Test]
     public void The_walk_knows_every_place_that_files_a_proposed_text()
@@ -351,8 +554,8 @@ public class DesktopFileIssueTests
                 Assessment = DesktopFindingRisk.Read(receipts, ids), Rationale = new string('r', 5_000), Priority = "p2",
             },
         };
-        var f = F.Plan("desktop-coding", "self-review", settle, "tech_debt", "fix_next", "orchestrator",
-            new string('s', 5_000), "Add CSV export", "tried things");
+        var f = F.Plan("desktop-coding", "self-review", settle, settle.Issues!, "tech_debt", "fix_next", "orchestrator",
+            new string('s', 5_000), "Add CSV export", "tried things", null);
 
         f.Body.Length.Should().BeLessOrEqualTo(F.MaxBodyChars);
         f.Body.Should().Contain("## Findings").And.Contain("## Risk").And.Contain("and 22 more")

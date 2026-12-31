@@ -17,6 +17,14 @@ public sealed record CatalogParts
     /// <summary>Those of <see cref="Halted"/> that a person stopped.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<int>? Stopped { get; init; }
+
+    /// <summary>Completed ones that a person's own choice ended. Kept with <see cref="Done"/>. Null for none, and in a run that was saved without it.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<int>? EndedByPerson { get; init; }
+
+    /// <summary>Those of this attempt that completed with a person's answer in them and could not be used.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<int>? PersonAnswered { get; init; }
 }
 
 /// <summary>Stages that run one child flow per target (<c>for_each</c> with <c>sub_flow</c>, engine 11).</summary>
@@ -27,6 +35,9 @@ public static partial class CatalogFlowPolicy
     /// <summary>What the cell gives such a child itself, when its contract declares it.</summary>
     public const string InputIndex = "index";
     public const string InputCount = "count";
+
+    /// <summary>In the receipt of a join: a completed part does not fit with the others, and a person had answered in it.</summary>
+    private const string ReasonAnsweredDoesNotFit = "answered_merge_conflict";
     public static readonly IReadOnlyList<string> TargetInputs = new[] { InputIndex, InputCount };
 
     public static bool RunsFlowPerTarget(CatalogStageSpec stage) => stage is { SubFlow: not null, ForEach: not null };
@@ -98,16 +109,18 @@ public static partial class CatalogFlowPolicy
     /// The receipt a fan-in resumes the parent with, made from the cell's own record of each child. The one
     /// thing taken from the client: a completed part could not be brought together with the others.
     /// </summary>
-    public static string ChildrenReceiptJson(StepReceipt receipt, IReadOnlyList<DesktopChildRequest> children, IReadOnlyList<string> childIds, IReadOnlyList<DesktopChildResult> results)
+    /// <param name="counts">Whether the client's receipt counts. Without it nothing was brought together: the stage failed as a whole, and each part keeps how it ended.</param>
+    public static string ChildrenReceiptJson(StepReceipt receipt, IReadOnlyList<DesktopChildRequest> children, IReadOnlyList<string> childIds, IReadOnlyList<DesktopChildResult> results, bool counts)
     {
         var items = children.Select((child, i) =>
         {
             var id = CatalogTargets.IdOf(child.Target!.Value);
             var ended = results.Single(r => r.InstanceId == childIds[i]);
+            var person = PersonIn(ChildEnding.Of(ended, counts));
             var (status, reason) = ended.Outcome switch
             {
-                OutcomeCompleted when receipt.Items!.Any(item => item.Id == id && item.ReasonCode == CatalogTargets.MergeConflict) => (CatalogTargets.Failed, CatalogTargets.MergeConflict),
-                OutcomeCompleted => (CatalogTargets.Succeeded, null),
+                OutcomeCompleted when receipt.Items!.Any(item => item.Id == id && item.ReasonCode == CatalogTargets.MergeConflict) => (CatalogTargets.Failed, person is null ? CatalogTargets.MergeConflict : ReasonAnsweredDoesNotFit),
+                OutcomeCompleted => (CatalogTargets.Succeeded, person),
                 OutcomeEscalated => (CatalogTargets.Failed, "failed"),
                 _ => (CatalogTargets.Unknown, ended.Stopped ? ReasonCancelled : "interrupted"),
             };
@@ -115,9 +128,10 @@ public static partial class CatalogFlowPolicy
         }).ToList();
         return BrainCellWire.Serialize(new StepReceipt
         {
-            Status = items.All(i => i.Status == CatalogTargets.Succeeded) ? ReceiptStatus.Succeeded : ReceiptStatus.Failed,
+            Status = counts && items.All(i => i.Status == CatalogTargets.Succeeded) ? ReceiptStatus.Succeeded : ReceiptStatus.Failed,
             Items = items,
-            ReasonCode = results.Any(r => r.Refusal == ReasonUndoFailed) ? ReasonUndoFailed : results.Select(r => r.Refusal).FirstOrDefault(r => r is not null),
+            ReasonCode = results.Any(r => r.Refusal == ReasonUndoFailed) ? ReasonUndoFailed : results.Select(r => r.Refusal).FirstOrDefault(r => r is not null)
+                ?? (counts ? null : StepErrorClassifier.WrongResult),
         });
     }
 
@@ -134,13 +148,19 @@ public static partial class CatalogFlowPolicy
             _ => OutcomeHalted,
         });
         var stopped = how[OutcomeHalted].Where(n => receipt?.Items?.Any(i => i.Id == CatalogTargets.IdOf(n) && i.ReasonCode == ReasonCancelled) == true).ToList();
+        var joined = receipt?.ReasonCode != StepErrorClassifier.WrongResult;
+        List<int> With(params string[] reasons) => round.Where(n => receipt?.Items?.Any(i => i.Id == CatalogTargets.IdOf(n) && reasons.Contains(i.ReasonCode)) == true).ToList();
+        var answered = joined ? With(ReasonAnsweredDoesNotFit) : With(ReasonAnsweredDoesNotFit, ReasonEndedByPerson, ReasonAnsweredByPerson);
         var parts = PartsOf(before, stage);
         parts = new CatalogParts
         {
-            Done = parts.Done.Concat(how[OutcomeCompleted]).Order().ToList(),
+            // What was not brought together is not done, so a person can start it again.
+            Done = joined ? parts.Done.Concat(how[OutcomeCompleted]).Order().ToList() : parts.Done,
             Escalated = parts.Escalated.Concat(how[OutcomeEscalated]).ToList(),
             Halted = parts.Halted.Concat(how[OutcomeHalted]).ToList(),
             Stopped = stopped.Count > 0 ? (parts.Stopped ?? new()).Concat(stopped).ToList() : parts.Stopped,
+            EndedByPerson = Added(parts.EndedByPerson, With(ReasonEndedByPerson)),
+            PersonAnswered = Added(parts.PersonAnswered, answered),
         };
         var targets = before.Targets!;
         var changed = targets.Changed.GetValueOrDefault(stage.StageId) ?? new();
@@ -155,24 +175,30 @@ public static partial class CatalogFlowPolicy
         };
         ended = ended with { Targets = targets };
         if (Refused(ended, stage, receipt) is { } refused) return refused;
+        if (!joined) return EndParts(ended, stage, joined: false, completed: how[OutcomeCompleted].Union(parts.Done).Count() == CountFor(before, stage));
 
         var next = before with { Targets = targets };
         var stops = stage.ForEach!.OnError == CatalogForEach.Stop && parts.Escalated.Count + parts.Halted.Count > 0;
         return !stops && RoundOf(next, stage).Count > 0 ? next : EndParts(ended, stage);
+
+        static List<int>? Added(List<int>? before, List<int> now) => now.Count > 0 ? (before ?? new()).Union(now).Order().ToList() : before;
     }
 
-    private static CatalogFlowState EndParts(CatalogFlowState state, CatalogStageSpec stage)
+    /// <param name="completed">Only when not <paramref name="joined"/>: every part completed all the same.</param>
+    private static CatalogFlowState EndParts(CatalogFlowState state, CatalogStageSpec stage, bool joined = true, bool completed = false)
     {
         var parts = PartsOf(state, stage);
-        var result = parts.Escalated.Count > 0 ? OutcomeEscalated : parts.Halted.Count > 0 ? OutcomeHalted : OutcomeCompleted;
+        var result = parts.Escalated.Count > 0 ? OutcomeEscalated : parts.Halted.Count > 0 ? OutcomeHalted : joined ? OutcomeCompleted : OutcomeEscalated;
+        var endedByPerson = parts.EndedByPerson?.Count == CountFor(state, stage);
         // A person may start the others again: only what is done stays on record.
         state = state with
         {
             Targets = state.Targets! with
             {
-                Parts = new Dictionary<string, CatalogParts>(state.Targets.Parts ?? new(), StringComparer.Ordinal) { [stage.StageId] = new CatalogParts { Done = parts.Done } },
+                Parts = new Dictionary<string, CatalogParts>(state.Targets.Parts ?? new(), StringComparer.Ordinal) { [stage.StageId] = new CatalogParts { Done = parts.Done, EndedByPerson = parts.EndedByPerson?.Intersect(parts.Done).ToList() is { Count: > 0 } kept ? kept : null } },
             },
         };
-        return AfterChildren(state, stage, result, completed: result == OutcomeCompleted, stopped: parts.Stopped?.Count == parts.Halted.Count);
+        return (completed ? HeldWithoutJoin(state, stage, OutcomeCompleted, endedByPerson) : null)
+            ?? AfterChildren(state, stage, result, completed: result == OutcomeCompleted, stopped: parts.Stopped?.Count == parts.Halted.Count, personAnswered: parts.PersonAnswered is not null);
     }
 }

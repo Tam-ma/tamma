@@ -2,6 +2,7 @@
  "_comment": "Per-class test seconds used to balance CI shards. Regenerate with `.github/scripts/dotnet-test-shard.py weights --trx <run>.trx`. Approximate is fine: a newly discovered class runs with the median weight.",
  "perClassOverheadSeconds": 0.035,
  "classes": {
+  "Tamma.Activities.Tests.BrainCell.Blocks.BlockRunBridgeTests": 66.0,
   "Tamma.Activities.Tests.BrainCell.BrainCellBridgeExecutionTests": 22.37,
   "Tamma.Activities.Tests.BrainCell.BrainCellCatalogFlowTests": 5.56,
   "Tamma.Activities.Tests.BrainCell.BrainCellParkedRunExecutionTests": 5.07,

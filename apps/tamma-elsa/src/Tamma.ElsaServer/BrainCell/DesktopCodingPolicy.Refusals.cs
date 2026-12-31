@@ -384,7 +384,7 @@ public static partial class DesktopCodingPolicy
     {
         DesktopRefusals.RefusalWrong => "The refusal was wrong: accept the result",
         DesktopRefusals.RefusalAgreed => "The refusal is right: fix it",
-        DesktopRefusals.RealBug => "It is a bug: debug it",
+        DesktopRefusals.RealBug => "It is a bug: find the cause and repair it",
         DesktopRefusals.TestsChange => "The tests have to change",
         DesktopRefusals.DesignChange => "The design has to change",
         DesktopRefusals.RequirementUnclear => "The requirement is not clear",
@@ -430,6 +430,23 @@ public static partial class DesktopCodingPolicy
         if (s.Refusal?.Allowed is null || !s.DisputesOn) return Stands(cleared);
         var person = by == DesktopLoopSettle.ByPerson;
         var option = asked.Options.FirstOrDefault(o => o.Id == choice);
+        // Only the person's own word starts debugging: a normal debug run, which asks for its commit like any other. From anybody else
+        // it is the same question, for the person.
+        if (option is not null && choice == DesktopRefusals.RealBug && !person)
+            return s with
+            {
+                PendingWait = asked.ForThePerson() with
+                {
+                    HandedOver = true,
+                    Options = asked.Options.Select(o => o with { ActionKey = null, Orchestrator = false }).ToList(),
+                },
+            };
+        // A question from before the label said what the choice starts is asked once more with the present one.
+        if (option is not null && choice == DesktopRefusals.RealBug && option.Label != OutcomeLabel(DesktopRefusals.RealBug))
+        {
+            var again = RefusalWait(cleared with { Said = DesktopAuthors.Add(s.Said, $"answer at {s.Stage}", by, answer) });
+            return again with { PendingWait = again.PendingWait!.ForThePerson() };
+        }
         if (option is null || !(person || (option.Orchestrator && OrchestratorMayPick(s, choice)))) return RefusalWait(cleared);
         if (choice == "abort") return Stopped(cleared, RefusalDisputed, by);
         var target = TargetOf(s, choice);
@@ -459,7 +476,7 @@ public static partial class DesktopCodingPolicy
             Stage = r.BackTo,
             IsRevision = true,
             Refusal = r with { DisputeAllowed = false },
-            LastNotes = string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer.Trim(), DesktopAuthors.MaxAnswerChars(by)),
+            LastNotes = string.IsNullOrWhiteSpace(answer) ? s.LastNotes : DesktopAuthors.Answer(answer, by),
             LastNotesBy = string.IsNullOrWhiteSpace(answer) ? s.LastNotesBy : by,
         };
         switch (target)
@@ -485,8 +502,8 @@ public static partial class DesktopCodingPolicy
             case DesktopRefusals.ToDesign:
                 return back with { Stage = Design, Refusal = null, ProposedRedTestsSha256 = null, ProposedRedChangeReason = null };
             // The person had these tests restored: another change to them is theirs to decide, also when it comes as a dispute.
-            case DesktopRefusals.ToRedReview when r.Code == DesktopRefusals.RedTestsEdited && s.RedTestsKeptByPerson && CanAsk(s):
-                return AskAboutRedEdit(s with { Refusal = r with { DisputeAllowed = false } }, r.Subject!, "retries_exhausted",
+            case DesktopRefusals.ToRedReview when r.Code == DesktopRefusals.RedTestsEdited && s.RedTestsKeptByPerson:
+                return PersonDecidesRedChange(CanAsk(s) ? s with { Refusal = r with { DisputeAllowed = false } } : s, r.Subject!,
                     missing: Rejudged(s, r) is null ? NotComplete : null, DisputedChangeReason);
             case DesktopRefusals.ToRedReview when r.Code == DesktopRefusals.RedTestsEdited:
                 return s with
@@ -501,8 +518,8 @@ public static partial class DesktopCodingPolicy
             case DesktopRefusals.ToRedReview:
                 return back with
                 {
-                    LastNotes = Truncate("The tests may change: make the change and say why in coding.red_change_reason; a reviewer decides."
-                        + (string.IsNullOrWhiteSpace(answer) ? string.Empty : " " + answer.Trim()), 2_000),
+                    LastNotes = "The tests may change: make the change and say why in coding.red_change_reason; a reviewer decides."
+                        + (string.IsNullOrWhiteSpace(answer) ? string.Empty : " " + DesktopAuthors.Answer(answer, by)),
                 };
             default:
                 return back;
@@ -526,8 +543,8 @@ public static partial class DesktopCodingPolicy
     }
 
     /// <summary>
-    /// The flow ended. <paramref name="receipt"/> has its outcome from the cell's own record. An answer sends the work back to
-    /// the same stage; without one the refusal stands. Neither costs another attempt.
+    /// The flow ended. An answer sends the work back to the same stage; without one the refusal stands. Neither costs another attempt.
+    /// What it brought is the cell's own record in <paramref name="childResultsJson"/>, weighed against <paramref name="receipt"/> by <see cref="ChildEnding"/>.
     /// </summary>
     private static DesktopCodingState AfterRefusalFlow(DesktopCodingState s, string outcome, StepReceipt? receipt, string? childResultsJson)
     {
@@ -535,34 +552,50 @@ public static partial class DesktopCodingPolicy
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired) return Terminal(s, Halt, "wait_expired", "The step was not finished in time.");
         if (s.Refusal is not { Flow: { } flow, Outcome: { } settled } r) return Terminal(s, Escalate, "unknown_stage", "No refusal started a flow.");
         // Also when the client went on without the support and the flow was not cancelled: what it brings no longer counts.
-        var result = s.DisputesOn && s.RefusalFlowsSupported ? receipt?.Result : null;
-        var note = (flow, result) switch
+        var supported = s.DisputesOn && s.RefusalFlowsSupported;
+        var child = ChildOf(childResultsJson);
+        var ended = child is null ? null : ChildEnding.Of(child, receipt?.Status == ReceiptStatus.Succeeded);
+        var recorded = ended?.Result;
+        // For the run's events only.
+        var said = supported ? receipt?.Result : null;
+        var good = (flow, recorded) switch
         {
             (DesktopRefusals.RequirementQuestion, DesktopRefusals.Answered) => "The question about the requirement was answered (answered). Go on with that answer.",
             (DesktopRefusals.ToolAvailability, DesktopRefusals.Available) => "The missing tool was looked into (available): it can be used. Go on with it.",
             (DesktopRefusals.ToolAvailability, DesktopRefusals.Alternative) => "The missing tool was looked into (alternative): use the other tool that was named.",
             (DesktopRefusals.ToolAvailability, DesktopRefusals.ProceedWithout) => "The missing tool was looked into (proceed_without): go on without the checks that need it.",
             // Only on the person's own choice: a step or the Orchestrator that says so changes nothing.
-            (DesktopRefusals.ToolAvailability, DesktopRefusals.InstallRequested) when s.MissingToolRulesSupported && EndedByPerson(childResultsJson)
+            (DesktopRefusals.ToolAvailability, DesktopRefusals.InstallRequested) when s.MissingToolRulesSupported && ended is { EndedByPerson: true }
                 => "The person chose to install the missing tool (install_requested). Install it the way they chose, as a normal action under the run's action levels, then go on with it.",
             _ => null,
         };
         // The flow alone cannot say that a person stopped it: the cell has to have it on record that their choice ended it.
-        if (flow == DesktopRefusals.ToolAvailability && result == DesktopRefusals.StoppedByPerson && EndedByPerson(childResultsJson))
-            return Stopped(Went(DesktopRefusals.Person), RefusalDisputed);
-        if (flow == DesktopRefusals.ToolAvailability && result == DesktopRefusals.NotAvailable)
-            return RefusalWait(Went(DesktopRefusals.Person) with { Refusal = r with { PersonOnly = true } });
-        if (flow == DesktopRefusals.ToolAvailability && result is DesktopRefusals.Available or DesktopRefusals.Alternative
-            && r.ToolSha256 is { } tool && ChildOf(childResultsJson) is { EndedByPerson: false, AnsweredByPerson: false } child && s.VouchedTools.All(t => t.ToolSha256 != tool))
-            s = s with { VouchedTools = s.VouchedTools.Append(new VouchedTool(tool, child.InstanceId)).ToList() };
-        s = Went(DesktopRefusals.SameStage) with { Stage = r.BackTo, IsRevision = true };
+        if (flow == DesktopRefusals.ToolAvailability && recorded == DesktopRefusals.StoppedByPerson && ended is { EndedByPerson: true })
+            return Stopped(Went(DesktopRefusals.Person, recorded), RefusalDisputed);
+        if (flow == DesktopRefusals.ToolAvailability && supported && recorded == DesktopRefusals.NotAvailable)
+            return RefusalWait(Went(DesktopRefusals.Person, recorded) with { Refusal = r with { PersonOnly = true } });
+        var note = supported && ended is { Usable: true } ? good : null;
+        // A person had a say in a result that cannot be used: they are asked, instead of going on as if they had said nothing.
+        if (note is null && supported && good is not null && ended is { PersonAnswered: true })
+        {
+            var again = RefusalWait(Went(DesktopRefusals.Person, said) with { Refusal = r with { PersonOnly = true } });
+            return again with
+            {
+                PendingWait = again.PendingWait! with
+                {
+                    Question = $"The {r.Stage} result was refused ({r.Code}) and the refusal is disputed. A person answered in the flow about it, but its result could not be used. How does the work go on?",
+                },
+            };
+        }
+        if (note is not null && flow == DesktopRefusals.ToolAvailability && recorded is DesktopRefusals.Available or DesktopRefusals.Alternative
+            && r.ToolSha256 is { } tool && ended is { PersonAnswered: false } && s.VouchedTools.All(t => t.ToolSha256 != tool))
+            s = s with { VouchedTools = s.VouchedTools.Append(new VouchedTool(tool, child!.InstanceId)).ToList() };
+        s = Went(DesktopRefusals.SameStage, said) with { Stage = r.BackTo, IsRevision = true };
         return note is null ? s : s with { LastNotes = note, LastNotesBy = null };
 
-        DesktopCodingState Went(string target)
+        DesktopCodingState Went(string target, string? result)
             => Say(s, RefusalEvent.Routed, r.Stage, settled, target, ("outcome", settled), ("target", target), ("flow", flow), ("result", result ?? "none"));
     }
-
-    private static bool EndedByPerson(string? childResultsJson) => ChildOf(childResultsJson) is { EndedByPerson: true };
 
     private static DesktopChildResult? ChildOf(string? childResultsJson)
         => !string.IsNullOrWhiteSpace(childResultsJson)

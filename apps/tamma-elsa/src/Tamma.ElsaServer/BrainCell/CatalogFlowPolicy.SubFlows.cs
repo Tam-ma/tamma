@@ -18,6 +18,10 @@ public static partial class CatalogFlowPolicy
     public const string ReasonChildHalted = "child_halted";
     public const string ReasonDepthLimit = "depth_limit";
 
+    /// <summary>In the receipt of a join that does not count: a person's choice ended the child, or a person answered somewhere in it.</summary>
+    private const string ReasonEndedByPerson = "ended_by_person";
+    private const string ReasonAnsweredByPerson = "answered_by_person";
+
     private static readonly string[] s_childEndings = { OutcomeCompleted, OutcomeEscalated, OutcomeHalted };
 
     [GeneratedRegex(@"\A[a-z][a-z0-9]*(-[a-z0-9]+)*\z", RegexOptions.CultureInvariant)]
@@ -81,24 +85,50 @@ public static partial class CatalogFlowPolicy
     /// <summary>
     /// The receipt a fan-in resumes the parent with. <paramref name="child"/> comes from the cell's own
     /// record, and replaces whatever the client put in <c>result</c>. A child that finished counts only
-    /// when the client could take its result.
+    /// when the client could take its result. If not, <c>result</c> is <c>escalated</c>, and <c>outcome</c> still says how
+    /// the child ended: a stop or a question holds without the client.
     /// </summary>
     public static string ChildReceiptJson(StepReceipt receipt, DesktopChildResult child)
     {
         var taken = WaitForDesktopStepActivity.OutcomeForReceipt(ReceiptJsonFor(receipt)) == WaitForDesktopStepActivity.OutcomeSucceeded;
+        var ended = ChildEnding.Of(child, taken);
         return BrainCellWire.Serialize(new StepReceipt
         {
             Status = taken ? ReceiptStatus.Succeeded : ReceiptStatus.Failed,
-            Result = taken || child.Outcome != OutcomeCompleted ? child.FlowOutcome ?? child.Outcome : OutcomeEscalated,
-            ReasonCode = child.Refusal ?? (child.Stopped ? ReasonCancelled : null),
-            Targets = taken && child.Outcome == OutcomeCompleted ? receipt.Targets : null,
+            Result = ended.NotTaken ? OutcomeEscalated : ended.Result,
+            Outcome = ended.NotTaken ? ended.Result : null,
+            ReasonCode = child.Refusal ?? (child.Stopped ? ReasonCancelled : ended.NotTaken ? PersonIn(ended) : null),
+            Targets = ended.Usable ? receipt.Targets : null,
         });
     }
 
+    /// <summary>What a person did in a child; null for nothing.</summary>
+    private static string? PersonIn(ChildEnding child) => child.EndedByPerson ? ReasonEndedByPerson : child.PersonAnswered ? ReasonAnsweredByPerson : null;
+
     /// <summary>The child ended. It may have changed something already, so the stage never runs again by itself.</summary>
     private static CatalogFlowState ApplyChildResult(CatalogFlowState state, CatalogStageSpec stage, string outcome, StepReceipt? receipt)
-        => Refused(state, stage, receipt) ?? AfterChildren(state, stage, receipt?.Result, completed: outcome == WaitForDesktopStepActivity.OutcomeSucceeded,
-            stopped: receipt?.ReasonCode == ReasonCancelled);
+        => Refused(state, stage, receipt)
+           ?? (receipt?.Outcome is { } own ? HeldWithoutJoin(state, stage, own, receipt.ReasonCode == ReasonEndedByPerson) : null)
+           ?? AfterChildren(state, stage, receipt?.Result, completed: outcome == WaitForDesktopStepActivity.OutcomeSucceeded,
+               stopped: receipt?.ReasonCode == ReasonCancelled, personAnswered: receipt?.ReasonCode is ReasonEndedByPerson or ReasonAnsweredByPerson);
+
+    /// <summary>
+    /// Where the outcome of a completed child leads although the join does not count, when that still holds: this stage asks somebody, or a
+    /// person's choice ended the child and stops this run too. Else null: the run would go on with a result nobody took. The way is
+    /// really taken to see that, so a loop without a round left counts as what comes of it now. What the run keeps for a later <c>when</c> is
+    /// <c>escalated</c>: an answer to the question does not make the result one that somebody took.
+    /// </summary>
+    private static CatalogFlowState? HeldWithoutJoin(CatalogFlowState state, CatalogStageSpec stage, string ended, bool endedByPerson)
+    {
+        if (CatalogRouteKeys.IsReserved(ended) || stage.Routes?.ContainsKey(ended) != true) return null;
+        var next = Take(WithResultOf(state, stage, OutcomeEscalated), stage, ended);
+        // A question or an end of a later stage is not what this result leads to.
+        var asks = next.PendingAsk is not null && next.StageIndex == state.StageIndex;
+        var stops = next.FailedStageId == stage.StageId
+            || (next.PendingEnd is { } end ? end.StageId == stage.StageId && end.Kind != DesktopDirectiveKinds.Complete
+                : next.IsTerminal && next.TerminalStageId == stage.StageId && next.TerminalKind != DesktopDirectiveKinds.Complete);
+        return asks || (endedByPerson && (ended == DesktopRefusals.StoppedByPerson || stops)) ? next : null;
+    }
 
     /// <summary>
     /// The end of the run when a person refused a push, a pull request or a merge somewhere below; else null. No route
@@ -126,12 +156,13 @@ public static partial class CatalogFlowPolicy
             : null;
 
     /// <param name="stopped">Nothing but a person stopped what was started. A <c>halted</c> route that is <c>halt</c>, or leads to an ask the Orchestrator may answer, then passes that on.</param>
-    private static CatalogFlowState AfterChildren(CatalogFlowState state, CatalogStageSpec stage, string? result, bool completed, bool stopped)
+    /// <param name="personAnswered">A person answered in a child whose result cannot be used, so what comes of that is theirs to say.</param>
+    private static CatalogFlowState AfterChildren(CatalogFlowState state, CatalogStageSpec stage, string? result, bool completed, bool stopped, bool personAnswered = false)
     {
         var halted = result == OutcomeHalted;
         var notFinished = new Cause(halted ? OutcomeHalted : OutcomeEscalated, halted ? ReasonChildHalted : ReasonChildEscalated,
             $"The flow started by stage '{stage.StageId}' did not finish.",
-            Stops: halted && stopped && RouteFor(stage, OutcomeHalted)?.Kind == CatalogRouteKind.Halt, ChildStopped: halted && stopped);
+            Stops: halted && stopped && RouteFor(stage, OutcomeHalted)?.Kind == CatalogRouteKind.Halt, ChildStopped: halted && stopped, PersonOnly: personAnswered);
         if (state.Spec.UsesRoutes)
         {
             var known = result is not (null or OutcomeEscalated or OutcomeHalted) && !CatalogRouteKeys.IsReserved(result)

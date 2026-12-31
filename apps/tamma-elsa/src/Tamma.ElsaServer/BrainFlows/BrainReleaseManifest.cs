@@ -30,6 +30,8 @@ public sealed record BrainReleaseManifest
         [JsonPropertyName("checked_at")] public required DateTimeOffset? CheckedAt { get; init; }
         /// <summary>Why the last check was refused (<see cref="BrainFlowReasons"/>); null when it passed.</summary>
         [JsonPropertyName("last_failure")] public required string? LastFailure { get; init; }
+        /// <summary>The version whose file the store doesn't have as its index says, as <c>flow@version</c>. The set before stays in use.</summary>
+        [JsonPropertyName("last_failure_flow"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? LastFailureFlow { get; init; }
         /// <summary>The versions of the index in use that no run gets because of a flow they name, or one that names them.</summary>
         [JsonPropertyName("left_out")] public IReadOnlyList<ManifestLeftOut> LeftOut { get; init; } = Array.Empty<ManifestLeftOut>();
     }
@@ -96,6 +98,7 @@ public sealed record BrainReleaseManifest
             Commit = active?.Index.Commit,
             CheckedAt = last?.At,
             LastFailure = last?.Failure,
+            LastFailureFlow = last?.Flow,
             LeftOut = (active?.LeftOut ?? Array.Empty<BrainFlowSubflows.RefusedFlow>()).SelectMany(r => r.Problems.Select(p => new ManifestLeftOut
             {
                 FlowId = r.File.FlowId, Version = r.File.Version.ToString(), Reason = p.Rule, Detail = BrainFlowSubflows.ShownDetailOf(p),

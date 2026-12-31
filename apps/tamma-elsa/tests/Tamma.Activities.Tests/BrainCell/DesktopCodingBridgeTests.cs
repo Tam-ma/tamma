@@ -778,8 +778,40 @@ public class DesktopCodingBridgeTests
         var fanIn = await FanInAsync(parent, child, ChildOutcome.Halted);
 
         fanIn.Ok.Should().BeTrue(fanIn.Error);
-        fanIn.Value!.Decision.Should().BeOfType<InternalCellDecision.Escalate>()
-            .Which.Directive.ReasonCode.Should().Be("child_not_completed");
+        var reason = fanIn.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>("it was stopped, as after a whole cancel").Which.Reason;
+        (reason.Code, reason.Message).Should().Be((HaltCode.Cancelled, "A part was cancelled. That stopped the whole issue."));
+    }
+
+    /// <summary>A success whose fixed words say otherwise, or that carries one nobody knows here, moves nothing on.</summary>
+    [TestCase("step.failed", false)]
+    [TestCase("git_action.commit_lost", false)]
+    [TestCase("git_action.no_remote; step.failed", false)]
+    [TestCase("git_action.a_new_word", false)]
+    [TestCase("cancelled", false)]
+    [TestCase("unsupported; pushed", false)]
+    [TestCase("The design is done.; skipped", false)]
+    [TestCase("git_action.no_remote", true)]
+    [TestCase("git_action.local_branch_ready; output_invalid", true)]
+    [TestCase("The design is in step.failed form.", true)]
+    public async Task A_success_that_its_own_words_deny_is_none(string notes, bool goesOn)
+    {
+        var coding = await StartAsync();
+        coding = await NextAsync(coding, P.Design, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded, Notes = notes, Coding = new CodingReceipt { Checks = AllDone(P.Design) },
+        });
+        GoesOn(coding, P.Design, P.Red);
+
+        var start = await Bridge(b => b.StartAsync(Start(C.RootWorkflowId, Context(), labels: new() { "tamma:docs" }), default));
+        var cycle = await NextAsync(start.Value!, C.Plan, new StepReceipt { Status = ReceiptStatus.Succeeded, Notes = notes });
+        GoesOn(cycle, C.Plan, C.Implement);
+
+        // Not on means the same step again, or a question to the person about it.
+        void GoesOn(InternalCellDirectiveResponse r, string stage, string following)
+        {
+            if (!goesOn && r.Decision is InternalCellDecision.AwaitHuman asked) asked.Wait.WaitId.Should().StartWith($"wait-{stage}-");
+            else Execute(r, goesOn ? following : stage);
+        }
     }
 
     [Test]

@@ -28,6 +28,9 @@ public static class BrainFlowValidator
     public const string InvalidSubFlow = "invalid_sub_flow";
     public const string SubFlowNeedsHigherEngine = "sub_flow_needs_higher_engine";
     public const string NeedsEngineAboveCaller = "needs_engine_above_caller";
+    public const string InvalidBlocks = "invalid_blocks";
+    /// <summary>A flow in the form <c>blocks.v1</c> that is written for a later engine, or in another version of the form.</summary>
+    public const string LaterBlocks = "later_blocks";
     public const string DoesNotLoad = "does_not_load";
 
     private const string SchemaResource = "brainflow-schema.json";
@@ -41,13 +44,17 @@ public static class BrainFlowValidator
     });
 
     /// <summary>Reads and checks one file. The file is null when it cannot be read at all.</summary>
-    public static (BrainFlowFile? File, IReadOnlyList<BrainFlowProblem> Problems) Read(string json, string path, IServiceProvider services)
+    /// <param name="published">
+    /// It comes from the signed index with its name, version and hash. A flow in the form <c>blocks.v1</c> was checked by the form's rules
+    /// when it was published and isn't checked by them again: rules that got stricter since would stop it.
+    /// </param>
+    public static (BrainFlowFile? File, IReadOnlyList<BrainFlowProblem> Problems) Read(string json, string path, IServiceProvider services, bool published = false)
     {
         // Any error is this file's alone: one bad version must not take the others down.
         try
         {
             var file = BrainFlowCatalog.Parse(json, path);
-            return (file, Validate(file, services));
+            return (file, Validate(file, services, published));
         }
         catch (Exception ex)
         {
@@ -55,7 +62,7 @@ public static class BrainFlowValidator
         }
     }
 
-    public static IReadOnlyList<BrainFlowProblem> Validate(BrainFlowFile file, IServiceProvider services)
+    public static IReadOnlyList<BrainFlowProblem> Validate(BrainFlowFile file, IServiceProvider services, bool published = false)
     {
         var problems = s_schema.Value.Validate(file.Json)
             .Select(e => new BrainFlowProblem(Schema, $"{e.Path}: {e.Kind}"))
@@ -88,6 +95,8 @@ public static class BrainFlowValidator
             }
         }
         problems.AddRange(HiddenSpecProblems(file).Select(e => new BrainFlowProblem(InvalidCatalogSpec, e)));
+        problems.AddRange(BlockProblems(file, published));
+        if (file.BlocksJson is not null) needed = Math.Max(needed, BrainEngine.BlocksSince);
         if (needed > file.RequiresEngine)
             problems.Add(new BrainFlowProblem(EngineTooLow, $"uses activities, inputs or spec fields from engine {needed}"));
         if (file.RequiresEngine > BrainEngine.ApiVersion)
@@ -103,7 +112,8 @@ public static class BrainFlowValidator
             problems.AddRange(BrainCell.CatalogFlowPolicy.OrchestratorRepeatProblems(file.CatalogSpecJson, file.RequiresEngine).Select(e => new BrainFlowProblem(InvalidCatalogSpec, e)));
         }
         if (problems.Count == 0) problems.AddRange(BrainFlowSubflows.ProblemsIn(file));
-        if (problems.Count > 0) return problems;
+        // One in blocks isn't given to Elsa.
+        if (problems.Count > 0 || file.BlocksJson is not null) return problems;
 
         try
         {
@@ -116,6 +126,49 @@ public static class BrainFlowValidator
             problems.Add(new BrainFlowProblem(DoesNotLoad, ex.Message));
         }
         return problems;
+    }
+
+    /// <summary>A version in the form <c>blocks.v1</c> is the flow itself and no activity. It has nothing of the other form.</summary>
+    private static IEnumerable<BrainFlowProblem> BlockProblems(BrainFlowFile file, bool published)
+    {
+        BrainFlowProblem No(string detail) => new(InvalidBlocks, detail);
+        var types = ActivitiesIn(JsonNode.Parse(file.Json)?["root"]).Select(a => a["type"]!.GetValue<string>()).ToList();
+        if (file.BlocksJson is null)
+        {
+            // The schema allows none, for the form that has none.
+            if (types is ["Elsa.Flowchart"]) yield return new BrainFlowProblem(Schema, "#/root.activities: TooFewItems");
+            yield break;
+        }
+        if (types is not ["Elsa.Flowchart"]) yield return No("it has no activity");
+        if (file.CatalogSpecJson is not null || file.OnlyForFlows || file.Subflows.Count > 0) yield return No("it has fields of the other form");
+        if (file.Pools is not ["desktop"]) yield return No("it is for the desktop pool only");
+        if (published) yield break;
+        var problems = CheckBlocks(file.BlocksJson, BlocksCheckTime);
+        foreach (var problem in problems)
+            yield return new BrainFlowProblem(problem.Code is BrainCell.Blocks.BlockRefusals.NotBuiltYet or BrainCell.Blocks.BlockRefusals.OtherFormVersion ? LaterBlocks : InvalidBlocks, $"{problem.Code}: {problem.Where}");
+        var flow = BrainCell.Blocks.BlockFlow.Read(file.BlocksJson);
+        if (flow is { FormVersion: BrainCell.Blocks.BlockWords.Version } && flow.Id != file.FlowId)
+            yield return No(flow.Id is null ? "missing_field: flow: workflow_id" : "the flow has another id than the file");
+        // The form has no such rules. They are for the way to the app: how big a message may be, and which title a list of flows can show.
+        if (flow is { FormVersion: BrainCell.Blocks.BlockWords.Version } && problems.All(p => p.Code == BrainCell.Blocks.BlockRefusals.NotBuiltYet))
+            foreach (var big in BrainCell.Blocks.BlockSizes.TooBig(flow)) yield return No(big);
+        if (flow?.Title is not { } title) yield break;
+        if (title.EnumerateRunes().Count() > MostTitleCharacters) yield return No($"the title of the flow {file.FlowId} has more than {MostTitleCharacters} characters");
+        if (title.EnumerateRunes().Any(System.Text.Rune.IsControl)) yield return No($"the title of the flow {file.FlowId} has a control character");
+    }
+
+    /// <summary>Whole characters, however many bytes each has.</summary>
+    private const int MostTitleCharacters = 256;
+
+    /// <summary>A good flow takes far less, also a long one on a busy machine.</summary>
+    private static readonly TimeSpan BlocksCheckTime = TimeSpan.FromSeconds(60);
+
+    internal static IReadOnlyList<BrainCell.Blocks.BlockProblem> CheckBlocks(string json, TimeSpan time)
+    {
+        using var stop = new CancellationTokenSource(time);
+        try { return BrainCell.Blocks.BlockFlowCheck.Check(BrainCell.Blocks.BlockJson.Read(json), stop.Token); }
+        catch (System.Text.Json.JsonException ex) { return [new("no flow file", ex.Message)]; }
+        catch (OperationCanceledException) { return [new("no answer", $"the check was not done after {time.TotalSeconds:0} seconds")]; }
     }
 
     /// <summary>The first engine whose catalog flows may not have a spec the checks cannot see.</summary>

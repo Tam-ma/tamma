@@ -54,6 +54,8 @@ internal static class RealCellFailureLogScope
 internal sealed class RealCellServerProcess : IAsyncDisposable
 {
     public const string ServerDllEnvVar = "TAMMA_CELL_SERVER_DLL";
+    /// <summary>A cell server of an engine before the form <c>blocks.v1</c>, for the way back.</summary>
+    public const string OlderServerDllEnvVar = "TAMMA_OLDER_CELL_SERVER_DLL";
 
     private static readonly Regex SerilogHeaderPattern = new(
         @"^\[(?<ts>\d{2}:\d{2}:\d{2})\s+(?<lvl>WRN|ERR|FTL)\]",
@@ -161,9 +163,11 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
         string cellId = "real-kill-cell-1",
         CellPool pool = CellPool.Desktop,
         bool enableFullV3 = true,
-        bool captureSweepSummaries = false)
+        bool captureSweepSummaries = false,
+        int blocksPiece = 0,
+        string? serverDll = null)
     {
-        var serverDll = ResolveServerDllPath();
+        serverDll ??= ResolveServerDllPath();
         var workDir = Path.Combine(Path.GetTempPath(), $"tamma-cell-proc-{Guid.NewGuid():N}");
         Directory.CreateDirectory(workDir);
 
@@ -209,6 +213,7 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
         psi.Environment["TAMMA_BRAIN_CELL_KEY"] = EncodeBase64Url(cellKey);
         psi.Environment["TAMMA_BRAIN_CELL_ENABLE_FULL_V3"] = enableFullV3 ? "true" : "false";
         psi.Environment["TAMMA_BRAIN_CELL_RESUME_UNCLAIMED"] = resumeUnclaimed ? "true" : "false";
+        if (blocksPiece > 0) psi.Environment["TAMMA_BRAIN_CELL_BLOCKS_PIECE"] = $"{blocksPiece}";
         psi.Environment["TAMMA_BRAIN_PACK_VERSION"] = "tamma-elsa@real-kill";
         // Warning and above only (plus Kestrel lifetime banner to learn the bound port); never prints request/run bodies.
         psi.Environment["Serilog__MinimumLevel__Default"] = "Warning";

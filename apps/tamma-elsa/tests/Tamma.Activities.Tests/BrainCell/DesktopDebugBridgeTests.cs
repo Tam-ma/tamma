@@ -793,6 +793,46 @@ public class DesktopDebugBridgeTests
         return r;
     }
 
+    /// <summary>The client's fixed words reach the step rules; any other text stays out of the run.</summary>
+    [Test]
+    public async Task A_fix_whose_commit_is_lost_is_the_persons_question()
+    {
+        var r = await AtFixAsync();
+        r = await NextAsync(r, P.Fix, new StepReceipt { Status = ReceiptStatus.Failed, Notes = "PRIVATE-TEXT; git_action.commit_lost" });
+
+        var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        wait.Question.Should().Contain("no longer has a commit");
+        wait.Options.Should().OnlyContain(o => o.ActionKey == null && o.Orchestrator != true);
+        System.Text.Json.JsonSerializer.Serialize(await StoredStateAsync(r.ElsaInstanceId)).Should().NotContain("PRIVATE-TEXT");
+
+        var other = await NextAsync(await AtFixAsync(), P.Fix, new StepReceipt { Status = ReceiptStatus.Failed, Notes = "PRIVATE-TEXT" });
+        Execute(other, P.Fix);
+    }
+
+    [TestCase("step.failed", P.Intake)]
+    [TestCase("git_action.a_new_word", P.Intake)]
+    [TestCase("git_action.no_remote", P.Gather)]
+    public async Task A_success_that_its_own_words_deny_is_none(string notes, string next)
+    {
+        var intake = System.Text.Json.Nodes.JsonNode.Parse(T.Intake(P.VerdictReady, P.EnvLocal))!;
+        intake["notes"] = notes;
+        Execute(await NextAsync(await StartAsync(Context()), P.Intake, intake.ToJsonString()), next);
+    }
+
+    private async Task<InternalCellDirectiveResponse> AtFixAsync()
+    {
+        var r = await StartAsync(Context());
+        r = await NextAsync(r, P.Intake, T.Intake(P.VerdictReady, P.EnvLocal));
+        r = await NextAsync(r, P.Gather, T.Gathered(P.EvidenceEnough));
+        r = await NextAsync(r, P.Reproduce, T.Repro(true));
+        r = await NextAsync(r, P.Hypothesize, T.Hypotheses("h1"));
+        r = await NextAsync(r, P.Experiment, T.Results(("h1", P.Confirmed)));
+        r = await NextAsync(r, P.RootCauseStage, T.RootCauseDoc());
+        r = await NextAsync(r, P.RootCauseReview, T.Approved(true));
+        Execute(r, P.Fix);
+        return r;
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────
 
     private static RunContext Context(string thread = "thread-1", string? project = "prj-1", RunOrigin origin = RunOrigin.Chat)

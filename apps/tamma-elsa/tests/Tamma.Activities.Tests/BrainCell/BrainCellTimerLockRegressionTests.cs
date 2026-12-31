@@ -556,13 +556,28 @@ public class BrainCellTimerLockRegressionTests
             await call.Should().ThrowAsync<NotSupportedException>();
     }
 
-    private sealed class StubWorkflowRuntime(string instanceId) : IWorkflowRuntime
+    /// <summary>A state that could not be read says nothing about who started the run, so nothing goes on without it.</summary>
+    [Test]
+    public async Task A_run_whose_state_could_not_be_read_is_not_moved_and_is_tried_again()
+    {
+        var runtime = new DistributedLockingWorkflowRuntime(new StubWorkflowRuntime("inst-1", unreadable: true), null, null, TimeSpan.FromSeconds(1), null);
+        var resume = () => runtime.ResumeWorkflowAsync("inst-1");
+        (await resume.Should().ThrowAsync<InvalidOperationException>()).WithMessage("*tried again*");
+        var client = await runtime.CreateClientAsync("inst-1");
+        foreach (var bookmark in new[] { null, "bm-1" })
+        {
+            var run = () => client.RunInstanceAsync(new RunWorkflowInstanceRequest { BookmarkId = bookmark });
+            (await run.Should().ThrowAsync<InvalidOperationException>()).WithMessage("*tried again*");
+        }
+    }
+
+    private sealed class StubWorkflowRuntime(string instanceId, bool unreadable = false) : IWorkflowRuntime
     {
         public ValueTask<IWorkflowClient> CreateClientAsync(CancellationToken ct = default)
-            => ValueTask.FromResult<IWorkflowClient>(new StubClient(instanceId));
+            => ValueTask.FromResult<IWorkflowClient>(new StubClient(instanceId, unreadable));
 
         public ValueTask<IWorkflowClient> CreateClientAsync(string? workflowInstanceId, CancellationToken ct = default)
-            => ValueTask.FromResult<IWorkflowClient>(new StubClient(workflowInstanceId ?? instanceId));
+            => ValueTask.FromResult<IWorkflowClient>(new StubClient(workflowInstanceId ?? instanceId, unreadable));
 
         public Task<CanStartWorkflowResult> CanStartWorkflowAsync(string definitionId, Elsa.Workflows.Runtime.Parameters.StartWorkflowRuntimeParams? options = null) => throw new NotImplementedException();
         public Task<WorkflowExecutionResult> StartWorkflowAsync(string definitionId, Elsa.Workflows.Runtime.Parameters.StartWorkflowRuntimeParams? options = null) => throw new NotImplementedException();
@@ -579,14 +594,14 @@ public class BrainCellTimerLockRegressionTests
         public Task UpdateBookmarkAsync(Elsa.Workflows.Runtime.Entities.StoredBookmark bookmark, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<long> CountRunningWorkflowsAsync(Elsa.Workflows.Runtime.Requests.CountRunningWorkflowsRequest request, CancellationToken ct = default) => throw new NotImplementedException();
 
-        private sealed class StubClient(string id) : IWorkflowClient
+        private sealed class StubClient(string id, bool unreadable) : IWorkflowClient
         {
             public string WorkflowInstanceId => id;
             public Task<CreateWorkflowInstanceResponse> CreateInstanceAsync(CreateWorkflowInstanceRequest request, CancellationToken ct = default) => throw new NotImplementedException();
             public Task<RunWorkflowInstanceResponse> RunInstanceAsync(RunWorkflowInstanceRequest request, CancellationToken ct = default) => throw new NotImplementedException();
             public Task<RunWorkflowInstanceResponse> CreateAndRunInstanceAsync(CreateAndRunWorkflowInstanceRequest request, CancellationToken ct = default) => throw new NotImplementedException();
             public Task CancelAsync(CancellationToken ct = default) => Task.CompletedTask;
-            public Task<WorkflowState> ExportStateAsync(CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<WorkflowState> ExportStateAsync(CancellationToken ct = default) => unreadable ? Task.FromResult<WorkflowState>(null!) : throw new NotImplementedException();
             public Task<bool> InstanceExistsAsync(CancellationToken ct = default) => Task.FromResult(true);
             public Task ImportStateAsync(WorkflowState workflowState, CancellationToken ct = default) => Task.CompletedTask;
         }

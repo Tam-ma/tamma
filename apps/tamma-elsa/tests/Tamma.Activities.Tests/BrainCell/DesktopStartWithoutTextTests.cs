@@ -174,7 +174,7 @@ public class DesktopStartWithoutTextTests
                 RunId = r.RunId, Caller = r.Caller, WorkflowId = id, Issue = issue, RunContext = r.RunContext, ProtocolVersion = "v2",
                 Capabilities = capabilities, MeasuredFailure = r.MeasuredFailure,
             }, default));
-            if (pool == CellPool.Saas && issue.Title != "-")
+            if (pool == CellPool.Saas)
             {
                 (start.StatusCode, start.Error).Should().Be((400, "invalid_issue"));
                 continue;

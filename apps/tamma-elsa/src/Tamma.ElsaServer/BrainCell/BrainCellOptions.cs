@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.Extensions.Configuration;
 
 namespace Tamma.ElsaServer.BrainCell;
@@ -17,6 +18,7 @@ namespace Tamma.ElsaServer.BrainCell;
 ///   <item><term><c>TAMMA_BRAIN_CELL_RUN_RETENTION_HOURS</c></term><description>Desktop pool: delete run data this many hours after its last update (default 46, ≥ 1). With the 30-minute sweep, data is gone within 47 hours.</description></item>
 ///   <item><term><c>TAMMA_BRAIN_CELL_RUN_MAX_AGE_HOURS</c></term><description>Desktop pool: delete a run this many hours after it started, even if it is still being updated (default 166, ≥ 1; gone within 167 hours with the sweep).</description></item>
 ///   <item><term><c>TAMMA_BRAIN_CELL_RETENTION_SWEEP_MINUTES</c></term><description>Minutes between retention sweeps (Desktop pool) and parked-run sweeps (every pool) (default 30, ≥ 1).</description></item>
+///   <item><term><c>TAMMA_BRAIN_CELL_BLOCKS_PIECE</c></term><description>Desktop pool: the piece of the form <c>blocks.v1</c> that is switched on (default 0: no flow in it starts or goes on; at most what this engine has).</description></item>
 ///   <item><term><c>TAMMA_BRAIN_CELL_PARKED_RUN_HOURS</c></term><description>Every pool: close a run (<c>run_expired</c>, children ended too) when it has waited at a client step this many hours with no update to it or its children (default 24, ≥ 1).</description></item>
 /// </list>
 ///
@@ -103,6 +105,17 @@ public sealed class BrainCellOptions
     /// also free runs that got stuck before claim fencing existed.
     /// </summary>
     public bool ResumeUnclaimed { get; set; }
+
+    /// <summary>
+    /// The piece of the form <c>blocks.v1</c> that is switched on (<c>TAMMA_BRAIN_CELL_BLOCKS_PIECE</c> / <c>BrainCell:BlocksPiece</c>).
+    /// Default 0: every flow in the form needs more, so none is seeded and a start is refused with <c>not_built_yet</c>. Turned down
+    /// again, the runs that began stay as they are until it is turned up, and can be ended.
+    /// </summary>
+    public int BlocksPiece { get; set; }
+    /// <summary>After so long a start in the form <c>blocks.v1</c> gives up. No setting: the pause of a flow that opens rests on it.</summary>
+    internal TimeSpan BlockStartWithin { get; set; } = TimeSpan.FromSeconds(60);
+    /// <summary>The longest freshness window with which the form may be switched on, for the same reason.</summary>
+    internal const int MostSkewSecondsWithBlocks = 30;
 
     /// <summary>Hides the key from accidental <c>ToString()</c> logging.</summary>
     public override string ToString() => $"BrainCellOptions(Enabled={Enabled}, Pool={Pool.ToWire()}, CellId={CellId}, EnableFullV3={EnableFullV3})";
@@ -217,6 +230,13 @@ public sealed class BrainCellOptions
         var rawResumeUnclaimed = Pick("TAMMA_BRAIN_CELL_RESUME_UNCLAIMED", "ResumeUnclaimed");
         if (!string.IsNullOrWhiteSpace(rawResumeUnclaimed))
             options.ResumeUnclaimed = ParseBool(rawResumeUnclaimed, "TAMMA_BRAIN_CELL_RESUME_UNCLAIMED");
+
+        var rawBlocksPiece = Pick("TAMMA_BRAIN_CELL_BLOCKS_PIECE", "BlocksPiece");
+        if (!string.IsNullOrWhiteSpace(rawBlocksPiece))
+            options.BlocksPiece = int.TryParse(rawBlocksPiece, NumberStyles.None, CultureInfo.InvariantCulture, out var piece) && piece <= Blocks.BlockPieces.Built
+                ? piece : throw new InvalidOperationException($"TAMMA_BRAIN_CELL_BLOCKS_PIECE must be a whole number from 0 to {Blocks.BlockPieces.Built}.");
+        if (options.BlocksPiece > 0 && options.MaxSkewSeconds > MostSkewSecondsWithBlocks)
+            throw new InvalidOperationException($"With TAMMA_BRAIN_CELL_BLOCKS_PIECE above 0, TAMMA_BRAIN_CELL_MAX_SKEW_SECONDS must be at most {MostSkewSecondsWithBlocks}.");
 
         return options;
     }
