@@ -30,7 +30,7 @@ internal static class BlockRepair
         switch (asked)
         {
             case ["check"]:
-                var ((runs, versions), open) = await tables.LookAsync(new BlockReads([], Shop: true, AllRuns: true), t => (BlockServer.Damaged(t), BlockServer.NotOver(t).Count), ct).ConfigureAwait(false);
+                var ((runs, versions), open) = await tables.LookAsync(BlockReads.All, t => (BlockServer.Damaged(t), BlockServer.NotOver(t).Count), ct).ConfigureAwait(false);
                 foreach (var id in runs) await say.WriteLineAsync($"run {id}").ConfigureAwait(false);
                 foreach (var k in versions) await say.WriteLineAsync($"flow {k.Flow}@{k.Version}").ConfigureAwait(false);
                 await say.WriteLineAsync($"open runs: {open}; damaged runs: {runs.Count}; damaged versions: {versions.Count}").ConfigureAwait(false);
@@ -39,9 +39,13 @@ internal static class BlockRepair
                 string? json = null;
                 try { json = BrainFlowCatalog.Parse(await File.ReadAllTextAsync(path, ct).ConfigureAwait(false), $"{flow}/{version}.json").BlocksJson; }
                 catch (Exception ex) when (!ct.IsCancellationRequested) { await say.WriteLineAsync($"the flow file can't be read: {ex.GetType().Name}").ConfigureAwait(false); }
-                return await SaidAsync(json is null ? "wrong_flow_file" : await tables.WorkAsync(new BlockReads([], Shop: true, Alone: BlockAlone.Flows), t => BlockServer.RepairMark(t, flow, version, json), ct).ConfigureAwait(false)).ConfigureAwait(false);
+                return await SaidAsync(json is null ? "wrong_flow_file" : await tables.WorkAsync(BlockReads.All with { Alone = BlockAlone.Flows }, t => BlockServer.RepairMark(t, flow, version, json), ct).ConfigureAwait(false)).ConfigureAwait(false);
             case ["write-note", var id] when BlockWords.IsId(id):
-                return await SaidAsync(await tables.WorkAsync(BlockReads.Run(id) with { Alone = BlockAlone.Ends }, t => BlockServer.RepairNote(t, id), ct).ConfigureAwait(false)).ConfigureAwait(false);
+                var person = await tables.LookAsync(BlockReads.Run(id), t => t.Run(id)?.Person, ct).ConfigureAwait(false);
+                string? no;
+                try { no = await tables.WorkAsync(BlockReads.RepairNote(id, person), t => BlockServer.RepairNote(t, id), ct).ConfigureAwait(false); }
+                catch (PersonBusyException) { no = "account_being_deleted"; }
+                return await SaidAsync(no).ConfigureAwait(false);
             default:
                 await say.WriteLineAsync(Usage).ConfigureAwait(false);
                 return 2;

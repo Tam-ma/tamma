@@ -295,12 +295,32 @@ public class PostgresBlockTablesTests
         static bool Id(string x) => Guid.TryParseExact(x, "D", out var g) && g.ToString() == x;
         static bool Hash(string x) => x.Length == 64 && x.All(ch => char.IsAsciiDigit(ch) || ch is >= 'a' and <= 'f');
         static bool Version(string x) => x.Split('.') is { Length: 3 } parts && parts.All(p => p.Length is > 0 and < 10 && p.All(char.IsAsciiDigit) && (p.Length == 1 || p[0] != '0'));
-        return c.Flows.All(f => Version(f.Key.Version) && IsJson(f.Value))
+        return c.Flows.All(f => Version(f.Key.Version) && IsJson(f.Value) && NamesItself(f.Key.Flow, f.Value))
             && c.Marks.All(m => m.Key == new BlockKey(m.Value.Flow, m.Value.Version) && m.Key.Flow != "" && Version(m.Key.Version) && Hash(m.Value.Hash))
             && c.Runs.All(r => r.Run is var x && Id(r.Id) && Id(x.Computer) && x.Person != "" && x.Block != "" && x.Ended != "" && x.Number > 0 && Hash(x.Hash)
                 && new[] { x.Person, x.Flow, x.Version, x.Block, x.Ended }.All(IsText) && new[] { x.Inputs, x.Loops, x.Taken, x.State }.All(IsJson))
             && c.Notes.All(n => Id(n.Key) && n.Value.Person != "" && IsText(n.Value.Person) && Hash(n.Value.Hash))
             && c.Ends.All(e => Id(e.Key) && e.Run == e.Key && e.Person != "" && IsText(e.Person) && Hash(e.Hash));
+    }
+
+    /// <summary>A definition that says of itself which flow it is says the name it stands under. To find that out the database reads every text in it.</summary>
+    private static bool NamesItself(string name, string json)
+    {
+        static bool AllTexts(JsonElement e) => e.ValueKind switch
+        {
+            JsonValueKind.Object => e.EnumerateObject().All(p => !p.Name.Contains('\0') && AllTexts(p.Value)),
+            JsonValueKind.Array => e.EnumerateArray().All(AllTexts),
+            JsonValueKind.String => !e.GetString()!.Contains('\0'),
+            _ => true,
+        };
+        using var read = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 10_000 });
+        try
+        {
+            return AllTexts(read.RootElement)
+                && (read.RootElement.ValueKind != JsonValueKind.Object || !read.RootElement.TryGetProperty("workflow_id", out var said) || said.ValueKind == JsonValueKind.Null || said.ToString() == name);
+        }
+        // Half a character is no text.
+        catch (InvalidOperationException) { return false; }
     }
 
     /// <summary>All that a message was given to see.</summary>
@@ -337,7 +357,7 @@ public class PostgresBlockTablesTests
                         if (code is not null) { refused.Add(store.Name); continue; }
                         var memory = new MemoryBlockTables { Now = store.Contents };
                         var run = store.Contents.Runs.Select(r => r.Id).FirstOrDefault() ?? NewId();
-                        foreach (var reads in new[] { new BlockReads([], Shop: true, AllRuns: true), BlockReads.Flows, BlockReads.FlowsAlone, BlockReads.List("p"), BlockReads.Run(run), new BlockReads([run], Shop: true), new BlockReads([], Person: "q", Alone: BlockAlone.Ends) })
+                        foreach (var reads in new[] { BlockReads.All, BlockReads.Flows, BlockReads.FlowsAlone, BlockReads.List("p"), BlockReads.Run(run), new BlockReads([run], Shop: true), BlockReads.Erase("q") })
                             if (await tables.LookAsync(reads, t => Seen(t), default) != await memory.LookAsync(reads, t => Seen(t), default)) wrong.Add($"{store.Name}: sees something else with {reads}");
                         if (await tables.CountOpenAsync(default) != await memory.CountOpenAsync(default)) wrong.Add($"{store.Name}: counts other open runs");
                         var open = await tables.LookAsync(BlockReads.Open, BlockServer.NotOver, default);
@@ -531,7 +551,7 @@ public class PostgresBlockTablesTests
         async Task<BrainCellResult<BlockRunResponse>> Begins(PostgresBlockTables cell, string run)
         {
             var m = new BlockStartRequest { Caller = BrainCellCatalogFlowTests.Caller(CellPool.Desktop), RunId = run, Computer = Computer, MayBegin = true, Flow = Flow, Inputs = Object("""{"mode":"file_and_link"}""") };
-            return (await cell.WorkAsync(BlockReads.Start(m), t => BlockServer.Start(t, Me, m, new(First, hash, null), 1) is var r ? (r, r.Change) : default, default)).Answer;
+            return (await cell.WorkAsync(BlockReads.Start(m, Me.Person), t => BlockServer.Start(t, Me, m, new(First, hash, null), 1) is var r ? (r, r.Change) : default, default)).Answer;
         }
 
         var other = await Cell().ReadyAsync();
@@ -553,7 +573,7 @@ public class PostgresBlockTablesTests
         await DoAsync("UPDATE {flow_openings} SET since = since - interval '10 minutes'");
         var (late, looked) = (NewId(), 0);
         var message = new BlockStartRequest { Caller = BrainCellCatalogFlowTests.Caller(CellPool.Desktop), RunId = late, Computer = Computer, MayBegin = true, Flow = Flow, Inputs = Object("""{"mode":"file_and_link"}""") };
-        var answer = await _tables.WorkAsync(BlockReads.Start(message), t =>
+        var answer = await _tables.WorkAsync(BlockReads.Start(message, Me.Person), t =>
         {
             if (looked++ == 0) Task.Run(() => Opens(other, 4, false)).GetAwaiter().GetResult();
             return BlockServer.Start(t, Me, message, new(First, hash, null), 1) is var r ? (r, r.Change) : default;
@@ -577,7 +597,7 @@ public class PostgresBlockTablesTests
             var m = new BlockStartRequest { Caller = BrainCellCatalogFlowTests.Caller(CellPool.Desktop), RunId = run, Computer = Computer, MayBegin = true, Flow = Flow, Inputs = Object("""{"mode":"file_and_link"}""") };
             using var soon = new CancellationTokenSource(after);
             var answered = true;
-            try { await _tables.WorkAsync(BlockReads.Start(m), t => BlockServer.Start(t, Me, m, null, 1) is var r ? (r, r.Change) : default, soon.Token); }
+            try { await _tables.WorkAsync(BlockReads.Start(m, Me.Person), t => BlockServer.Start(t, Me, m, null, 1) is var r ? (r, r.Change) : default, soon.Token); }
             catch (Exception) { answered = false; }
             var now = await NowAsync();
             var there = now.Runs.Count(r => r.Id == run);
@@ -637,7 +657,7 @@ public class PostgresBlockTablesTests
             await AtOnce(2, (c, n) => n == 0 ? c.EndAsync(ended) : c.ReportAsync(ended, Report(1, on)));
             Good(await other.WhereAsync(ended)).Ended.Should().Be(BlockFlow.Cancelled);
         }
-        (await _tables.LookAsync(new BlockReads([], Shop: true, AllRuns: true), t => BlockServer.Damaged(t).Runs, default)).Should().BeEmpty();
+        (await _tables.LookAsync(BlockReads.All, t => BlockServer.Damaged(t).Runs, default)).Should().BeEmpty();
     }
 
     [Test]
@@ -654,6 +674,135 @@ public class PostgresBlockTablesTests
             (answer.StatusCode == 200 || answer.Error == "unknown_run").Should().BeTrue();
             var now = await NowAsync();
             (now.Runs.Count, now.Notes.Count, now.Ends.Count).Should().Be((0, 0, 0));
+            await DoAsync("DELETE FROM {erased}");
+        }
+    }
+
+    // ── A person whose account is deleted ───────────────────────────────────
+
+    /// <summary>A start is written and not yet committed when the account is deleted. The deletion waits for it and takes its run too.</summary>
+    [Test]
+    public async Task Deleting_an_account_waits_for_a_start_that_is_being_saved_and_takes_its_run_too()
+    {
+        (await _tables.PublishAsync(Sample)).Should().BeNull();
+        var other = await Cell().ReadyAsync();
+        var (run, waits, go) = (NewId(), new TaskCompletionSource(), new TaskCompletionSource());
+        _tables.BeforeCommit = async () => { waits.TrySetResult(); await go.Task; };
+        var start = Task.Run(() => _tables.StartAsync(run));
+        await waits.Task;
+        var erase = Task.Run(() => other.EraseAsync(Me.Person));
+        await Task.WhenAny(erase, Task.Delay(1000));
+        var early = erase.IsCompleted;
+        go.SetResult();
+        Good(await start).Number.Should().Be(1);
+        (await erase).Should().BeEmpty();
+        early.Should().BeFalse("a start was under way");
+        await NothingOfAnybodyAsync();
+    }
+
+    /// <summary>The other way round: while the deletion is being saved, a start of that person in another cell begins nothing. Everybody else starts as always.</summary>
+    [TestCase(true), TestCase(false)]
+    public async Task While_the_deletion_of_an_account_is_being_saved_only_that_person_starts_nothing(bool hasRuns)
+    {
+        (await _tables.PublishAsync(Sample)).Should().BeNull();
+        if (hasRuns) await _tables.RunAsync(NewId(), 1);
+        var other = await Cell().ReadyAsync();
+        var (waits, go, theirs) = (new TaskCompletionSource(), new TaskCompletionSource(), NewId());
+        _tables.BeforeCommit = async () => { waits.TrySetResult(); await go.Task; };
+        var erase = Task.Run(() => _tables.EraseAsync(Me.Person));
+        await Task.WhenAny(waits.Task, erase);
+        var mine = await StatusAsync(() => other.StartAsync(NewId()));
+        Good(await other.StartAsync(theirs, Other)).Number.Should().Be(1);
+        go.SetResult();
+        (await erase).Should().BeEmpty();
+        mine.Should().Be(503);
+        (await NowAsync()).Runs.Select(r => r.Id).Should().Equal(theirs);
+    }
+
+    /// <summary>A start was signed in before the account was deleted and arrives after it, at the same cell or another one. Nothing of the person is there afterwards.</summary>
+    [TestCase(true), TestCase(false)]
+    public async Task After_a_deletion_the_same_person_starts_nothing_for_an_hour(bool hadRuns)
+    {
+        (await _tables.PublishAsync(Sample)).Should().BeNull();
+        if (hadRuns) await _tables.RunAsync(NewId(), 1);
+        var other = await Cell().ReadyAsync();
+        (await _tables.EraseAsync(Me.Person)).Should().BeEmpty();
+        foreach (var cell in new[] { _tables, other, await Cell().ReadyAsync() })
+        {
+            (await StatusAsync(() => cell.StartAsync(NewId()))).Should().Be(503);
+            await NothingOfAnybodyAsync();
+        }
+
+        // What is kept of it is a hash and the moment, and not longer than it is needed.
+        async Task<List<string>> Kept() => await RowsAsync("SELECT array_to_string(ARRAY(SELECT json_object_keys(row_to_json(e))), ' ') || ' ' || person_hash FROM {erased} e", r => r.GetString(0));
+        (await Kept()).Should().Equal($"person_hash erased_at {BlockStored.Sha256Of(Me.Person)}");
+        await DoAsync("UPDATE {erased} SET erased_at = erased_at - interval '59 minutes'");
+        (await StatusAsync(() => other.StartAsync(NewId()))).Should().Be(503);
+        (await other.EraseAsync(Me.Person)).Should().BeEmpty();
+        await DoAsync("UPDATE {erased} SET erased_at = erased_at - interval '59 minutes'");
+        (await StatusAsync(() => other.StartAsync(NewId()))).Should().Be(503, "it was deleted once more, and the time counts from there");
+        await DoAsync("UPDATE {erased} SET erased_at = erased_at - interval '2 minutes'");
+        Good(await other.StartAsync(NewId(), Other)).Number.Should().Be(1);
+        (await Kept()).Should().BeEmpty("whoever starts takes away what is no longer needed");
+        Good(await other.StartAsync(NewId())).Number.Should().Be(1);
+    }
+
+    /// <summary>Starts and deletions of the same person in four cells at once, many times over: when the last deletion is through, nothing is there.</summary>
+    [Test]
+    public async Task Starts_and_deletions_at_once_end_with_nothing_stored()
+    {
+        (await _tables.PublishAsync(Sample)).Should().BeNull();
+        var cells = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Cell().ReadyAsync()));
+        for (var round = 0; round < 10; round++)
+        {
+            await Task.WhenAll(Enumerable.Range(0, 12).Select(n => Task.Run(async () =>
+            {
+                if (n % 6 == 5) (await cells[n % 4].EraseAsync(Me.Person)).Should().BeEmpty();
+                else await StatusAsync(() => cells[n % 4].StartAsync(NewId()));
+            })));
+            await NothingOfAnybodyAsync();
+            await DoAsync("DELETE FROM {erased}");
+        }
+    }
+
+    private async Task NothingOfAnybodyAsync()
+    {
+        var now = await NowAsync();
+        (now.Runs.Count, now.Notes.Count, now.Ends.Count).Should().Be((0, 0, 0));
+    }
+
+    // ── What belongs to one flow ────────────────────────────────────────────
+
+    /// <summary>A moment that no cell can have written, in the row of one flow. That flow gets no new run where nobody can tell how long it has been open; every other flow starts, and the list is there.</summary>
+    [TestCase("infinity", false), TestCase("-infinity", false), TestCase("294276-12-31 23:59:59+00", false), TestCase("4713-01-01 00:00:00+00 BC", true), TestCase("0001-01-01 00:00:00+00", true)]
+    public async Task A_damaged_moment_in_the_row_of_one_flow_stops_no_other_flow(string moment, bool starts)
+    {
+        const string second = "other-flow";
+        (await _tables.PublishAsync(Sample)).Should().BeNull();
+        (await _tables.PublishAsync(BlockContract.Text("other-flow.json"), "1.0.0", second)).Should().BeNull();
+        await _tables.WorkAsync(BlockReads.FlowsAlone, t => (true, BlockServer.Open(t, 1, [(Flow, true), (second, true)])), default);
+        await DoAsync("UPDATE {flow_openings} SET since = since - interval '10 minutes'; ALTER TABLE {flow_openings} DROP CONSTRAINT tamma_brain_block_flow_openings_since_check");
+        await DoAsync($"UPDATE {{flow_openings}} SET since = '{moment}' WHERE flow = '{second}'");
+        var marks = (await NowAsync()).Marks;
+        BlockPublished Said(string flow) => marks.Values.Single(m => m.Flow == flow) is var m ? new(m.Version, m.Hash, null) : null!;
+
+        (await StatusAsync(() => _tables.StartAsync(NewId(), said: Said(Flow)))).Should().Be(200);
+        (await StatusAsync(() => _tables.StartAsync(NewId(), flow: second, inputs: [], said: Said(second)))).Should().Be(starts ? 200 : 503);
+        var (flows, _) = await _tables.LookAsync(BlockReads.Flows, t => BlockServer.Catalog(t, Said, [], 1), default);
+        flows.ToDictionary(f => f.Flow, f => f.Available).Should().BeEquivalentTo(new Dictionary<string, bool> { [Flow] = true, [second] = starts });
+    }
+
+    /// <summary>Prints how long one start takes with as many versions as may be stored, of two flows and of many, for whoever compares two runs on GitHub.</summary>
+    [TestCase(2), TestCase(512)]
+    public async Task One_start_with_as_many_versions_as_there_may_be(int flows)
+    {
+        (await LayAsync(BlockSends.Many(BlockServer.MostVersions, flows), _schema)).Should().BeNull();
+        foreach (var table in PostgresBlockTables.Tables) await RunAsync($"ANALYZE \"{_schema}\".{table}");
+        foreach (var time in new[] { "first in this cell", "second", "third", "fourth" })
+        {
+            var watch = Stopwatch.StartNew();
+            Good(await _tables.StartAsync(NewId())).Number.Should().Be(1);
+            TestContext.Out.WriteLine($"{BlockServer.MostVersions} versions of {flows} flows | start, {time} | {watch.Elapsed.TotalMilliseconds:F1} ms");
         }
     }
 
@@ -711,7 +860,7 @@ public class PostgresBlockTablesTests
             if (hit) touched++;
             await DoAsync($"DROP TRIGGER breaks ON {name}");
         }
-        touched.Should().Be(op is Op.PutBack or Op.EndOfDamaged ? 1 : 2);
+        touched.Should().Be(op switch { Op.PutBack or Op.EndOfDamaged => 1, Op.Erase => 3, _ => 2 });
 
         _tables.BeforeCommit = () => throw new IOException("stopped");
         await BreaksAsync(_tables, "before the end");
@@ -816,6 +965,37 @@ public class PostgresBlockTablesTests
         }
     }
 
+    /// <summary>A cell in which the form is switched off makes no tables. It looks each time, and says whether its role could make them.</summary>
+    [Test]
+    public async Task A_cell_with_the_form_switched_off_only_looks()
+    {
+        var (role, word, empty) = ($"blocks_{Guid.NewGuid():N}"[..20], Guid.NewGuid().ToString("N"), NewSchema());
+        var conn = new NpgsqlConnectionStringBuilder(_conn) { Username = role, Password = word, Pooling = false }.ConnectionString;
+        await RunAsync($"CREATE ROLE {role} LOGIN PASSWORD '{word}'; CREATE SCHEMA \"{empty}\"; GRANT USAGE ON SCHEMA \"{empty}\" TO {role}");
+        try
+        {
+            var cell = new PostgresBlockTables(conn, NullLogger.Instance, empty, makes: false);
+            foreach (var may in new[] { false, true })
+            {
+                if (may) await RunAsync($"GRANT CREATE ON SCHEMA \"{empty}\" TO {role}");
+                await cell.EnsureAsync(default);
+                (await cell.LookOnlyAsync(default), cell.State, cell.Seen).Should().Be((may, BlockTablesState.Absent, false));
+            }
+            (await RowsAsync($"SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = relnamespace WHERE nspname = '{empty}'", r => r.GetInt64(0))).Should().Equal(0);
+            // Another cell makes them.
+            var other = Cell(empty, conn);
+            await other.EnsureAsync(default);
+            await cell.EnsureAsync(default);
+            (other.State, cell.State, cell.Seen).Should().Be((BlockTablesState.Ready, BlockTablesState.Ready, true));
+            var nowhere = new PostgresBlockTables(new NpgsqlConnectionStringBuilder(_conn) { Port = 1, Timeout = 2 }.ConnectionString, NullLogger.Instance, empty, makes: false);
+            (await nowhere.LookOnlyAsync(default), nowhere.State, nowhere.Seen).Should().Be((null, BlockTablesState.Unclear, false));
+        }
+        finally
+        {
+            await RunAsync($"DROP SCHEMA \"{empty}\" CASCADE; DROP OWNED BY {role}; DROP ROLE {role}");
+        }
+    }
+
     [Test]
     public async Task With_a_part_of_the_tables_nothing_is_made_and_nothing_is_said()
     {
@@ -862,6 +1042,16 @@ public class PostgresBlockTablesTests
             (await Asked("check")).Should().Be((1, $"flow {Flow}@{First}\nopen runs: 1; damaged runs: 0; damaged versions: 1"));
             (await Asked("write-mark", Flow, First, file)).Should().Be((0, "written"));
             BlockStoresTests.Pack.Kept(await NowAsync()).Should().Be(BlockStoresTests.Pack.Kept(whole));
+
+            // Withdrawn in one place is withdrawn, and then it stands in both.
+            var (key, mark) = whole.Marks.Single();
+            var off = whole with { Marks = whole.Marks.SetItem(key, mark with { Withdrawn = true }), Withdrawn = [key] };
+            foreach (var half in new[] { off with { Withdrawn = [] }, off with { Marks = whole.Marks } })
+            {
+                (await LayAsync(half, _schema)).Should().BeNull();
+                (await Asked("write-mark", Flow, First, file)).Should().Be((0, "written"));
+                BlockStoresTests.Pack.Kept(await NowAsync()).Should().Be(BlockStoresTests.Pack.Kept(off));
+            }
 
             (await LayAsync(whole with { Notes = whole.Notes.Clear() }, _schema)).Should().BeNull();
             Good(await _tables.EndAsync(run)).Ended.Should().Be(BlockFlow.Cancelled);

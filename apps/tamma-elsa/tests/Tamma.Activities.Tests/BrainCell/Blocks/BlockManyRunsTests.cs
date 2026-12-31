@@ -22,7 +22,9 @@ public class BlockManyRunsTests
         public BlockTablesState State => BlockTablesState.Ready;
         public (int Whole, TimeSpan In) Read { get => (_rows.Whole, _rows.Time.Elapsed); }
         public void Reset() { _rows.Whole = 0; _rows.Time.Reset(); }
+        public bool Seen => true;
         public Task EnsureAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task<bool?> LookOnlyAsync(CancellationToken ct) => Task.FromResult<bool?>(true);
         public async Task<T> WorkAsync<T>(BlockReads what, Func<BlockStore, (T Answer, BlockChange? Change)> decide, CancellationToken ct)
             => decide(await BlockLoad.ReadAsync(_rows, what, _settled, ct)).Answer;
     }
@@ -50,12 +52,14 @@ public class BlockManyRunsTests
         });
         public Task<IReadOnlyList<(string Id, BlockNoteRow Note)>> NotesAsync(IReadOnlyCollection<string> ids, CancellationToken ct) => In(() => Task.FromResult<IReadOnlyList<(string, BlockNoteRow)>>(ids.Where(c.Notes.ContainsKey).Select(i => (i, c.Notes[i])).ToList()));
         public Task<IReadOnlyList<BlockEndRow>> EndsAsync(CancellationToken ct) => In(() => _all.EndsAsync(ct));
-        public Task<IReadOnlyCollection<string>> RunsAgainstMarksAsync(CancellationToken ct) => In(() => _all.RunsAgainstMarksAsync(ct));
-        public Task<IReadOnlyList<(BlockKey Key, string Digest)>> DefinitionsAsync(IReadOnlyCollection<BlockKey>? keys, CancellationToken ct) => In(() => _all.DefinitionsAsync(keys, ct));
+        public Task<IReadOnlyCollection<string>> RunsAgainstMarksAsync(string? flow, CancellationToken ct) => In(() => _all.RunsAgainstMarksAsync(flow, ct));
+        public Task<IReadOnlyList<(BlockKey Key, string Digest)>> DefinitionsOfAsync(string? flow, CancellationToken ct) => In(() => _all.DefinitionsOfAsync(flow, ct));
+        public Task<IReadOnlyList<(BlockKey Key, string Digest)>> DefinitionsAsync(IReadOnlyCollection<BlockKey> keys, CancellationToken ct) => In(() => _all.DefinitionsAsync(keys, ct));
         public Task<IReadOnlyList<(BlockKey Key, string Json)>> TextsAsync(IReadOnlyCollection<BlockKey> keys, CancellationToken ct) => In(() => _all.TextsAsync(keys, ct));
-        public Task<IReadOnlyList<(BlockKey Key, BlockMarkRow Mark)>> MarksAsync(CancellationToken ct) => In(() => _all.MarksAsync(ct));
-        public Task<IReadOnlyList<BlockKey>> WithdrawnAsync(CancellationToken ct) => In(() => _all.WithdrawnAsync(ct));
-        public Task<IReadOnlyList<(string Flow, BlockOpening Opening)>> OpeningsAsync(CancellationToken ct) => In(() => _all.OpeningsAsync(ct));
+        public Task<IReadOnlyList<(BlockKey Key, BlockMarkRow Mark)>> MarksAsync(string? flow, CancellationToken ct) => In(() => _all.MarksAsync(flow, ct));
+        public Task<IReadOnlyList<BlockKey>> WithdrawnAsync(string? flow, CancellationToken ct) => In(() => _all.WithdrawnAsync(flow, ct));
+        public Task<IReadOnlyList<(string Flow, BlockOpening Opening)>> OpeningsAsync(string? flow, CancellationToken ct) => In(() => _all.OpeningsAsync(flow, ct));
+        public Task<bool> JustErasedAsync(string person, CancellationToken ct) => In(() => _all.JustErasedAsync(person, ct));
     }
 
     private static Task<(List<OpenBlockRun> Runs, bool More)?> ListAsync(IBlockTables tables, string person = "me") => tables.LookAsync(BlockReads.List(person), t => BlockServer.Active(t, person, Computer), default);
@@ -206,6 +210,42 @@ public class BlockManyRunsTests
         (await ListedAsync(tables)).Should().Be("");
         tables.Now = whole with { Runs = whole.Runs.RemoveAll(r => r.Id == Second), Notes = whole.Notes.Remove(Second) };
         (await ListedAsync(tables)).Should().Be(Run);
+    }
+
+    /// <summary>However many versions are stored: a start reads what belongs to its own flow, and only that is judged.</summary>
+    [TestCase(2), TestCase(512)]
+    public async Task A_start_reads_only_what_belongs_to_its_flow(int flows)
+    {
+        var all = BlockSends.Many(BlockServer.MostVersions, flows);
+        var tables = new Counted(all);
+        var seen = await tables.SeenByStartAsync(t => (Flows: t.Flows.Keys.ToList(), Marks: t.Marks.Keys.ToList(), Withdrawn: t.Withdrawn.ToList()));
+        foreach (var (what, there) in new[] { (seen.Flows, all.Flows.Keys), (seen.Marks, all.Marks.Keys), (seen.Withdrawn, all.Withdrawn) })
+            what.Should().BeEquivalentTo(there.Where(k => k.Flow == Flow));
+        Good(await tables.StartAsync(NewId())).Number.Should().Be(1);
+    }
+
+    /// <summary>What contradicts a flow is still found, wherever it lies; what contradicts another one stops nobody else.</summary>
+    [Test]
+    public async Task A_start_sees_whatever_contradicts_its_flow_and_nothing_else()
+    {
+        var tables = new MemoryBlockTables();
+        (await tables.PublishAsync(Sample)).Should().BeNull();
+        (await tables.PublishAsync(BlockContract.Text("other-flow.json"), "1.0.0", "other-flow")).Should().BeNull();
+        await tables.RunAsync(Run, 1);
+        var whole = tables.Now;
+        var (mine, theirs) = (new BlockKey(Flow, First), new BlockKey("other-flow", "1.0.0"));
+        var run = whole.Runs[0].Run with { Hash = new string('0', 64) };
+        foreach (var (starts, on) in new (bool, BlockContents)[]
+        {
+            (true, whole), (false, whole with { Marks = whole.Marks.Remove(mine) }), (false, whole with { Withdrawn = [mine] }), (false, whole with { Withdrawn = [new(Flow, "9.0.0")] }),
+            (false, whole with { Flows = whole.Flows.Add(new("other-flow", "2.0.0"), Sample) }), (false, whole with { Marks = whole.Marks.Add(new("other-flow", "2.0.0"), whole.Marks[mine]) }),
+            (false, whole with { Runs = [(Run, run)], Notes = whole.Notes.SetItem(Run, BlockStored.NoteOf(Run, run)!) }),
+            (true, whole with { Marks = whole.Marks.Remove(theirs) }), (true, whole with { Withdrawn = [theirs] }), (true, whole with { Flows = whole.Flows.SetItem(theirs, "{}") }),
+        })
+        {
+            tables.Now = on;
+            (await tables.StartAsync(NewId())).StatusCode.Should().Be(starts ? 200 : 500);
+        }
     }
 
     /// <summary>Not a test but a table of times: what one question costs with many ended runs. The time of the database isn't in it.</summary>

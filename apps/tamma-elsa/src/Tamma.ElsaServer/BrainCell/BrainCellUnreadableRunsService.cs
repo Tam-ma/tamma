@@ -45,7 +45,7 @@ public sealed class BrainCellUnreadableRunsService(
             i => { if (i.WorkflowState is null) throw new InvalidOperationException("no state"); }, ct).ConfigureAwait(false);
         if (scope.ServiceProvider.GetService<IBlockTables>() is { State: BlockTablesState.Ready } tables)
         {
-            var damaged = await tables.LookAsync(new BlockReads([], Shop: true, AllRuns: true), t => BlockServer.Damaged(t).Runs, ct).ConfigureAwait(false);
+            var damaged = await tables.LookAsync(BlockReads.All, t => BlockServer.Damaged(t).Runs, ct).ConfigureAwait(false);
             foreach (var id in damaged) logger.LogError("Brain cell cannot read run {RunId}; its person can still end it.", id);
             unreadable += damaged.Count;
         }

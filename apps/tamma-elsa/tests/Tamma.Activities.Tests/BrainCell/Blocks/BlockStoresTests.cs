@@ -187,7 +187,7 @@ public class BlockStoresTests
             {
                 "start" => BlockServer.Start(t, asker, start, null, 1), "where" => BlockServer.Where(t, asker, run, 1), "end" => BlockServer.End(t, asker, run), _ => BlockServer.Report(t, asker, run, report, 1),
             };
-            var reads = what switch { "start" => BlockReads.Start(start), "where" or "end" => BlockReads.Run(run), _ => BlockReads.Report(run, report) };
+            var reads = what switch { "start" => BlockReads.Start(start, asker.Person), "where" or "end" => BlockReads.Run(run), _ => BlockReads.Report(run, report) };
             var answer = (await tables.WorkAsync(reads, t => Of(t) is var reply ? (reply, reply.Change) : default, default)).Answer;
             if (answer.Value is null && (tables as MemoryBlockTables)?.Now != before) return "refused and changed something";
             return BlockJson.Said(Said(answer));

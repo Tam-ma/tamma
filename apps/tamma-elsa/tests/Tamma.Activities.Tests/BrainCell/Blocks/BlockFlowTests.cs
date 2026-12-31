@@ -41,7 +41,7 @@ public class BlockFlowTests
         return (reply.Answer, tables.Now);
     }
 
-    private static Task<(BrainCellResult<BlockRunResponse> Answer, BlockContents After)> StartAsync(BlockContents on, BlockStartRequest m, int have = 1) => SendAsync(on, BlockReads.Start(m), t => BlockServer.Start(t, Me, m, null, have));
+    private static Task<(BrainCellResult<BlockRunResponse> Answer, BlockContents After)> StartAsync(BlockContents on, BlockStartRequest m, int have = 1) => SendAsync(on, BlockReads.Start(m, Me.Person), t => BlockServer.Start(t, Me, m, null, have));
     private static Task<(BrainCellResult<BlockRunResponse> Answer, BlockContents After)> ReportAsync(BlockContents on, BlockReport m, int have = 1, string run = RunId) => SendAsync(on, BlockReads.Report(run, m), t => BlockServer.Report(t, Me, run, m, have));
     private static Task<(BrainCellResult<BlockRunResponse> Answer, BlockContents After)> WhereAsync(BlockContents on, string run = RunId) => SendAsync(on, BlockReads.Run(run), t => BlockServer.Where(t, Me, run, 1));
     private static Task<(BrainCellResult<BlockRunResponse> Answer, BlockContents After)> EndAsync(BlockContents on, string run = RunId) => SendAsync(on, BlockReads.Run(run), t => BlockServer.End(t, Me, run));

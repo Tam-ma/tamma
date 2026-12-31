@@ -15,7 +15,7 @@ internal sealed partial class PostgresBlockTables : IBlockTables
     public const string DefaultSchema = "Elsa";
     public const string Prefix = "tamma_brain_block_";
     /// <summary>For a backup and for whoever counts: all the tables there are.</summary>
-    public static readonly IReadOnlyList<string> Tables = [Prefix + "runs", Prefix + "run_notes", Prefix + "run_ends", Prefix + "flows", Prefix + "flow_marks", Prefix + "flow_withdrawn", Prefix + "flow_openings"];
+    public static readonly IReadOnlyList<string> Tables = [Prefix + "runs", Prefix + "run_notes", Prefix + "run_ends", Prefix + "flows", Prefix + "flow_marks", Prefix + "flow_withdrawn", Prefix + "flow_openings", Prefix + "erased"];
     /// <summary>
     /// For a look from outside: the runs whose record has no end. A damaged run that says it has ended isn't among them although its person
     /// still has it in the list, because that shows only when its reports are played. <see cref="BlockTablesLook.CountOpenAsync"/> has it.
@@ -25,21 +25,25 @@ internal sealed partial class PostgresBlockTables : IBlockTables
 
     private readonly string _connectionString;
     private readonly string _schema;
-    private readonly string _runs, _notes, _ends, _flows, _marks, _withdrawn, _openings, _open;
+    private readonly string _runs, _notes, _ends, _flows, _marks, _withdrawn, _openings, _erased, _open;
+    private readonly bool _makes;
     private readonly ILogger _logger;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly BlockSettled _settled = new();
     private volatile int _state;
+    private volatile bool _seen;
 
-    public PostgresBlockTables(string connectionString, ILogger logger, string schema = DefaultSchema)
+    /// <param name="makes">Whether <see cref="EnsureAsync"/> may make the tables. A cell in which the form is switched off only looks.</param>
+    public PostgresBlockTables(string connectionString, ILogger logger, string schema = DefaultSchema, bool makes = true)
     {
         if (!SafeName().IsMatch(schema)) throw new ArgumentException("no name of a schema", nameof(schema));
-        (_connectionString, _logger, _schema) = (connectionString, logger, schema);
+        (_connectionString, _logger, _schema, _makes) = (connectionString, logger, schema, makes);
         string In(string name) => $"\"{schema}\".{name}";
-        (_runs, _notes, _ends, _flows, _marks, _withdrawn, _openings, _open) = (In(Tables[0]), In(Tables[1]), In(Tables[2]), In(Tables[3]), In(Tables[4]), In(Tables[5]), In(Tables[6]), In(OpenRuns));
+        (_runs, _notes, _ends, _flows, _marks, _withdrawn, _openings, _erased, _open) = (In(Tables[0]), In(Tables[1]), In(Tables[2]), In(Tables[3]), In(Tables[4]), In(Tables[5]), In(Tables[6]), In(Tables[7]), In(OpenRuns));
     }
 
     public BlockTablesState State { get => (BlockTablesState)_state; private set => _state = (int)value; }
+    public bool Seen => _seen;
 
     // ── Making them ─────────────────────────────────────────────────────
 
@@ -50,12 +54,12 @@ internal sealed partial class PostgresBlockTables : IBlockTables
         try
         {
             if (State == BlockTablesState.Ready) return;
-            State = await LookOrMakeAsync(ct).ConfigureAwait(false);
-            if (State == BlockTablesState.Unclear) _logger.LogError("Brain cell: some of the tables for runs in blocks are there and not all of them can be used; no such run starts or goes on");
+            State = _makes ? await LookOrMakeAsync(ct).ConfigureAwait(false) : (await LookAgainAsync(ct).ConfigureAwait(false)).State;
+            if (State == BlockTablesState.Unclear && _seen) _logger.LogError("Brain cell: the tables for runs in blocks are there and can't be used now, or not all of them; no such run starts or goes on");
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            State = await LookAgainAsync(ct).ConfigureAwait(false);
+            State = (await LookAgainAsync(ct).ConfigureAwait(false)).State;
             _logger.LogError("Brain cell could not make the tables for runs in blocks: {Kind} {Code}; they are {State}", ex.GetType().Name, (ex as PostgresException)?.SqlState ?? "", State);
         }
         finally
@@ -64,19 +68,30 @@ internal sealed partial class PostgresBlockTables : IBlockTables
         }
     }
 
-    /// <summary>Only looks whether they are there, for a tool that makes nothing.</summary>
-    public async Task LookOnlyAsync(CancellationToken ct) => State = await LookAgainAsync(ct).ConfigureAwait(false);
+    public async Task<bool?> LookOnlyAsync(CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            (State, var mayMake) = await LookAgainAsync(ct).ConfigureAwait(false);
+            return mayMake;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
 
     private async Task<BlockTablesState> LookOrMakeAsync(CancellationToken ct)
     {
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         // First a look, so a role that may not make tables is fine with those that are there.
-        if (await StateInAsync(conn, ct).ConfigureAwait(false) is var there and not BlockTablesState.Absent) return there;
+        if ((await StateInAsync(conn, ct).ConfigureAwait(false)).State is var there and not BlockTablesState.Absent) return there;
         await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
         await RunAsync(conn, "SELECT pg_advisory_xact_lock(@k)", ct, ("k", PostgresAdvisoryDistributedLockProvider.ComputeAdvisoryKey($"tamma:brain-cell:block-tables:{_schema}"))).ConfigureAwait(false);
         // Another cell may have made them while this one waited.
-        if (await StateInAsync(conn, ct).ConfigureAwait(false) is var meanwhile and not BlockTablesState.Absent) return meanwhile;
+        if ((await StateInAsync(conn, ct).ConfigureAwait(false)).State is var meanwhile and not BlockTablesState.Absent) return meanwhile;
         await using (var schema = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = @s)", conn))
         {
             schema.Parameters.AddWithValue("s", _schema);
@@ -84,10 +99,11 @@ internal sealed partial class PostgresBlockTables : IBlockTables
         }
         await RunAsync(conn, Definition, ct).ConfigureAwait(false);
         await tx.CommitAsync(ct).ConfigureAwait(false);
+        _seen = true;
         return BlockTablesState.Ready;
     }
 
-    private async Task<BlockTablesState> LookAgainAsync(CancellationToken ct)
+    private async Task<(BlockTablesState State, bool? MayMake)> LookAgainAsync(CancellationToken ct)
     {
         try
         {
@@ -97,15 +113,16 @@ internal sealed partial class PostgresBlockTables : IBlockTables
         }
         catch (Exception) when (!ct.IsCancellationRequested)
         {
-            return BlockTablesState.Unclear;
+            return (BlockTablesState.Unclear, null);
         }
     }
 
-    private async Task<BlockTablesState> StateInAsync(NpgsqlConnection conn, CancellationToken ct)
+    private async Task<(BlockTablesState State, bool? MayMake)> StateInAsync(NpgsqlConnection conn, CancellationToken ct)
     {
         await using var look = new NpgsqlCommand("""
             SELECT count(t), count(*) FILTER (WHERE t IS NOT NULL AND has_table_privilege(t, 'SELECT')
-                AND (n = @open OR has_table_privilege(t, 'INSERT') AND has_table_privilege(t, 'UPDATE') AND has_table_privilege(t, 'DELETE'))), count(*)
+                AND (n = @open OR has_table_privilege(t, 'INSERT') AND has_table_privilege(t, 'UPDATE') AND has_table_privilege(t, 'DELETE'))), count(*),
+                COALESCE((SELECT has_schema_privilege(oid, 'CREATE') AND has_schema_privilege(oid, 'USAGE') FROM pg_namespace WHERE nspname = @schema), has_database_privilege(current_database(), 'CREATE'))
             FROM (SELECT n, to_regclass(format('%I.%I', @schema, n))::oid AS t FROM unnest(@names) AS n) AS x
             """, conn);
         look.Parameters.AddWithValue("schema", _schema);
@@ -114,7 +131,8 @@ internal sealed partial class PostgresBlockTables : IBlockTables
         await using var row = await look.ExecuteReaderAsync(ct).ConfigureAwait(false);
         await row.ReadAsync(ct).ConfigureAwait(false);
         var (there, usable, all) = (row.GetInt64(0), row.GetInt64(1), row.GetInt64(2));
-        return there == 0 ? BlockTablesState.Absent : usable == all ? BlockTablesState.Ready : BlockTablesState.Unclear;
+        if (there > 0) _seen = true;
+        return (there == 0 ? BlockTablesState.Absent : usable == all ? BlockTablesState.Ready : BlockTablesState.Unclear, row.GetBoolean(3));
     }
 
     private const string IsVersion = "'^(0|[1-9][0-9]{0,8})([.](0|[1-9][0-9]{0,8})){2}$'";
@@ -123,6 +141,7 @@ internal sealed partial class PostgresBlockTables : IBlockTables
     /// <summary>
     /// What stands as JSON is kept as <c>json</c>, so the text stays as it was written. A run and its note, a definition and its mark, and the
     /// two places of a withdrawal need each other at the end of every transaction. No key follows another one's change, because none changes.
+    /// A definition stands under the name of its own flow, so whoever asks for one flow finds all that names it by the key.
     /// </summary>
     private string Definition => $$"""
         CREATE TABLE {{_marks}} (
@@ -131,6 +150,7 @@ internal sealed partial class PostgresBlockTables : IBlockTables
             PRIMARY KEY (name, version), UNIQUE (name, version, hash), CHECK (name <> ''), CHECK (flow = name AND flow_version = version));
         CREATE TABLE {{_flows}} (
             name text NOT NULL, version text NOT NULL CHECK (version ~ {{IsVersion}}), definition json NOT NULL, PRIMARY KEY (name, version),
+            CONSTRAINT tamma_brain_block_flow_names_itself CHECK (definition ->> 'workflow_id' = name),
             CONSTRAINT tamma_brain_block_flow_has_mark FOREIGN KEY (name, version) REFERENCES {{_marks}} (name, version) DEFERRABLE INITIALLY DEFERRED);
         ALTER TABLE {{_marks}} ADD CONSTRAINT tamma_brain_block_mark_has_flow FOREIGN KEY (name, version) REFERENCES {{_flows}} (name, version) DEFERRABLE INITIALLY DEFERRED;
         CREATE TABLE {{_withdrawn}} (
@@ -138,6 +158,7 @@ internal sealed partial class PostgresBlockTables : IBlockTables
             CONSTRAINT tamma_brain_block_withdrawn_has_mark FOREIGN KEY (name, version) REFERENCES {{_marks}} (name, version) DEFERRABLE INITIALLY DEFERRED);
         CREATE TABLE {{_openings}} (
             flow text PRIMARY KEY CHECK (flow <> ''), open boolean NOT NULL, since timestamptz NOT NULL CHECK (isfinite(since)), index_seq bigint NOT NULL CHECK (index_seq >= 0));
+        CREATE TABLE {{_erased}} (person_hash text PRIMARY KEY CHECK (person_hash ~ {{IsHash}}), erased_at timestamptz NOT NULL CHECK (isfinite(erased_at)));
         CREATE TABLE {{_runs}} (
             run_id uuid PRIMARY KEY, person text NOT NULL CHECK (person <> ''), computer uuid NOT NULL,
             flow text NOT NULL, version text NOT NULL, hash text NOT NULL CHECK (hash ~ {{IsHash}}),
@@ -175,6 +196,7 @@ internal sealed partial class PostgresBlockTables : IBlockTables
         CREATE TRIGGER tamma_brain_block_key_stays BEFORE UPDATE ON {{_marks}} FOR EACH ROW WHEN ((OLD.name, OLD.version) IS DISTINCT FROM (NEW.name, NEW.version)) EXECUTE FUNCTION "{{_schema}}".tamma_brain_block_key_stays();
         CREATE TRIGGER tamma_brain_block_key_stays BEFORE UPDATE ON {{_withdrawn}} FOR EACH ROW WHEN ((OLD.name, OLD.version) IS DISTINCT FROM (NEW.name, NEW.version)) EXECUTE FUNCTION "{{_schema}}".tamma_brain_block_key_stays();
         CREATE TRIGGER tamma_brain_block_key_stays BEFORE UPDATE ON {{_openings}} FOR EACH ROW WHEN (OLD.flow IS DISTINCT FROM NEW.flow) EXECUTE FUNCTION "{{_schema}}".tamma_brain_block_key_stays();
+        CREATE TRIGGER tamma_brain_block_key_stays BEFORE UPDATE ON {{_erased}} FOR EACH ROW WHEN (OLD.person_hash IS DISTINCT FROM NEW.person_hash) EXECUTE FUNCTION "{{_schema}}".tamma_brain_block_key_stays();
 
         CREATE FUNCTION "{{_schema}}".tamma_brain_block_withdrawal_agrees() RETURNS trigger LANGUAGE plpgsql AS $f$
         DECLARE k record;
@@ -216,6 +238,68 @@ internal sealed partial class PostgresBlockTables : IBlockTables
     {
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
+        if (what.Holds is not { } person) return await InOneAsync(conn, what, decide, ct).ConfigureAwait(false);
+        // Before the transaction, because its first question of any kind fixes the moment it sees, also one for a lock.
+        var key = PostgresAdvisoryDistributedLockProvider.ComputeAdvisoryKey($"tamma:brain-cell:block-person:{_schema}:{person}");
+        try
+        {
+            if (!what.Erases)
+            {
+                // Also not free while a deletion waits, so starts can't hold one up for ever.
+                await using var hold = new NpgsqlCommand("SELECT pg_try_advisory_lock_shared(@k)", conn) { Parameters = { Parameter("k", key) } };
+                if (await hold.ExecuteScalarAsync(ct).ConfigureAwait(false) is not true) throw new PersonBusyException();
+            }
+            else
+            {
+                await RunAsync(conn, "SELECT set_config('lock_timeout', @t, false)", ct, ("t", $"{(int)EraseWaits.TotalMilliseconds}")).ConfigureAwait(false);
+                await RunAsync(conn, "SELECT pg_advisory_lock(@k)", ct, ("k", key)).ConfigureAwait(false);
+                await RunAsync(conn, "RESET lock_timeout", ct).ConfigureAwait(false);
+            }
+            var answer = await InOneAsync(conn, what, decide, ct).ConfigureAwait(false);
+            await TidyAsync(conn).ConfigureAwait(false);
+            return answer;
+        }
+        finally
+        {
+            await LetGoAsync(conn, what.Erases).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>How long a deletion waits for the starts of this person that are under way. Whoever asks for it asks again after a while.</summary>
+    internal TimeSpan EraseWaits { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>The session holds nothing else. If that can't be done, no connection is used again: a session that goes on would keep the person.</summary>
+    private static async Task LetGoAsync(NpgsqlConnection conn, bool erases)
+    {
+        try
+        {
+            if (conn.State == ConnectionState.Open) await RunAsync(conn, erases ? "RESET lock_timeout; SELECT pg_advisory_unlock_all()" : "SELECT pg_advisory_unlock_all()", CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            NpgsqlConnection.ClearPool(conn);
+        }
+    }
+
+    /// <summary>
+    /// Takes away the deleted accounts that are no longer needed. After the operation and by itself, passing over those that somebody else is
+    /// at, so no start waits for another one or fails because of it. What stays is taken by the next one.
+    /// </summary>
+    private async Task TidyAsync(NpgsqlConnection conn)
+    {
+        try
+        {
+            await RunAsync(conn, $"DELETE FROM {_erased} WHERE person_hash IN (SELECT person_hash FROM {_erased} WHERE erased_at <= clock_timestamp() - @f FOR UPDATE SKIP LOCKED)",
+                CancellationToken.None, ("f", BlockErased.For)).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("Brain cell could not take away old deleted accounts in blocks: {Kind}", ex.GetType().Name);
+        }
+    }
+
+    private async Task<T> InOneAsync<T>(NpgsqlConnection conn, BlockReads what, Func<BlockStore, (T Answer, BlockChange? Change)> decide, CancellationToken ct)
+    {
         await using var tx = await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct).ConfigureAwait(false);
         // Before the first look, which fixes the moment this operation sees.
         if (what.Alone != BlockAlone.Nothing) await RunAsync(conn, $"LOCK TABLE {(what.Alone == BlockAlone.Flows ? _marks : _ends)} IN SHARE ROW EXCLUSIVE MODE", ct).ConfigureAwait(false);
@@ -249,10 +333,13 @@ internal sealed partial class PostgresBlockTables : IBlockTables
             Add($"INSERT INTO {_withdrawn} (name, version) VALUES (@n, @v) ON CONFLICT DO NOTHING", ("n", off.Flow), ("v", off.Version));
         }
         if (change.Repaired is var (at, right))
+        {
             Add($"""
                 INSERT INTO {_marks} (name, version, flow, flow_version, hash, withdrawn) VALUES (@n, @v, @f, @fv, @h, @w)
                 ON CONFLICT (name, version) DO UPDATE SET flow = EXCLUDED.flow, flow_version = EXCLUDED.flow_version, hash = EXCLUDED.hash, withdrawn = EXCLUDED.withdrawn
                 """, ("n", at.Flow), ("v", at.Version), ("f", right.Flow), ("fv", right.Version), ("h", right.Hash), ("w", right.Withdrawn));
+            if (right.Withdrawn) Add($"INSERT INTO {_withdrawn} (name, version) VALUES (@n, @v) ON CONFLICT DO NOTHING", ("n", at.Flow), ("v", at.Version));
+        }
         // The moment is the database's own. It moves only when the flow begins or ceases to be startable.
         foreach (var (flow, open, seq, now) in change.Openings)
             Add(now ? $"""
@@ -293,6 +380,8 @@ internal sealed partial class PostgresBlockTables : IBlockTables
         }
         foreach (var gone in change.RemovedEnds)
             Add($"DELETE FROM {_ends} WHERE run_key = @k::uuid AND run = @r::uuid AND person = @p AND hash = @h", ("k", gone.Key), ("r", gone.Run), ("p", gone.Person), ("h", gone.Hash));
+        if (change.Erased is { } person)
+            Add($"INSERT INTO {_erased} (person_hash, erased_at) VALUES (@h, clock_timestamp()) ON CONFLICT (person_hash) DO UPDATE SET erased_at = EXCLUDED.erased_at", ("h", BlockErased.HashOf(person)));
         if (all.BatchCommands.Count > 0) await all.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
@@ -356,32 +445,42 @@ internal sealed partial class PostgresBlockTables : IBlockTables
         public async Task<IReadOnlyList<BlockEndRow>> EndsAsync(CancellationToken ct)
             => await ReadAsync($"SELECT run_key::text, run::text, person, hash FROM {t._ends} ORDER BY id", r => new BlockEndRow(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3)), ct).ConfigureAwait(false);
 
-        public async Task<IReadOnlyCollection<string>> RunsAgainstMarksAsync(CancellationToken ct)
-            => await ReadAsync($"SELECT run_id::text FROM {t._runs} r WHERE NOT EXISTS (SELECT 1 FROM {t._marks} m WHERE m.name = r.flow AND m.version = r.version AND m.hash = r.hash)",
-                r => r.GetString(0), ct).ConfigureAwait(false);
+        public async Task<IReadOnlyCollection<string>> RunsAgainstMarksAsync(string? flow, CancellationToken ct)
+            => await ReadAsync($"SELECT run_id::text FROM {t._runs} r WHERE {(flow is null ? "" : "r.flow = @f AND ")}NOT EXISTS (SELECT 1 FROM {t._marks} m WHERE m.name = r.flow AND m.version = r.version AND m.hash = r.hash)",
+                r => r.GetString(0), ct, One(flow)).ConfigureAwait(false);
 
-        public async Task<IReadOnlyList<(BlockKey Key, string Digest)>> DefinitionsAsync(IReadOnlyCollection<BlockKey>? keys, CancellationToken ct)
-            => keys is { Count: 0 } ? [] : await ReadAsync($"SELECT name, version, encode(sha256(convert_to(definition::text, 'UTF8')), 'hex') FROM {t._flows}{Of(keys)}",
-                r => (new BlockKey(r.GetString(0), r.GetString(1)), r.GetString(2)), ct, Named(keys)).ConfigureAwait(false);
+        public Task<IReadOnlyList<(BlockKey Key, string Digest)>> DefinitionsOfAsync(string? flow, CancellationToken ct) => DigestsAsync(flow is null ? "" : " WHERE name = @f", One(flow), ct);
+        public async Task<IReadOnlyList<(BlockKey Key, string Digest)>> DefinitionsAsync(IReadOnlyCollection<BlockKey> keys, CancellationToken ct)
+            => keys.Count == 0 ? [] : await DigestsAsync(OfThese, Named(keys), ct).ConfigureAwait(false);
+        private async Task<IReadOnlyList<(BlockKey Key, string Digest)>> DigestsAsync(string which, (string, object?)[] values, CancellationToken ct)
+            => await ReadAsync($"SELECT name, version, encode(sha256(convert_to(definition::text, 'UTF8')), 'hex') FROM {t._flows}{which}",
+                r => (new BlockKey(r.GetString(0), r.GetString(1)), r.GetString(2)), ct, values).ConfigureAwait(false);
 
         public async Task<IReadOnlyList<(BlockKey Key, string Json)>> TextsAsync(IReadOnlyCollection<BlockKey> keys, CancellationToken ct)
-            => keys.Count == 0 ? [] : await ReadAsync($"SELECT name, version, definition::text FROM {t._flows}{Of(keys)}",
+            => keys.Count == 0 ? [] : await ReadAsync($"SELECT name, version, definition::text FROM {t._flows}{OfThese}",
                 r => (new BlockKey(r.GetString(0), r.GetString(1)), r.GetString(2)), ct, Named(keys)).ConfigureAwait(false);
 
-        public async Task<IReadOnlyList<(BlockKey Key, BlockMarkRow Mark)>> MarksAsync(CancellationToken ct)
-            => await ReadAsync($"SELECT name, version, flow, flow_version, hash, withdrawn FROM {t._marks}",
-                r => (new BlockKey(r.GetString(0), r.GetString(1)), new BlockMarkRow(r.GetString(2), r.GetString(3), r.GetString(4), r.GetBoolean(5))), ct).ConfigureAwait(false);
+        public async Task<IReadOnlyList<(BlockKey Key, BlockMarkRow Mark)>> MarksAsync(string? flow, CancellationToken ct)
+            => await ReadAsync($"SELECT name, version, flow, flow_version, hash, withdrawn FROM {t._marks}{(flow is null ? "" : " WHERE name = @f")}",
+                r => (new BlockKey(r.GetString(0), r.GetString(1)), new BlockMarkRow(r.GetString(2), r.GetString(3), r.GetString(4), r.GetBoolean(5))), ct, One(flow)).ConfigureAwait(false);
 
-        public async Task<IReadOnlyList<BlockKey>> WithdrawnAsync(CancellationToken ct)
-            => await ReadAsync($"SELECT name, version FROM {t._withdrawn}", r => new BlockKey(r.GetString(0), r.GetString(1)), ct).ConfigureAwait(false);
+        public async Task<IReadOnlyList<BlockKey>> WithdrawnAsync(string? flow, CancellationToken ct)
+            => await ReadAsync($"SELECT name, version FROM {t._withdrawn}{(flow is null ? "" : " WHERE name = @f")}", r => new BlockKey(r.GetString(0), r.GetString(1)), ct, One(flow)).ConfigureAwait(false);
 
-        public async Task<IReadOnlyList<(string Flow, BlockOpening Opening)>> OpeningsAsync(CancellationToken ct)
-            => await ReadAsync($"SELECT flow, open, extract(epoch FROM clock_timestamp() - since)::float8, index_seq FROM {t._openings}",
-                r => (r.GetString(0), new BlockOpening(r.GetBoolean(1), TimeSpan.FromSeconds(r.GetDouble(2)), r.GetInt64(3))), ct).ConfigureAwait(false);
+        public async Task<IReadOnlyList<(string Flow, BlockOpening Opening)>> OpeningsAsync(string? flow, CancellationToken ct)
+            => await ReadAsync($"""
+                SELECT flow, open, CASE WHEN NOT isfinite(since) OR since > clock_timestamp() THEN -86400 WHEN since < clock_timestamp() - interval '1 day' THEN 86400
+                    ELSE extract(epoch FROM clock_timestamp() - since) END::float8, index_seq
+                FROM {t._openings}{(flow is null ? "" : " WHERE flow = @f")}
+                """, r => (r.GetString(0), new BlockOpening(r.GetBoolean(1), TimeSpan.FromSeconds(r.GetDouble(2)), r.GetInt64(3))), ct, One(flow)).ConfigureAwait(false);
 
-        private static string Of(IReadOnlyCollection<BlockKey>? keys) => keys is null ? "" : " WHERE (name, version) IN (SELECT * FROM unnest(@names, @versions))";
-        private static (string, object?)[] Named(IReadOnlyCollection<BlockKey>? keys)
-            => keys is null ? [] : [("names", keys.Select(k => k.Flow).ToArray()), ("versions", keys.Select(k => k.Version).ToArray())];
+        public async Task<bool> JustErasedAsync(string person, CancellationToken ct)
+            => (await ReadAsync($"SELECT 1 FROM {t._erased} WHERE person_hash = @h AND erased_at > clock_timestamp() - @f", r => r.GetInt32(0), ct, ("h", BlockErased.HashOf(person)), ("f", BlockErased.For)).ConfigureAwait(false)).Count > 0;
+
+        private const string OfThese = " WHERE (name, version) IN (SELECT * FROM unnest(@names, @versions))";
+        private static (string, object?)[] One(string? flow) => flow is null ? [] : [("f", flow)];
+        private static (string, object?)[] Named(IReadOnlyCollection<BlockKey> keys)
+            => [("names", keys.Select(k => k.Flow).ToArray()), ("versions", keys.Select(k => k.Version).ToArray())];
     }
 
     [GeneratedRegex("^[A-Za-z_][A-Za-z0-9_]*\\z")]

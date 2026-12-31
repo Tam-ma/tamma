@@ -204,8 +204,9 @@ public sealed partial class BlockFlowCheck
         foreach (var (name, value) in loops)
         {
             var c = (Obj)value!;
-            var setting = Text(Section(c, "max"), "setting");
             var at = $"{where}/{name}";
+            // In the outer map the length of a list may stand here too, and there is no list.
+            if (Section(c, "max").GetValueOrDefault("setting") is not string setting) { No("limit_not_a_setting", at); continue; }
             _usedSettings.Add(setting);
             if (_settings.GetValueOrDefault(setting) is not Obj s || s.GetValueOrDefault("default") is not BigInteger) { No("limit_not_a_setting", at); continue; }
             if (c.GetValueOrDefault("state") is not string field) continue;

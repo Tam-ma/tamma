@@ -39,10 +39,12 @@ internal static class BlockSends
     }
 
     /// <summary>So many versions, of the sample and of a second flow in turn: 1.0.0, 1.0.1 and so on. Every third is withdrawn.</summary>
-    public static BlockContents Many(int versions)
+    /// <param name="flows">Of so many flows in turn: the sample, the second one, and others with the content of the second one.</param>
+    public static BlockContents Many(int versions, int flows = 2)
     {
-        var (sample, second) = (Sample, BlockContract.Text("other-flow.json"));
-        var all = Enumerable.Range(0, versions).Select(n => (Key: new BlockKey(n % 2 == 0 ? Flow : "other-flow", $"1.0.{n}"), Json: n % 2 == 0 ? sample : second, Off: n % 3 == 0)).ToList();
+        var jsons = Enumerable.Range(0, flows).Select(n => n == 0 ? (Name: Flow, Json: Sample) : Named(n == 1 ? "other-flow" : $"other-flow-{n}")).ToList();
+        static (string Name, string Json) Named(string name) => (name, BlockContract.Text("other-flow.json").Replace("\"other-flow\"", $"\"{name}\""));
+        var all = Enumerable.Range(0, versions).Select(n => (Key: new BlockKey(jsons[n % flows].Name, $"1.0.{n}"), jsons[n % flows].Json, Off: n % 3 == 0)).ToList();
         return new()
         {
             Flows = all.ToImmutableDictionary(v => v.Key, v => v.Json),
@@ -67,11 +69,15 @@ internal static class BlockSends
     public static Task<string?> WithdrawAsync(this IBlockTables tables, string version = First, string flow = Flow)
         => tables.WorkAsync(BlockReads.FlowsAlone, t => BlockServer.Withdraw(t, flow, version), default);
 
-    public static Task<BrainCellResult<BlockRunResponse>> StartAsync(this IBlockTables tables, string run, BlockAsker? who = null, string flow = Flow, Obj? inputs = null)
+    public static Task<BrainCellResult<BlockRunResponse>> StartAsync(this IBlockTables tables, string run, BlockAsker? who = null, string flow = Flow, Obj? inputs = null, BlockPublished? said = null)
     {
         var m = new BlockStartRequest { Caller = BrainCellCatalogFlowTests.Caller(CellPool.Desktop), RunId = run, Computer = Computer, MayBegin = true, Flow = flow, Inputs = inputs ?? Object("""{"mode":"file_and_link"}""") };
-        return SendAsync(tables, BlockReads.Start(m), t => BlockServer.Start(t, who ?? Me, m, null, 1));
+        return SendAsync(tables, BlockReads.Start(m, (who ?? Me).Person), t => BlockServer.Start(t, who ?? Me, m, said, 1));
     }
+
+    /// <summary>What is loaded for a start of the sample.</summary>
+    public static Task<T> SeenByStartAsync<T>(this IBlockTables tables, Func<BlockStore, T> look)
+        => tables.LookAsync(BlockReads.Start(new BlockStartRequest { Caller = BrainCellCatalogFlowTests.Caller(CellPool.Desktop), RunId = NewId(), Computer = Computer, MayBegin = true, Flow = Flow, Inputs = [] }, Me.Person), look, default);
 
     public static Task<BrainCellResult<BlockRunResponse>> ReportAsync(this IBlockTables tables, string run, BlockReport m, BlockAsker? who = null)
         => SendAsync(tables, BlockReads.Report(run, m), t => BlockServer.Report(t, who ?? Me, run, m, 1));
@@ -86,7 +92,14 @@ internal static class BlockSends
         => SendAsync(tables, BlockReads.Run(run), t => BlockServer.End(t, who ?? Me, run));
 
     public static Task<IReadOnlyList<string>> EraseAsync(this IBlockTables tables, string person)
-        => tables.WorkAsync(new BlockReads([], Person: person, Alone: BlockAlone.Ends), t => BlockServer.Erase(t, person) is var (change, left) ? (left, change) : default, default);
+        => tables.WorkAsync(BlockReads.Erase(person), t => BlockServer.Erase(t, person) is var (change, left) ? (left, change) : default, default);
+
+    /// <summary>What a cell answers: whatever goes wrong on the way is "not now", and the app sends the same again.</summary>
+    public static async Task<int> StatusAsync(Func<Task<BrainCellResult<BlockRunResponse>>> send)
+    {
+        try { return (await send()).StatusCode; }
+        catch (Exception) { return 503; }
+    }
 
     /// <summary>A run after so many reports.</summary>
     public static async Task RunAsync(this IBlockTables tables, string run, int reports, BlockAsker? who = null)

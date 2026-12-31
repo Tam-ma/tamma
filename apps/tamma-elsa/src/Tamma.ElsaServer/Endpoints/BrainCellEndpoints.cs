@@ -193,15 +193,18 @@ public static class BrainCellEndpoints
 
     /// <summary>
     /// What stands in the tables for runs in the form <c>blocks.v1</c>: whoever moves or deploys a cell has to count these open runs too, and
-    /// asks for it. Without the question there is no <c>open_runs</c>; it is null when nobody can tell. Neither is zero.
+    /// asks for it. Without the question there is no <c>open_runs</c>; it is null when nobody can tell. Neither is zero. Zero because there are
+    /// no tables is only said after a look made for this question; then <c>may_make_tables</c> also says whether the cell's role may make them.
     /// </summary>
     /// <param name="count">Null: nobody asked for the count.</param>
     internal static async Task<IReadOnlyDictionary<string, object?>?> BlocksIn(BrainCellOptions options, BrainFlowStoreState flows, IBlockTables? tables, BlockOpenCount? count, CancellationToken ct)
     {
         if (tables is null) return null;
-        var state = tables.State;
+        var said = count is null ? null : await count.AskAsync(tables, ct).ConfigureAwait(false);
+        var state = said?.Tables ?? tables.State;
         var blocks = new Dictionary<string, object?> { ["piece"] = options.BlocksPiece, ["tables"] = state.ToString().ToLowerInvariant() };
-        if (count is not null) blocks["open_runs"] = state switch { BlockTablesState.Absent => 0, BlockTablesState.Ready => await count.AskAsync(tables, ct).ConfigureAwait(false), _ => null };
+        if (said is not null && state != BlockTablesState.Ready) blocks["may_make_tables"] = said.MayMake;
+        if (said is not null) blocks["open_runs"] = said.Open;
         blocks["unclear_flows"] = flows.UnclearBlocks;
         return blocks;
     }

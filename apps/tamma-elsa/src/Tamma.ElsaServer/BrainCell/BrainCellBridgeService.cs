@@ -557,7 +557,7 @@ public sealed partial class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return await RespondToStartAsync(existingClient, existingState, ct, isReplay: true, tempRetryOn: IsTempRetryEnabled(existingState, request.Capabilities)).ConfigureAwait(false);
             }
 
-            if (await TakenInBlocksAsync(request.Caller, request.RunId, ct).ConfigureAwait(false) is { } taken) return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, taken);
+            if (await TakenInBlocksAsync(request.Caller, request.RunId, ct).ConfigureAwait(false) is var (status, taken)) return BrainCellResult<InternalCellDirectiveResponse>.Fail(status, taken);
 
             // The version this run keeps (D14-1 AC5): v3 only when the cell's EnableFullV3 gate is
             // on and the client declared full_v3; otherwise a v3 request runs exactly as v2, so the

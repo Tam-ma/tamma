@@ -131,6 +131,14 @@ internal sealed record BlockStore
     public BlockNoteRow? Note(string id) => Looked(id) && Notes.TryGetValue(id, out var m) ? m : null;
     private bool Looked(string id) => Asked is null || Asked.Contains(id) ? true : throw new InvalidOperationException("a run that wasn't looked for");
     public BlockStore Shop => HasShop ? this : throw new InvalidOperationException("the flows weren't looked for");
+    /// <summary>Everything about this one flow was looked for, and nothing that only belongs to another one.</summary>
+    public string? OnlyFlow { get; init; }
+    public BlockStore ShopOf(string flow) => OnlyFlow == flow ? this : Shop;
+
+    /// <summary>The person nobody else starts or deletes anything for until this is done.</summary>
+    public string? Held { get; init; }
+    /// <summary>The account of <see cref="Held"/> was deleted a short while ago.</summary>
+    public bool JustErased { get; init; }
 }
 
 /// <summary>What a message needs to see.</summary>
@@ -140,10 +148,16 @@ internal sealed record BlockStore
 /// <param name="AllRuns">Every run.</param>
 /// <param name="OnlyOpen">Of these runs, not those that are surely whole and over: <see cref="BlockSettled"/>.</param>
 /// <param name="Alone">What nobody else writes until this is done, because what is read and what is written aren't the same rows.</param>
-internal sealed record BlockReads(IReadOnlyCollection<string> Runs, string? Person = null, bool Shop = false, bool AllRuns = false, BlockAlone Alone = BlockAlone.Nothing, bool OnlyOpen = false)
+/// <param name="Flow">Every version of this one flow, and everything that contradicts one.</param>
+/// <param name="Holds">
+/// The person something may be written for. As many as want do that at once; only a deletion of the account (<paramref name="Erases"/>)
+/// has the person alone. It waits for those that are at it, and nobody waits for it: they get a <see cref="PersonBusyException"/>.
+/// </param>
+internal sealed record BlockReads(IReadOnlyCollection<string> Runs, string? Person = null, bool Shop = false, bool AllRuns = false, BlockAlone Alone = BlockAlone.Nothing, bool OnlyOpen = false,
+    string? Flow = null, string? Holds = null, bool Erases = false)
 {
     public static BlockReads Run(string id) => new([id]);
-    public static BlockReads Start(BlockStartRequest m) => new([m.RunId, .. BlockServer.IdsIn(m.Inputs)], Shop: true);
+    public static BlockReads Start(BlockStartRequest m, string person) => new([m.RunId, .. BlockServer.IdsIn(m.Inputs)], Flow: m.Flow, Holds: person);
     public static BlockReads Report(string id, BlockReport m) => new([id, .. BlockServer.IdsIn(m.State)]);
     public static BlockReads List(string person) => new([], Person: person, OnlyOpen: true);
     /// <summary>Everybody's runs that aren't surely over.</summary>
@@ -151,7 +165,16 @@ internal sealed record BlockReads(IReadOnlyCollection<string> Runs, string? Pers
     public static BlockReads Flows { get; } = new([], Shop: true);
     /// <summary>The same, to publish or withdraw: what is written depends on all of it.</summary>
     public static BlockReads FlowsAlone { get; } = Flows with { Alone = BlockAlone.Flows };
+    /// <summary>Everything there is.</summary>
+    public static BlockReads All { get; } = new([], Shop: true, AllRuns: true);
+    /// <summary>To delete an account.</summary>
+    public static BlockReads Erase(string person) => new([], Person: person, Alone: BlockAlone.Ends, Holds: person, Erases: true);
+    /// <summary>To write a note again. Every version is looked for, because the note that is there may have been written about another one.</summary>
+    public static BlockReads RepairNote(string id, string? person) => new([id], Shop: true, Alone: BlockAlone.Ends, Holds: person);
 }
+
+/// <summary>The account of this person is being deleted right now. Nothing was read or written.</summary>
+internal sealed class PersonBusyException() : Exception("the account is being deleted");
 
 internal enum BlockAlone { Nothing, Flows, Ends }
 
@@ -171,8 +194,20 @@ internal sealed record BlockChange
     /// <summary>Records and notes that go, because their person's account is deleted.</summary>
     public IReadOnlyList<string> RemovedRuns { get; init; } = [];
     public IReadOnlyList<BlockEndRow> RemovedEnds { get; init; } = [];
+    /// <summary>The person whose account is deleted with this, whether there was anything or not. What is kept of it is <see cref="BlockErased"/>.</summary>
+    public string? Erased { get; init; }
     /// <summary>A mark in the place of whatever stands there. Only whoever runs the server does that.</summary>
     public (BlockKey Key, BlockMarkRow Mark)? Repaired { get; init; }
+}
+
+/// <summary>
+/// What is kept of a deleted account: a hash of the person and the moment. For so long nothing
+/// is begun or written again for this person. After <see cref="For"/> no message from before can be under way any more, and it goes too.
+/// </summary>
+internal static class BlockErased
+{
+    public static readonly TimeSpan For = TimeSpan.FromMinutes(60);
+    public static string HashOf(string person) => BlockStored.Sha256Of(person);
 }
 
 /// <summary>The single questions a store has to answer, all of them from the same moment.</summary>
@@ -189,14 +224,20 @@ internal interface IBlockRows
     Task<IReadOnlyList<(string Id, BlockRunRow Run)>> RunsAsync(IReadOnlyCollection<string> ids, CancellationToken ct);
     Task<IReadOnlyList<(string Id, BlockNoteRow Note)>> NotesAsync(IReadOnlyCollection<string> ids, CancellationToken ct);
     Task<IReadOnlyList<BlockEndRow>> EndsAsync(CancellationToken ct);
+    // With a flow: only what stands under its name or names it. Null: of all flows.
+
     /// <summary>The runs on a version that has no mark, or whose mark names another content.</summary>
-    Task<IReadOnlyCollection<string>> RunsAgainstMarksAsync(CancellationToken ct);
-    /// <summary>Each stored definition with the hash of its text; null: of all versions.</summary>
-    Task<IReadOnlyList<(BlockKey Key, string Digest)>> DefinitionsAsync(IReadOnlyCollection<BlockKey>? keys, CancellationToken ct);
+    Task<IReadOnlyCollection<string>> RunsAgainstMarksAsync(string? flow, CancellationToken ct);
+    /// <summary>Each stored definition with the hash of its text.</summary>
+    Task<IReadOnlyList<(BlockKey Key, string Digest)>> DefinitionsOfAsync(string? flow, CancellationToken ct);
+    Task<IReadOnlyList<(BlockKey Key, string Digest)>> DefinitionsAsync(IReadOnlyCollection<BlockKey> keys, CancellationToken ct);
     Task<IReadOnlyList<(BlockKey Key, string Json)>> TextsAsync(IReadOnlyCollection<BlockKey> keys, CancellationToken ct);
-    Task<IReadOnlyList<(BlockKey Key, BlockMarkRow Mark)>> MarksAsync(CancellationToken ct);
-    Task<IReadOnlyList<BlockKey>> WithdrawnAsync(CancellationToken ct);
-    Task<IReadOnlyList<(string Flow, BlockOpening Opening)>> OpeningsAsync(CancellationToken ct);
+    Task<IReadOnlyList<(BlockKey Key, BlockMarkRow Mark)>> MarksAsync(string? flow, CancellationToken ct);
+    Task<IReadOnlyList<BlockKey>> WithdrawnAsync(string? flow, CancellationToken ct);
+    /// <summary>How long ago a moment was is never more than a day here: that is longer than anybody asks. One that can't be, because it is still to come or has no end, was a day from now, so nothing counts as open for long.</summary>
+    Task<IReadOnlyList<(string Flow, BlockOpening Opening)>> OpeningsAsync(string? flow, CancellationToken ct);
+    /// <summary>Whether the account of this person was deleted less than <see cref="BlockErased.For"/> ago.</summary>
+    Task<bool> JustErasedAsync(string person, CancellationToken ct);
 }
 
 /// <summary>Whether the tables can be used.</summary>
@@ -213,8 +254,16 @@ internal enum BlockTablesState
 internal interface IBlockTables
 {
     BlockTablesState State { get; }
-    /// <summary>Makes the tables if they aren't there. It never changes tables that are, and never raises: <see cref="State"/> says how it went.</summary>
+    /// <summary>This cell has seen the tables, or some of them, at least once. Then there may be runs in them, also while nobody can look.</summary>
+    bool Seen { get; }
+    /// <summary>
+    /// Looks for the tables unless they are known to be there, and makes them if the form is switched on. It never changes tables that are,
+    /// and never raises: <see cref="State"/> says how it went.
+    /// </summary>
     Task EnsureAsync(CancellationToken ct);
+    /// <summary>Looks anew, whatever is known, and makes nothing. It never raises: <see cref="State"/> says what is there.</summary>
+    /// <returns>Whether this cell's role may make them; null if that can't be told.</returns>
+    Task<bool?> LookOnlyAsync(CancellationToken ct);
     /// <summary>
     /// One operation: it reads everything from one moment, decides, and writes all of the change or nothing. If what was read has changed
     /// meanwhile, it reads and decides again. <paramref name="decide"/> only works out; it may run more than once.
@@ -233,6 +282,11 @@ internal static class BlockTablesLook
         => (await tables.LookAsync(BlockReads.Open, BlockServer.NotOver, ct).ConfigureAwait(false)).Count;
 }
 
+/// <param name="Tables">As this question found them.</param>
+/// <param name="MayMake">Whether the cell's role may make the tables; null if nobody looked or it can't be told.</param>
+/// <param name="Open">How many runs are open. Null if that can't be told, or not soon.</param>
+internal sealed record BlockCounted(BlockTablesState Tables, bool? MayMake, long? Open);
+
 /// <summary>
 /// Counts the open runs for whoever asks a cell, one count at a time: a question that comes while one is running gets the result of that one.
 /// </summary>
@@ -240,28 +294,38 @@ internal sealed class BlockOpenCount
 {
     private static readonly TimeSpan s_within = TimeSpan.FromSeconds(3);
     private readonly object _door = new();
-    private Task<long?> _last = Task.FromResult<long?>(null);
+    private Task<BlockCounted> _last = Task.FromResult(new BlockCounted(BlockTablesState.Unclear, null, null));
 
-    /// <returns>Null if that can't be told, or not soon. What was looked into stays known, so a later question gets further.</returns>
-    public async Task<long?> AskAsync(IBlockTables tables, CancellationToken ct)
+    /// <summary>What was looked into stays known, so a later question gets further.</summary>
+    public async Task<BlockCounted> AskAsync(IBlockTables tables, CancellationToken ct)
     {
-        Task<long?> running;
+        Task<BlockCounted> running;
         // It belongs to nobody who asks: if one of them goes away, it goes on for the others.
         lock (_door) running = _last.IsCompleted ? _last = Task.Run(() => CountAsync(tables), CancellationToken.None) : _last;
         try { return await running.WaitAsync(s_within, ct).ConfigureAwait(false); }
-        catch (TimeoutException) { return null; }
+        catch (TimeoutException) { return Nothing(tables); }
     }
 
-    private static async Task<long?> CountAsync(IBlockTables tables)
+    /// <summary>That the tables aren't there is never said from memory: another cell may have made them since.</summary>
+    private static BlockCounted Nothing(IBlockTables tables, bool? mayMake = null) => new(tables.State == BlockTablesState.Ready ? BlockTablesState.Ready : BlockTablesState.Unclear, mayMake, null);
+
+    private static async Task<BlockCounted> CountAsync(IBlockTables tables)
     {
         using var soon = new CancellationTokenSource(s_within);
+        bool? mayMake = null;
         try
         {
-            var open = await tables.CountOpenAsync(soon.Token).ConfigureAwait(false);
+            if (tables.State != BlockTablesState.Ready) mayMake = await tables.LookOnlyAsync(soon.Token).ConfigureAwait(false);
+            var said = tables.State switch
+            {
+                BlockTablesState.Ready => new BlockCounted(BlockTablesState.Ready, mayMake, await tables.CountOpenAsync(soon.Token).ConfigureAwait(false)),
+                BlockTablesState.Absent => new BlockCounted(BlockTablesState.Absent, mayMake, 0),
+                _ => Nothing(tables, mayMake),
+            };
             // Whoever joined late is not told a number from long ago.
-            return soon.IsCancellationRequested ? null : open;
+            return soon.IsCancellationRequested ? Nothing(tables) : said;
         }
-        catch (Exception) { return null; }
+        catch (Exception) { return Nothing(tables, mayMake); }
     }
 }
 
@@ -298,7 +362,7 @@ internal static class BlockLoad
         if (what.OnlyOpen) ids.UnionWith(await OpenAsync(rows, what.AllRuns ? null : what.Person!, ends, settled, ct).ConfigureAwait(false));
         else if (what.AllRuns) ids.UnionWith(await rows.RunIdsAsync(null, ct).ConfigureAwait(false));
         else if (what.Person is { } person) ids.UnionWith(await rows.RunIdsAsync(person, ct).ConfigureAwait(false));
-        if (what.Shop) ids.UnionWith(await rows.RunsAgainstMarksAsync(ct).ConfigureAwait(false));
+        if (what.Shop || what.Flow is not null) ids.UnionWith(await rows.RunsAgainstMarksAsync(what.Shop ? null : what.Flow, ct).ConfigureAwait(false));
         return await WithAsync(rows, what, ends, ids, ct).ConfigureAwait(false);
     }
 
@@ -330,7 +394,11 @@ internal static class BlockLoad
         ids.UnionWith(ends.SelectMany(e => new[] { e.Key, e.Run }));
         var runs = await rows.RunsAsync(ids, ct).ConfigureAwait(false);
         var notes = await rows.NotesAsync(ids, ct).ConfigureAwait(false);
-        var found = await rows.DefinitionsAsync(what.Shop ? null : runs.Select(r => r.Run.Key).Distinct().ToList(), ct).ConfigureAwait(false);
+        // All flows, or one, or none.
+        var (some, flow) = (what.Shop || what.Flow is not null, what.Shop ? null : what.Flow);
+        var found = some ? (await rows.DefinitionsOfAsync(flow, ct).ConfigureAwait(false)).ToList() : [];
+        // A run brings the definition it is on, whatever flow that belongs to.
+        if (!what.Shop && runs.Select(r => r.Run.Key).Distinct().Except(found.Select(f => f.Key)).ToList() is { Count: > 0 } more) found.AddRange(await rows.DefinitionsAsync(more, ct).ConfigureAwait(false));
         var unread = found.Where(f => !BlockDefinition.IsKnown(f.Digest)).ToDictionary(f => f.Key, f => f.Digest);
         if (unread.Count > 0)
             foreach (var (key, json) in await rows.TextsAsync(unread.Keys, ct).ConfigureAwait(false)) BlockDefinition.Read(unread[key], json);
@@ -338,12 +406,13 @@ internal static class BlockLoad
         return new BlockStore
         {
             Flows = found.ToDictionary(f => f.Key, f => BlockDefinition.Known(f.Digest)),
-            Marks = what.Shop ? (await rows.MarksAsync(ct).ConfigureAwait(false)).ToDictionary(m => m.Key, m => m.Mark) : new Dictionary<BlockKey, BlockMarkRow>(),
-            Withdrawn = what.Shop ? (await rows.WithdrawnAsync(ct).ConfigureAwait(false)).ToHashSet() : [],
-            Openings = what.Shop ? (await rows.OpeningsAsync(ct).ConfigureAwait(false)).ToDictionary(o => o.Flow, o => o.Opening, StringComparer.Ordinal) : new Dictionary<string, BlockOpening>(),
+            Marks = some ? (await rows.MarksAsync(flow, ct).ConfigureAwait(false)).ToDictionary(m => m.Key, m => m.Mark) : new Dictionary<BlockKey, BlockMarkRow>(),
+            Withdrawn = some ? (await rows.WithdrawnAsync(flow, ct).ConfigureAwait(false)).ToHashSet() : [],
+            Openings = some ? (await rows.OpeningsAsync(flow, ct).ConfigureAwait(false)).ToDictionary(o => o.Flow, o => o.Opening, StringComparer.Ordinal) : new Dictionary<string, BlockOpening>(),
             RunIds = [.. order, .. notes.Select(n => n.Id).Concat(ends.Select(e => e.Key)).Distinct(StringComparer.Ordinal).Except(order, StringComparer.Ordinal).Order(StringComparer.Ordinal)],
             Runs = runs.ToDictionary(r => r.Id, r => r.Run, StringComparer.Ordinal), Notes = notes.ToDictionary(n => n.Id, n => n.Note, StringComparer.Ordinal),
-            Ends = ends, Asked = what.AllRuns && !what.OnlyOpen ? null : ids, HasShop = what.Shop,
+            Ends = ends, Asked = what.AllRuns && !what.OnlyOpen ? null : ids, HasShop = what.Shop, OnlyFlow = flow,
+            Held = what.Holds, JustErased = what.Holds is { } person && await rows.JustErasedAsync(person, ct).ConfigureAwait(false),
         };
     }
 }

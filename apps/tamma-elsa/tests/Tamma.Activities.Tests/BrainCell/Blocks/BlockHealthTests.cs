@@ -29,7 +29,18 @@ public class BlockHealthTests
         public int Times;
         public Func<CancellationToken, Task> Before = _ => Task.CompletedTask;
         public BlockTablesState State { get; set; } = BlockTablesState.Ready;
+        public bool Seen => State != BlockTablesState.Absent;
         public Task EnsureAsync(CancellationToken ct) { Interlocked.Increment(ref Times); return Before(ct); }
+        /// <summary>What a look finds, and whether the role may make them.</summary>
+        public Func<(BlockTablesState State, bool? May)>? Found;
+        public int Looks;
+        public Task<bool?> LookOnlyAsync(CancellationToken ct)
+        {
+            Interlocked.Increment(ref Looks);
+            if (Found is null) return Task.FromResult<bool?>(null);
+            (State, var may) = Found();
+            return Task.FromResult(may);
+        }
         public async Task<T> WorkAsync<T>(BlockReads what, Func<BlockStore, (T Answer, BlockChange? Change)> decide, CancellationToken ct)
         {
             Interlocked.Increment(ref Times);
@@ -103,8 +114,31 @@ public class BlockHealthTests
         BlocksOf((await ask(Count)).Body).Should().Be("""{"piece":0,"tables":"ready","open_runs":0,"unclear_flows":[]}""");
         tables.State = BlockTablesState.Unclear;
         BlocksOf((await ask(Count)).Body).Should().Contain("\"open_runs\":null");
-        tables.State = BlockTablesState.Absent;
-        BlocksOf((await ask(Count)).Body).Should().Contain("\"open_runs\":0");
+    }
+
+    /// <summary>Zero because there are no tables is only said when this very question has seen it.</summary>
+    [Test]
+    public async Task Without_the_tables_the_count_looks_again_and_the_plain_question_does_not()
+    {
+        var tables = new Asked { State = BlockTablesState.Absent, Found = () => (BlockTablesState.Absent, true) };
+        var ask = Cell(tables);
+        BlocksOf((await ask(Count)).Body).Should().Be("""{"piece":0,"tables":"absent","may_make_tables":true,"open_runs":0,"unclear_flows":[]}""");
+        tables.Found = () => (BlockTablesState.Absent, false);
+        BlocksOf((await ask(Count)).Body).Should().Be("""{"piece":0,"tables":"absent","may_make_tables":false,"open_runs":0,"unclear_flows":[]}""");
+        tables.Looks.Should().Be(2);
+        BlocksOf((await ask("")).Body).Should().Be("""{"piece":0,"tables":"absent","unclear_flows":[]}""");
+        tables.Looks.Should().Be(2);
+
+        // The look fails: nobody can tell, whatever was so before.
+        tables.Found = () => (BlockTablesState.Unclear, null);
+        BlocksOf((await ask(Count)).Body).Should().Be("""{"piece":0,"tables":"unclear","may_make_tables":null,"open_runs":null,"unclear_flows":[]}""");
+        tables.Found = () => throw new IOException("MARKER");
+        BlocksOf((await ask(Count)).Body).Should().Contain("\"open_runs\":null").And.NotContain("MARKER");
+
+        // Another cell has made them meanwhile.
+        (tables.State, tables.Found) = (BlockTablesState.Absent, () => (BlockTablesState.Ready, true));
+        BlocksOf((await ask(Count)).Body).Should().Be("""{"piece":0,"tables":"ready","open_runs":0,"unclear_flows":[]}""");
+        tables.Times.Should().Be(1);
     }
 
     /// <summary>However many ask at once, the records are gone through once. If the first one goes away, the others still get the number.</summary>

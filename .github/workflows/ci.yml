@@ -663,7 +663,7 @@ jobs:
               sys.exit(f"ERROR: PostgreSQL test suite must run and pass every test with zero skips (total={total}, passed={passed}, failed={failed}, skipped={skipped}, notExecuted={not_executed})")
 
           # The tables for runs in blocks: all of their tests were among them.
-          least = 45
+          least = 59
           methods = root.findall(".//t:TestMethod", ns) if ns else root.findall(".//TestMethod")
           blocks = sum(m.attrib.get("className", "").split(",")[0].endswith(".PostgresBlockTablesTests") for m in methods)
           print(f"Tables for runs in blocks: {blocks} tests")

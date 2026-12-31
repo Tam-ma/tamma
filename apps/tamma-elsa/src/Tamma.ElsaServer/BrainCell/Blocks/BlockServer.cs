@@ -150,7 +150,7 @@ internal static class BlockServer
     /// </summary>
     public static BlockFlowSeen AboutFlow(BlockStore store, string flow)
     {
-        var t = store.Shop;
+        var t = store.ShopOf(flow);
         var pins = t.RunIds.Where(i => t.Run(i)?.Flow == flow && AboutRun(t, i).Agree).Select(i => t.Run(i)!).ToLookup(r => r.Key, r => (string?)r.Hash);
         var keys = t.Flows.Keys.Concat(t.Marks.Keys).Concat(t.Withdrawn)
             .Where(k => k.Flow == flow || t.Flows.TryGetValue(k, out var f) && f.Name == flow || t.Marks.TryGetValue(k, out var m) && m.Flow == flow)
@@ -307,6 +307,9 @@ internal static class BlockServer
     /// <param name="other">Why the id can't begin here though no table names it: a run in the other form has it.</param>
     public static BlockReply Start(BlockStore t, BlockAsker who, BlockStartRequest m, BlockPublished? said, int have, string? other = null)
     {
+        if (t.Held != who.Person) throw new InvalidOperationException("the account isn't held while something is begun for it");
+        // For a while after an account was deleted nothing is begun for its person.
+        if (t.JustErased) return new BlockReply(Refused(BlockRefusals.Unavailable), Why: "account_deleted");
         var (run, row, no) = Known(t, m.RunId, who);
         if (no is not null) return no;
         if (run is null && other is not null) return Refused(other);
@@ -401,9 +404,9 @@ internal static class BlockServer
 
     /// <summary>
     /// What goes with a person's account, and the ids of what may be the person's and can't be told apart: that stays as it is, and the
-    /// answer is not "complete".
+    /// answer is not "complete". That it was deleted is written down in every case, also if nothing was there.
     /// </summary>
-    public static (BlockChange? Change, IReadOnlyList<string> Left) Erase(BlockStore t, string person)
+    public static (BlockChange Change, IReadOnlyList<string> Left) Erase(BlockStore t, string person)
     {
         var runs = new List<string>();
         var ends = new HashSet<BlockEndRow>();
@@ -416,7 +419,7 @@ internal static class BlockServer
             ends.UnionWith(h.Own.Where(e => e.Person == person));
         }
         left.UnionWith(t.Ends.Where(e => !ends.Contains(e) && (e.Person == person || BlockStored.HashOfEnd(e.Key, person) == e.Hash || BlockStored.HashOfEnd(e.Run, person) == e.Hash)).Select(e => e.Key));
-        return (runs.Count == 0 && ends.Count == 0 ? null : new BlockChange { RemovedRuns = runs.Where(i => t.Run(i) is not null || t.Note(i) is not null).ToList(), RemovedEnds = ends.ToList() }, left.ToList());
+        return (new BlockChange { RemovedRuns = runs.Where(i => t.Run(i) is not null || t.Note(i) is not null).ToList(), RemovedEnds = ends.ToList(), Erased = person }, left.ToList());
     }
 
     /// <summary>The runs in which something is wrong, and the versions of flows that nobody can start because of it.</summary>
@@ -426,7 +429,8 @@ internal static class BlockServer
 
     /// <summary>
     /// The mark of a version is written again from the definition that lies there. Only if the flow file that whoever runs the server hands
-    /// over has the same content, and no whole run on this version says otherwise.
+    /// over has the same content, and no whole run on this version says otherwise. Withdrawn is what either place says is withdrawn: a repair
+    /// never lifts that.
     /// </summary>
     public static (string? Refused, BlockChange? Change) RepairMark(BlockStore t, string flow, string version, string json)
     {
@@ -435,20 +439,40 @@ internal static class BlockServer
         if (!t.Shop.Flows.TryGetValue(key, out var there)) return ("definition_lost", null);
         if (there.Hash != hash) return ("other_content", null);
         if (t.RunIds.Any(i => t.Run(i)?.Key == key && t.Run(i)!.Hash != hash && AboutRun(t, i).Agree)) return ("a_run_says_otherwise", null);
-        return (null, new BlockChange { Repaired = (key, new BlockMarkRow(flow, version, hash, t.Withdrawn.Contains(key))) });
+        return (null, new BlockChange { Repaired = (key, new BlockMarkRow(flow, version, hash, t.Withdrawn.Contains(key) || t.Marks.TryGetValue(key, out var was) && was.Withdrawn)) });
     }
 
     /// <summary>
     /// The note is written again from the record as whoever runs the server has put it right. If the run was ended while it was damaged,
-    /// that end goes into the record in the same write. Refused unless the run is whole after it.
+    /// that end goes into the record in the same write. Refused unless the run is whole after it, and if the note that is there still proves
+    /// something else than the record says.
     /// </summary>
     public static (string? Refused, BlockChange? Change) RepairNote(BlockStore t, string id)
     {
         if (t.Run(id) is not { } row) return ("record_lost", null);
+        // The person was looked up before anything was held.
+        if (t.Held != row.Person) return ("record_changed", null);
+        if (t.JustErased) return ("account_deleted", null);
+        if (Disproved(t, id, row) is { } why) return (why, null);
         var h = AboutRun(t, id);
         if (h.Ended) row = row with { Ended = BlockFlow.Cancelled };
         if (BlockStored.NoteOf(id, row) is not { } note || h.Strange || h.Own.Any(e => e.Person != row.Person)) return ("record_damaged", null);
         var after = t with { Runs = new Dictionary<string, BlockRunRow>(t.Runs) { [id] = row }, Notes = new Dictionary<string, BlockNoteRow>(t.Notes) { [id] = note }, Ends = t.Ends.Except(h.Own).ToList() };
         return Judge(after, AboutRun(after, id)).Whole is null ? ("record_damaged", null) : (null, new BlockChange { Saved = (id, row, note), RemovedEnds = h.Own });
+    }
+
+    /// <summary>
+    /// What the note that is there says against the record: it names another person, or it was written about this very record with another end
+    /// or on another version. A hash that fits none of these proves nothing, and nobody can tell what was changed.
+    /// </summary>
+    private static string? Disproved(BlockStore t, string id, BlockRunRow row)
+    {
+        if (t.Note(id) is not { } note) return null;
+        if (note.Person != row.Person) return "note_names_another_person";
+        bool About(BlockRunRow other) => BlockStored.NoteOf(id, other)?.Hash == note.Hash;
+        if (About(row)) return null;
+        var ends = t.Flows.TryGetValue(row.Key, out var definition) && definition.Flow is { } flow ? flow.Outcomes : [];
+        if (ends.Append(BlockFlow.Cancelled).Append(null).Where(e => e != row.Ended).Any(e => About(row with { Ended = e }))) return "note_proves_another_end";
+        return t.Shop.Marks.Any(m => About(row with { Flow = m.Key.Flow, Version = m.Key.Version, Hash = m.Value.Hash })) ? "note_proves_another_version" : null;
     }
 }

@@ -19,6 +19,9 @@ public sealed record BrainFlowSet(
     /// </summary>
     public IReadOnlyList<BrainFlowFile> Blocks { get; init; } = Array.Empty<BrainFlowFile>();
 
+    /// <summary>How many of <see cref="Blocks"/> can run here: the tables have them, this cell's piece is enough and they aren't withdrawn.</summary>
+    public int RunnableBlocks { get; init; }
+
     /// <summary>
     /// Versions that the index names and this cell doesn't have whole: a new run in the form <c>blocks.v1</c> never takes an older one
     /// instead, because nobody can tell what the newer one is.
@@ -106,7 +109,7 @@ public sealed class BrainFlowStoreState(BrainFlowStoreOptions options)
     public string? Unavailable => _active switch
     {
         null => _last?.Failure ?? BrainFlowReasons.NotChecked,
-        { Files.Count: 0 } => _last?.Failure ?? BrainFlowReasons.NoValidVersion,
+        { Files.Count: 0, RunnableBlocks: 0 } => _last?.Failure ?? BrainFlowReasons.NoValidVersion,
         _ => null,
     };
 

@@ -132,29 +132,71 @@ public class BlockFlowCheckTests
     [Test]
     public void A_flow_that_is_big_in_every_way_gets_its_answer_soon()
     {
-        // One block with many steps, each with a way back that counts, so there are many circles in one another.
-        const int steps = 250;
-        var inside = new Obj { ["stages"] = new Arr(), ["loops"] = new Obj { ["again"] = new Obj { ["max"] = new Obj { ["setting"] = "rounds" } } } };
-        for (var i = 0; i < steps; i++)
-            ((Arr)inside["stages"]!).Add(new Obj
+        // One block with very many steps, each with a way back that has a counter of its own and sets back the next one's: circles in circles.
+        const int steps = 2_500;
+        Obj Big(bool allCount)
+        {
+            var loops = Enumerable.Range(0, steps).ToDictionary(i => $"c{i}", _ => (object?)new Obj { ["max"] = new Obj { ["setting"] = "rounds" } });
+            var inside = new Obj { ["stages"] = new Arr(), ["loops"] = loops };
+            for (var i = 0; i < steps; i++)
             {
-                ["stage_id"] = $"s{i}", ["kind"] = "look", ["options"] = new Arr { "on", "back" },
-                ["routes"] = new Obj
+                var back = new Obj { ["goto"] = $"s{i / 2}" };
+                if (allCount || i < steps - 1) (back["loop"], back["else"]) = ($"c{i}", new Obj { ["end"] = "stopped", ["because"] = "no_tries_left" });
+                if (i < steps - 1) back["reset"] = new Arr { $"c{i + 1}" };
+                ((Arr)inside["stages"]!).Add(new Obj
                 {
-                    ["on"] = i == steps - 1 ? new Obj { ["end"] = "done" } : "next",
-                    ["back"] = new Obj { ["goto"] = $"s{i / 2}", ["loop"] = "again", ["else"] = new Obj { ["end"] = "stopped", ["because"] = "no_tries_left" } },
-                },
-            });
-        var flow = Rows("valid.jsonl").First(r => ((Arr)r["codes"]!).Count == 0)["flow"];
-        var big = Put(Put(flow, ["stages", 0, "inside"], inside), ["settings", "rounds"], new Obj { ["default"] = (BigInteger)3, ["min"] = (BigInteger)0, ["max"] = (BigInteger)9 });
+                    ["stage_id"] = $"s{i}", ["kind"] = "look", ["allowed_tools"] = new Arr { "read" }, ["options"] = new Arr { "on", "back" },
+                    ["routes"] = new Obj { ["on"] = i == steps - 1 ? new Obj { ["end"] = "done" } : "next", ["back"] = back },
+                });
+            }
+            Obj Block(string id, object way, Obj steps) => new()
+            {
+                ["stage_id"] = id, ["options"] = new Arr { "done", "stopped" }, ["routes"] = new Obj { ["done"] = way, ["stopped"] = new Obj { ["end"] = "stopped" } }, ["state"] = new Obj(), ["inside"] = steps,
+            };
+            var last = new Obj { ["stages"] = new Arr { new Obj { ["stage_id"] = "note", ["kind"] = "record", ["options"] = new Arr { "done" }, ["routes"] = new Obj { ["done"] = new Obj { ["end"] = "done" } } } } };
+            return new Obj
+            {
+                ["form"] = "blocks.v1", ["form_version"] = "4.0", ["workflow_id"] = "big-flow", ["about"] = "Made up.", ["on_message"] = "beside", ["outcomes"] = new Arr { "completed", "stopped" }, ["says_done"] = new Arr { "completed" },
+                ["settings"] = new Obj { ["rounds"] = new Obj { ["default"] = (BigInteger)3, ["max"] = (BigInteger)9 } },
+                ["stages"] = new Arr { Block("big", "next", inside), Block("last", new Obj { ["end"] = "completed" }, last) },
+            };
+        }
+        // The codes are the same as those of the form's own checker. That one of them is about the circles shows that the check gets there.
         var time = Stopwatch.StartNew();
-        Codes(big);
+        Codes(Big(allCount: true)).Should().BeEmpty();
+        Codes(Big(allCount: false)).Should().Equal("circle_without_count");
         time.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(20));
     }
 
     [Test]
     public void A_check_that_takes_too_long_is_an_answer_too_and_not_a_yes()
         => BrainFlowValidator.CheckBlocks(Text("sample-flow.json"), TimeSpan.Zero).Should().ContainSingle().Which.Code.Should().Be("no answer");
+
+    /// <summary>The limit of a counter in the outer map may be written as the length of a list, and there is no list there.</summary>
+    [Test]
+    public void The_limit_of_an_outer_counter_that_is_a_list_is_refused_plainly()
+    {
+        var flow = Rows("valid.jsonl").First(r => (string)r["name"]! == "outer-limit")["flow"];
+        var outer = (Obj)((Obj)flow!)["loops"]!;
+        BlockFlowCheck.Check(Put(flow, ["loops", outer.Keys.First(), "max"], new Obj { ["list"] = "x" }), default).Select(p => p.Code).Should().Equal("limit_not_a_setting", "setting_not_used");
+    }
+
+    /// <summary>Where one of several shapes may stand, every other one is tried, in every place of every good flow. Whatever is wrong with it has a code; nothing breaks off.</summary>
+    [Test]
+    public void Every_shape_in_every_place_gets_an_answer()
+    {
+        var shapes = new[]
+        {
+            """{"list": "x"}""", """{"setting": "x"}""", """{"input": "x"}""", """{"field": "x", "is": 1}""", """{"field": "x", "at_least": 1}""", """{"any": []}""", "\"next\"", """{"goto": "x"}""", """{"end": "stopped"}""",
+            """{"if": {"field": "x", "is": true}, "then": "next", "else": "next"}""", """{"goto": "x", "loop": "x", "else": "next"}""", """{"max": {"list": "x"}}""", """{"max": {"setting": "x"}, "state": "x"}""",
+        }.Select(x => BlockJson.Read(x)).ToArray();
+        var broken = Rows("valid.jsonl").AsParallel().WithDegreeOfParallelism(4).SelectMany(r => Places(r["flow"]).SelectMany(at => shapes.Select((shape, n) =>
+        {
+            try { Codes(Put(r["flow"], at, shape)); return null; }
+            catch (Exception ex) { return $"{r["name"]} {string.Join('/', at)} shape {n}: {ex.GetType().Name}"; }
+        }))).OfType<string>().Order(StringComparer.Ordinal).ToList();
+        broken.Take(20).Should().BeEmpty($"{broken.Count} broke off");
+    }
 
     [Test]
     public void What_needs_a_later_piece_is_refused_plainly()

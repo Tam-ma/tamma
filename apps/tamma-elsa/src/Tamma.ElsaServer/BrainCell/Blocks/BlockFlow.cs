@@ -85,6 +85,8 @@ public sealed class BlockFlow
     public string? Id => _flow.GetValueOrDefault("workflow_id") as string;
     public string? Title => _flow.GetValueOrDefault("title") as string;
     public int Blocks => _order.Count;
+    /// <summary>The words a run of it can end with.</summary>
+    public IEnumerable<string> Outcomes => (_flow.GetValueOrDefault("outcomes") as Arr ?? []).OfType<string>();
 
     /// <summary>
     /// A flow file as it stands; null if it can't be read. It is not checked again by the rules of today: that was done when it was

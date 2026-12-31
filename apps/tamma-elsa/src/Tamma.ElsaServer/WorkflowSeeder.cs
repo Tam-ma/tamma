@@ -138,11 +138,7 @@ public class WorkflowSeeder : BackgroundService
             if (await _flowStore.FetchAsync(ct).ConfigureAwait(false) is { } set)
                 await SeedFlowSetAsync(set, state, keep: true, ct).ConfigureAwait(false);
             // Nothing new there, but the tables may have lost something or be new, or another cell knows more.
-            else if (state.Active is { } active)
-            {
-                await PublishBlocksAsync(active, state, ct).ConfigureAwait(false);
-                await OpenBlocksAsync(active, ct).ConfigureAwait(false);
-            }
+            else if (state.Active is { } active) await LookAtBlocksAsync(active, state, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -244,13 +240,20 @@ public class WorkflowSeeder : BackgroundService
         }
         // Nothing in the set runs here: the set in use stays. A cell without one takes a set that only
         // needs a newer engine, so a start can say so; it is still not ready.
-        var blocks = await PublishBlocksAsync(set, state, ct).ConfigureAwait(false);
+        var (blocks, runnable) = await PublishBlocksAsync(set, state, ct).ConfigureAwait(false) ?? default;
         if (usable.Count + blocks == 0 && (set.NeedNewerEngine.Count == 0 || state.Active is not null))
             throw new BrainFlowRefusedException(BrainFlowReasons.NoValidVersion, $"index {set.Index.Seq}");
         if (keep) await _flowStore!.KeepAsync(set, ct).ConfigureAwait(false);
         await OpenBlocksAsync(set, ct).ConfigureAwait(false);
-        state.Activate(set with { Files = usable });
+        state.Activate(set with { Files = usable, RunnableBlocks = runnable });
         _logger.LogInformation("Brain flows: index {Seq} in use, {Count} versions", set.Index.Seq, usable.Count + blocks);
+    }
+
+    /// <summary>The tables once more for the set in use. How many of its versions can run stays as it was if that can't be found out now.</summary>
+    internal async Task LookAtBlocksAsync(BrainFlowSet active, BrainFlowStoreState state, CancellationToken ct)
+    {
+        if (await PublishBlocksAsync(active, state, ct).ConfigureAwait(false) is { } now && now.Runnable != active.RunnableBlocks) state.Activate(active with { RunnableBlocks = now.Runnable });
+        await OpenBlocksAsync(active, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -259,18 +262,18 @@ public class WorkflowSeeder : BackgroundService
     /// left as it is, logged and shown in the cell's health, and that flow has no new run until it is put right. Whatever goes wrong here,
     /// the other flows go on.
     /// </summary>
-    /// <returns>How many versions a run may begin on.</returns>
-    internal async Task<int> PublishBlocksAsync(BrainFlowSet set, BrainFlowStoreState state, CancellationToken ct)
+    /// <returns>How many versions a run may begin on as far as the tables go, and how many of them aren't withdrawn. Null: the tables couldn't be asked.</returns>
+    internal async Task<(int There, int Runnable)?> PublishBlocksAsync(BrainFlowSet set, BrainFlowStoreState state, CancellationToken ct)
     {
         using var scope = _scopeFactory.CreateScope();
-        if (scope.ServiceProvider.GetService<IBlockTables>() is not { } tables) return 0;
+        if (scope.ServiceProvider.GetService<IBlockTables>() is not { } tables) return null;
         var troubles = new SortedSet<string>(StringComparer.Ordinal);
         var tooMany = new SortedSet<string>(StringComparer.Ordinal);
-        var there = 0;
+        var (there, runnable, done) = (0, 0, false);
         try
         {
             await tables.EnsureAsync(ct).ConfigureAwait(false);
-            if (tables.State != BlockTablesState.Ready) return 0;
+            if (tables.State != BlockTablesState.Ready) return null;
             var (shop, alone) = (BlockReads.Flows, BlockReads.FlowsAlone);
             // One that needs a later piece or is written in another version of the form isn't stored. It stays known, so a start says no and never takes an older one.
             var fit = set.Blocks.Where(b => BlockDefinition.Read(b.BlocksJson!).Flow is { } flow && flow.Unfit(_brainCell?.BlocksPiece ?? 0) is null).OrderBy(b => b.Version).ToList();
@@ -279,13 +282,14 @@ public class WorkflowSeeder : BackgroundService
             {
                 var refused = stored.Contains(file) ? null
                     : await tables.WorkAsync(alone, t => BlockServer.Publish(t, file.FlowId, file.Version.ToString(), file.BlocksJson!), ct).ConfigureAwait(false);
-                if (refused is null) there++;
+                if (refused is null) (there, runnable) = (there + 1, runnable + (set.Index.IsWithdrawn(file.FlowId, file.Version) ? 0 : 1));
                 else (refused == BrainFlowReasons.TooManyVersions ? tooMany : troubles).Add(file.Key);
             }
             var off = await tables.LookAsync(shop, t => set.Index.Withdrawn.Where(w => BlockServer.Withdraw(t, w.FlowId, w.Version.ToString()).Change is not null).ToList(), ct).ConfigureAwait(false);
             foreach (var (flow, version) in off)
                 await tables.WorkAsync(alone, t => BlockServer.Withdraw(t, flow, version.ToString()), ct).ConfigureAwait(false);
             troubles.UnionWith(await tables.LookAsync(shop, t => BlockServer.Damaged(t).Versions.Select(k => $"{k.Flow}@{k.Version}").ToList(), ct).ConfigureAwait(false));
+            done = true;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -296,7 +300,7 @@ public class WorkflowSeeder : BackgroundService
             _logger.LogError("Brain flows in blocks that are not published: {Flows}. At most {Most} versions of flows in this form may be stored, all flows together, and so many are there already",
                 string.Join(", ", tooMany), BlockServer.MostVersions);
         if (troubles.Count > 0) _logger.LogError("Brain flows in blocks that no new run can take, because what is kept of them contradicts itself or the store: {Flows}", string.Join(", ", troubles));
-        return there;
+        return done ? (there, runnable) : null;
     }
 
     /// <summary>

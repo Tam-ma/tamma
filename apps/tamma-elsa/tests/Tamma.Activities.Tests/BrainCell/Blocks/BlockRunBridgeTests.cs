@@ -98,12 +98,14 @@ public class BlockRunBridgeTests
         return cell;
     }
 
-    private Task<TestCell> CellOnAsync(MemoryBlockTables tables, int piece, params BrainFlowFile[] flows) => BuildCellAsync(CellPool.Desktop, flows, Time, _said, services =>
+    private Task<TestCell> CellOnAsync(MemoryBlockTables tables, int piece, params BrainFlowFile[] flows) => CellOnAsync(tables, piece, null, flows);
+    private Task<TestCell> CellOnAsync(MemoryBlockTables tables, int piece, Action<IServiceCollection>? change, params BrainFlowFile[] flows) => BuildCellAsync(CellPool.Desktop, flows, Time, _said, services =>
     {
         services.Single(d => d.ServiceType == typeof(BrainCellOptions)).ImplementationInstance.As<BrainCellOptions>().BlocksPiece = piece;
         services.AddLogging(b => b.SetMinimumLevel(LogLevel.Trace).AddProvider(_said));
         services.AddScoped<BrainCellSeatEraser>();
         services.AddSingleton<IBlockTables>(_tables = tables);
+        change?.Invoke(services);
     });
 
     private BrainFlowStoreState Store => _cell.Services.GetRequiredService<BrainFlowStoreState>();
@@ -129,11 +131,7 @@ public class BlockRunBridgeTests
     }
 
     /// <summary>What every look at the signed store does.</summary>
-    private async Task LookAsync()
-    {
-        await Seeder().PublishBlocksAsync(Store.Active!, Store, default);
-        await Seeder().OpenBlocksAsync(Store.Active!, default);
-    }
+    private Task LookAsync() => Seeder().LookAtBlocksAsync(Store.Active!, Store, default);
 
     private async Task CheckAsync()
     {
@@ -1187,12 +1185,157 @@ public class BlockRunBridgeTests
         TestContext.Out.WriteLine($"first were: {string.Join(", ", firsts.Select(f => f ? "the old one" : "the new one"))}");
     }
 
+    /// <summary>Four connections for locks, in the real database, and far more starts at once than that. All of them end, and each one begins its run.</summary>
+    [Test, Category("Postgres")]
+    public async Task More_starts_at_once_than_connections_for_locks_all_begin()
+    {
+        if (Environment.GetEnvironmentVariable(BrainCellPostgresTests.ConnEnvVar) is not { Length: > 0 } conn) { Assert.Ignore($"{BrainCellPostgresTests.ConnEnvVar} is not set."); return; }
+        await _cell.DisposeAsync();
+        var few = new Npgsql.NpgsqlConnectionStringBuilder(conn) { Timeout = 5, ApplicationName = $"few-{Guid.NewGuid():N}"[..20] }.ConnectionString;
+        _cell = await CellOnAsync(new MemoryBlockTables { Clock = () => _clock }, 1, s => s.AddSingleton<Medallion.Threading.IDistributedLockProvider>(new PostgresAdvisoryDistributedLockProvider(few, PostgresAdvisoryDistributedLockProvider.MinLockPoolSize)), Old(), Blocks());
+        _clock += BlockServer.Pause;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var got = await Task.WhenAll(Enumerable.Range(0, 40).Select(_ => Task.Run(() => SendAsync("start", Start(Guid.NewGuid().ToString())))));
+        TestContext.Out.WriteLine($"40 starts, 4 connections for locks | {watch.Elapsed.TotalMilliseconds:F0} ms");
+        got.Count(g => g.Status == 200).Should().Be(40);
+        _tables.Now.Runs.Should().HaveCount(40);
+    }
+
+    /// <summary>The same without a database, with few connections and many starts.</summary>
+    private sealed class FewConnections(int connections) : Medallion.Threading.IDistributedLockProvider, ISharedConnectionLocks
+    {
+        private readonly SemaphoreSlim _free = new(connections);
+        private readonly ConcurrentDictionary<string, SemaphoreSlim> _locks = new();
+        public readonly ConcurrentBag<string> Taken = [];
+        public Medallion.Threading.IDistributedLock CreateLock(string name) => new One(this, name);
+        public async ValueTask<Medallion.Threading.IDistributedSynchronizationHandle> AcquireAllAsync(IReadOnlyList<string> names, TimeSpan timeout, CancellationToken ct)
+        {
+            await _free.WaitAsync(ct);
+            Taken.Add(string.Join(" then ", names.Select(n => n.Split(':')[2])));
+            // Long enough for all the others to take what is free.
+            await Task.Delay(20, ct);
+            foreach (var name in names) await _locks.GetOrAdd(name, _ => new(1)).WaitAsync(ct);
+            return new Held(() => { foreach (var name in names) _locks[name].Release(); _free.Release(); });
+        }
+        private sealed class One(FewConnections all, string name) : Medallion.Threading.IDistributedLock
+        {
+            public string Name => name;
+            public ValueTask<Medallion.Threading.IDistributedSynchronizationHandle> AcquireAsync(TimeSpan? timeout = null, CancellationToken ct = default) => all.AcquireAllAsync([name], timeout ?? default, ct);
+            public async ValueTask<Medallion.Threading.IDistributedSynchronizationHandle?> TryAcquireAsync(TimeSpan timeout = default, CancellationToken ct = default) => await AcquireAsync(timeout, ct);
+            public Medallion.Threading.IDistributedSynchronizationHandle Acquire(TimeSpan? timeout = null, CancellationToken ct = default) => throw new NotSupportedException();
+            public Medallion.Threading.IDistributedSynchronizationHandle? TryAcquire(TimeSpan timeout = default, CancellationToken ct = default) => throw new NotSupportedException();
+        }
+        private sealed class Held(Action release) : Medallion.Threading.IDistributedSynchronizationHandle
+        {
+            public CancellationToken HandleLostToken => default;
+            public void Dispose() => release();
+            public ValueTask DisposeAsync() { release(); return default; }
+        }
+    }
+
+    [Test]
+    public async Task A_start_takes_both_its_locks_on_one_connection_and_always_in_the_same_order()
+    {
+        await _cell.DisposeAsync();
+        var few = new FewConnections(3);
+        _cell = await CellOnAsync(new MemoryBlockTables { Clock = () => _clock }, 1, s => s.AddSingleton<Medallion.Threading.IDistributedLockProvider>(few), Old(), Blocks());
+        _clock += BlockServer.Pause;
+        _cell.Services.GetRequiredService<BrainCellOptions>().BlockStartWithin = TimeSpan.FromSeconds(5);
+        few.Taken.Clear();
+        var got = await Task.WhenAll(Enumerable.Range(0, 24).Select(_ => Task.Run(() => SendAsync("start", Start(Guid.NewGuid().ToString())))));
+        got.Count(g => g.Status == 200).Should().Be(24);
+        few.Taken.Should().HaveCount(24).And.OnlyContain(names => names == "run then start");
+    }
+
+    private static InternalCellStartRequest OldStart(string? run = null) => StartRequest(Id, CellPool.Desktop) with { RunId = run ?? Guid.NewGuid().ToString() };
+
+    /// <summary>
+    /// The form is switched off and nobody ever made its tables: the other form's start begins, whatever a look at them finds.
+    /// No tables, a look that fails and one that hangs are no reason not to begin.
+    /// </summary>
+    [TestCase("absent"), TestCase("fails"), TestCase("hangs")]
+    public async Task With_the_form_switched_off_and_no_tables_the_other_start_begins(string look)
+    {
+        await _cell.DisposeAsync();
+        var tables = new MemoryBlockTables { Clock = () => _clock, State = BlockTablesState.Absent, Found = look == "absent" ? BlockTablesState.Absent : BlockTablesState.Unclear };
+        _cell = await CellOnAsync(tables, 0, Old());
+        if (look == "hangs") tables.BeforeLook = ct => Task.Delay(Timeout.Infinite, ct);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var begun = await _cell.Bridge(b => b.StartAsync(OldStart(), default));
+        begun.Value!.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be("old_step");
+        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(8));
+        tables.Now.Runs.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// The tables are there or were, and nobody can look into them now: a run in blocks may have this id, so the other start begins nothing
+    /// and is told to come again. An id that no such run can have isn't asked about.
+    /// </summary>
+    [TestCase(0), TestCase(1)]
+    public async Task While_nobody_can_tell_whether_an_id_is_taken_the_other_start_waits(int piece)
+    {
+        await _cell.DisposeAsync();
+        _cell = await CellAsync(1, Old(), Blocks());
+        await Good("start", Start());
+        var tables = _tables;
+        await _cell.DisposeAsync();
+        _cell = await CellOnAsync(tables, piece, Old());
+        foreach (var how in new[] { "unclear", "breaks" })
+        {
+            if (how == "unclear") (tables.State, tables.Found) = (BlockTablesState.Unclear, BlockTablesState.Unclear); else (tables.State, tables.BeforeRead) = (BlockTablesState.Ready, () => throw new IOException("MARKER"));
+            foreach (var id in new[] { RunId, Guid.NewGuid().ToString() })
+            {
+                var no = await _cell.Bridge(b => b.StartAsync(OldStart(id), default));
+                (no.StatusCode, no.Error).Should().Be((503, "instance_unavailable"), "an app sends that again");
+            }
+            (await InstancesAsync()).Should().BeEmpty();
+            (await _cell.Bridge(b => b.StartAsync(OldStart($"old-{how}"), default))).Ok.Should().BeTrue();
+            foreach (var i in await InstancesAsync()) await In(s => s.GetRequiredService<IWorkflowInstanceStore>().DeleteAsync(new WorkflowInstanceFilter { Id = i.Id }).AsTask());
+        }
+        // The next look finds them again: the taken id is taken and the free one begins.
+        (tables.State, tables.Found, tables.BeforeRead) = (BlockTablesState.Unclear, BlockTablesState.Ready, null);
+        var taken = await _cell.Bridge(b => b.StartAsync(OldStart(RunId), default));
+        (taken.StatusCode, taken.Error).Should().Be((409, "other_way"));
+        (await _cell.Bridge(b => b.StartAsync(OldStart(), default))).Ok.Should().BeTrue();
+    }
+
+    /// <summary>Another cell has made the tables and begun a run after this one had looked.</summary>
+    [TestCase(0), TestCase(1)]
+    public async Task Tables_that_came_later_are_seen_by_the_other_start(int piece)
+    {
+        await Good("start", Start());
+        var tables = _tables;
+        await _cell.DisposeAsync();
+        (tables.State, tables.Found) = (BlockTablesState.Absent, BlockTablesState.Absent);
+        _cell = await CellOnAsync(tables, piece, Old());
+        tables.Found = BlockTablesState.Ready;
+        var taken = await _cell.Bridge(b => b.StartAsync(OldStart(RunId), default));
+        (taken.StatusCode, taken.Error).Should().Be((409, "other_way"));
+    }
+
+    /// <summary>With the form switched off nobody makes the tables, and the account of a person is only called deleted after a look that has just been made.</summary>
+    [Test]
+    public async Task With_the_form_switched_off_an_account_is_deleted_only_after_a_new_look()
+    {
+        await _cell.DisposeAsync();
+        var tables = new MemoryBlockTables { Clock = () => _clock, State = BlockTablesState.Absent, Found = BlockTablesState.Absent };
+        _cell = await CellOnAsync(tables, 0, Old());
+        Task<BrainCellResult<EraseSeatResponse>> Erase() => In(s => s.GetRequiredService<BrainCellSeatEraser>().EraseAsync(Me, default));
+        (await Erase()).Ok.Should().BeTrue();
+        tables.Found = BlockTablesState.Unclear;
+        var no = await Erase();
+        (no.StatusCode, no.Error).Should().Be((503, BrainCellSeatEraser.NotCompleteError));
+        tables.Found = BlockTablesState.Absent;
+        (await Erase()).Ok.Should().BeTrue();
+    }
+
     /// <summary>If the tables can't be made, the other form goes on as before and this one gives no clear answer. Later they may come.</summary>
     [TestCase(false), TestCase(true)]
     public async Task Without_the_tables_the_other_form_goes_on_and_this_one_says_nothing_for_sure(bool surelyAbsent)
     {
         await Good("start", Start());
         _tables.State = surelyAbsent ? BlockTablesState.Absent : BlockTablesState.Unclear;
+        _tables.Found = _tables.State;
         foreach (var (what, send) in new[] { ("start", Start()), ("report", Looked()), ("where", Only()), ("end", Only()) }) await No(what, send, 503, "instance_unavailable");
         // Whether there are open runs is only sure if there can't be any.
         if (surelyAbsent) (await ListedAsync()).Should().BeEmpty(); else await No("active", List(), 503, "instance_unavailable");
@@ -1204,8 +1347,31 @@ public class BlockRunBridgeTests
         var erased = await In(s => s.GetRequiredService<BrainCellSeatEraser>().EraseAsync(Other(seat: "nobody"), default));
         erased.Ok.Should().Be(surelyAbsent);
 
-        _tables.State = BlockTablesState.Ready;
+        _tables.Found = BlockTablesState.Ready;
         ((int)(await Good("report", Looked()))["number"]!).Should().Be(2);
+    }
+
+    // ── A cell that only has flows in blocks ────────────────────────────────
+
+    /// <summary>All its flows are in this form. It is ready and lists them, as long as one of them can run.</summary>
+    [Test]
+    public async Task A_cell_with_flows_in_blocks_only_is_ready()
+    {
+        await _cell.DisposeAsync();
+        _cell = await CellAsync(1, Blocks());
+        Store.Active!.Files.Should().BeEmpty();
+        Store.Unavailable.Should().BeNull();
+        (await Good("catalog", new JsonObject { ["blocks_v1"] = true }))["blocks_v1_workflows"]!.AsArray().Should().ContainSingle();
+        await Good("start", Start());
+
+        // A next look that can't get at the tables doesn't change what the cell can run; one that finds nothing that runs does.
+        (_tables.State, _tables.Found) = (BlockTablesState.Unclear, BlockTablesState.Unclear);
+        await LookAsync();
+        Store.Unavailable.Should().BeNull();
+        _tables.Found = BlockTablesState.Ready;
+        Store.Activate(Store.Active! with { Index = Store.Active!.Index with { Withdrawn = [(Id, FlowSemVer.Parse("2.0.0"))] } });
+        await LookAsync();
+        Store.Unavailable.Should().Be("no_valid_version");
     }
 
     [Test]
@@ -1926,7 +2092,11 @@ public class BlockRunBridgeTests
         foreach (var state in new[] { BlockTablesState.Unclear, BlockTablesState.Absent })
         {
             _tables.State = state;
-            (await Health()).Should().Contain($"\"tables\":\"{state.ToString().ToLowerInvariant()}\",\"open_runs\":{(state == BlockTablesState.Absent ? "0" : "null")}");
+            (await Health()).Should().Contain(state == BlockTablesState.Absent ? """
+                "tables":"absent","may_make_tables":true,"open_runs":0
+                """.Trim() : """
+                "tables":"unclear","may_make_tables":null,"open_runs":null
+                """.Trim());
         }
     }
 
@@ -2002,6 +2172,36 @@ public class BlockRunBridgeTests
         JsonSerializer.Serialize(new { _tables.Now.Runs, _tables.Now.Notes }).Should().NotContain(Me.SeatId);
         await No("where", Only(), 404, "unknown_run");
         (await In(s => s.GetRequiredService<BrainCellSeatEraser>().EraseAsync(Me, default))).Value!.Deleted.Should().Be(0, "it can be asked again");
+    }
+
+    /// <summary>The start was signed in before the account was deleted and comes after it, for an hour at most. It is told to come again, and nothing of the person is there.</summary>
+    [TestCase(true), TestCase(false)]
+    public async Task A_start_that_comes_after_the_account_was_deleted_begins_nothing(bool hadRuns)
+    {
+        if (hadRuns) await AtFileIssueAsync();
+        (await In(s => s.GetRequiredService<BrainCellSeatEraser>().EraseAsync(Me, default))).Ok.Should().BeTrue();
+        await Waits();
+        _clock += TimeSpan.FromMinutes(59);
+        await Waits();
+        (_tables.Now.Runs.Count, _tables.Now.Notes.Count, _tables.Now.Ends.Count).Should().Be((0, 0, 0));
+        await Good("start", Start(), Other(seat: "somebody-else"));
+        _clock += TimeSpan.FromMinutes(2);
+        await Begins();
+    }
+
+    /// <summary>The same when the deletion comes between the start's look and its write.</summary>
+    [Test]
+    public async Task A_start_that_is_overtaken_by_the_deletion_of_its_account_begins_nothing()
+    {
+        var once = 0;
+        _tables.BeforeSave = async change =>
+        {
+            if (change.Saved is null || Interlocked.Exchange(ref once, 1) == 1) return;
+            (await In(s => s.GetRequiredService<BrainCellSeatEraser>().EraseAsync(Me, default))).Ok.Should().BeTrue();
+        };
+        await Waits();
+        once.Should().Be(1);
+        (_tables.Now.Runs.Count, _tables.Now.Notes.Count).Should().Be((0, 0));
     }
 
     private static IEnumerable<TestCaseData> HalfRuns()

@@ -61,7 +61,7 @@ public class BlockRepairTests
     {
         if (withdrawn) await _tables.WithdrawAsync();
         var whole = _tables.Now;
-        foreach (var marks in new[] { whole.Marks.Clear(), whole.Marks.SetItem(Key, whole.Marks[Key] with { Hash = new string('0', 64) }), whole.Marks.SetItem(Key, whole.Marks[Key] with { Withdrawn = !withdrawn }) })
+        foreach (var marks in new[] { whole.Marks.Clear(), whole.Marks.SetItem(Key, whole.Marks[Key] with { Hash = new string('0', 64) }) })
         {
             _tables.Now = whole with { Marks = marks };
             (await _tables.StartAsync(NewId())).StatusCode.Should().Be(500);
@@ -69,6 +69,20 @@ public class BlockRepairTests
             _tables.Now.Marks.Should().Equal(whole.Marks);
             (await Asked("check")).Exit.Should().Be(0);
         }
+    }
+
+    /// <summary>One of the two places has lost the withdrawal. It counts whichever it is, and after the repair it stands in both again.</summary>
+    [TestCase(true), TestCase(false)]
+    public async Task A_withdrawal_that_stands_in_one_place_is_never_lifted(bool onTheMark)
+    {
+        _tables.Now = onTheMark ? _whole with { Marks = _whole.Marks.SetItem(Key, _whole.Marks[Key] with { Withdrawn = true }) } : _whole with { Withdrawn = [Key] };
+        (await _tables.StartAsync(NewId())).StatusCode.Should().Be(500);
+        (await _tables.LookAsync(BlockReads.Flows, t => BlockServer.Catalog(t, _ => null, [], 1), default)).Withdrawn.Should().Equal([new(Flow, First)]);
+        (await Asked("write-mark", Flow, First, _file)).Should().Be((0, "written"));
+        (_tables.Now.Marks[Key].Withdrawn, _tables.Now.Withdrawn.Contains(Key)).Should().Be((true, true));
+        (await Asked("check")).Exit.Should().Be(0);
+        (await _tables.StartAsync(NewId())).Error.Should().Be("withdrawn");
+        Good(await _tables.ReportAsync(_run, Report(3))).Ended.Should().Be("completed", "a run that is there goes on");
     }
 
     [Test]
@@ -89,6 +103,8 @@ public class BlockRepairTests
             await Refused(lost, "other_content", "write-mark", Flow, First, wrong);
             await Refused(lost with { Flows = lost.Flows.Clear() }, "definition_lost", "write-mark", Flow, First, _file);
             await Refused(lost with { Flows = lost.Flows.SetItem(Key, other.BlocksJson!) }, "a_run_says_otherwise", "write-mark", Flow, First, wrong);
+            // The mark is still the right one, and so is the run; only the definition was exchanged.
+            await Refused(_whole with { Flows = lost.Flows.SetItem(Key, other.BlocksJson!) }, "a_run_says_otherwise", "write-mark", Flow, First, wrong);
             foreach (var file in new[] { broken, Path.Combine(Path.GetTempPath(), NewId()) }) await Refused(lost, "wrong_flow_file", "write-mark", Flow, First, file);
             await Refused(lost, "wrong_flow_file", "write-mark", Flow, "2.1.0", _file);
             await Refused(lost, "wrong_flow_file", "write-mark", "other-flow", First, _file);
@@ -103,7 +119,7 @@ public class BlockRepairTests
     [Test]
     public async Task The_note_is_written_from_a_record_that_was_put_right()
     {
-        foreach (var notes in new[] { _whole.Notes.Clear(), _whole.Notes.SetItem(_run, new("me", new string('0', 64))), _whole.Notes.SetItem(_run, new("somebody else", _whole.Notes[_run].Hash)) })
+        foreach (var notes in new[] { _whole.Notes.Clear(), _whole.Notes.SetItem(_run, new("me", new string('0', 64))) })
         {
             _tables.Now = _whole with { Notes = notes };
             (await _tables.WhereAsync(_run)).Value.Should().BeNull();
@@ -111,6 +127,52 @@ public class BlockRepairTests
             _tables.Now.Notes.Should().Equal(_whole.Notes);
             Good(await _tables.ReportAsync(_run, Report(3))).Ended.Should().Be("completed");
         }
+    }
+
+    /// <summary>The note is still there and says something else than the record. It is never thrown away for that.</summary>
+    [Test]
+    public async Task No_note_is_written_against_what_the_one_that_is_there_proves()
+    {
+        var was = _whole.Runs[0].Run;
+        BlockContents With(BlockRunRow record, BlockNoteRow note) => _whole with { Runs = [(_run, record)], Notes = _whole.Notes.SetItem(_run, note) };
+        BlockNoteRow Of(BlockRunRow record) => BlockStored.NoteOf(_run, record)!;
+        (await _tables.PublishAsync(Sample, "2.1.0")).Should().BeNull();
+        var second = _tables.Now;
+        foreach (var (why, on) in new[]
+        {
+            ("note_names_another_person", With(was, new("somebody else", _whole.Notes[_run].Hash))),
+            ("note_names_another_person", With(was, new("somebody else", new string('0', 64)))),
+            ("note_names_another_person", With(was with { Person = "somebody else" }, Of(was))),
+            ("note_proves_another_end", With(was, Of(was with { Ended = BlockFlow.Cancelled }))),
+            ("note_proves_another_end", With(was, Of(was with { Ended = "completed" }))),
+            ("note_proves_another_end", With(was with { Ended = BlockFlow.Cancelled }, Of(was))),
+            ("note_proves_another_end", With(was, Of(was with { Ended = "stopped" })) with { Ends = [BlockStored.EndOf(_run, "me")] }),
+            ("note_proves_another_version", With(was with { Version = "2.1.0" }, Of(was)) with { Flows = second.Flows, Marks = second.Marks }),
+        })
+        {
+            _tables.Now = on;
+            (await Asked("write-note", _run)).Should().Be((1, $"nothing written: {why}"));
+            _tables.Now.Should().BeSameAs(on);
+        }
+        // What it proves can be put into the record, and then nothing has to be written any more, or the same once more.
+        _tables.Now = With(was with { Ended = BlockFlow.Cancelled }, Of(was with { Ended = BlockFlow.Cancelled }));
+        (await Asked("write-note", _run)).Should().Be((0, "written"));
+        Good(await _tables.WhereAsync(_run)).Ended.Should().Be(BlockFlow.Cancelled);
+    }
+
+    /// <summary>After an account was deleted nothing of it is brought back for an hour, also not by whoever runs the server.</summary>
+    [Test]
+    public async Task No_note_is_written_for_a_person_whose_account_was_just_deleted()
+    {
+        var now = new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        _tables.Clock = () => now;
+        (await _tables.EraseAsync("me")).Should().BeEmpty();
+        _tables.Now = _tables.Now with { Runs = _whole.Runs };
+        var back = _tables.Now;
+        (await Asked("write-note", _run)).Should().Be((1, "nothing written: account_deleted"));
+        _tables.Now.Should().BeSameAs(back);
+        now += TimeSpan.FromMinutes(61);
+        (await Asked("write-note", _run)).Should().Be((0, "written"));
     }
 
     [Test]

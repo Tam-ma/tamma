@@ -137,7 +137,7 @@ builder.Services.AddSingleton(distributedLockProvider);
 var runClaimFence = new Tamma.ElsaServer.BrainCell.PostgresRunClaimFence(connectionString);
 if (brainCell is { Enabled: true, Pool: Tamma.ElsaServer.BrainCell.CellPool.Desktop })
     builder.Services.AddSingleton<Tamma.ElsaServer.BrainCell.Blocks.IBlockTables>(sp => new Tamma.ElsaServer.BrainCell.Blocks.PostgresBlockTables(
-        connectionString, sp.GetRequiredService<ILogger<Tamma.ElsaServer.BrainCell.Blocks.PostgresBlockTables>>()));
+        connectionString, sp.GetRequiredService<ILogger<Tamma.ElsaServer.BrainCell.Blocks.PostgresBlockTables>>(), makes: brainCell.BlocksPiece > 0));
 var runClaimSaveInterceptor = new Tamma.ElsaServer.BrainCell.RunClaimFencingSaveChangesInterceptor();
 var runClaimCommandInterceptor = new Tamma.ElsaServer.BrainCell.RunClaimFencingCommandInterceptor();
 builder.Services.AddSingleton<Tamma.ElsaServer.BrainCell.IRunClaimFence>(runClaimFence);

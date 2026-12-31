@@ -75,7 +75,8 @@ public sealed class BrainCellSeatEraser(
 
     /// <summary>
     /// The seat's runs in the form <c>blocks.v1</c>: record, note and separate end of each go together. What may be the seat's and can't be
-    /// told apart from somebody else's stays as it is, its id is logged for whoever runs the server, and the answer is not "complete".
+    /// told apart from somebody else's stays as it is, its id is logged for whoever runs the server, and the answer is not "complete". It
+    /// waits a moment for starts of this seat that are under way; if they take longer, that isn't "complete" either.
     /// </summary>
     private async Task<(int Deleted, int Unclear)> EraseInBlocksAsync(InternalCaller caller, CancellationToken ct)
     {
@@ -84,14 +85,10 @@ public sealed class BrainCellSeatEraser(
         try
         {
             if (tables.State != BlockTablesState.Ready) await tables.EnsureAsync(ct).ConfigureAwait(false);
-            // They are surely not there, so nothing in them is the seat's.
+            // They are not there, as this very look has seen, so nothing in them is the seat's.
             if (tables.State == BlockTablesState.Absent) return default;
             var person = ElsaBrainCellBridgeService.PersonOf(caller);
-            var (count, left) = await tables.WorkAsync(new BlockReads([], Person: person, Alone: BlockAlone.Ends), t =>
-            {
-                var (change, stays) = BlockServer.Erase(t, person);
-                return ((change?.RemovedRuns.Count ?? 0, stays), change);
-            }, ct).ConfigureAwait(false);
+            var (count, left) = await tables.WorkAsync(BlockReads.Erase(person), t => BlockServer.Erase(t, person) is var (change, stays) ? ((change.RemovedRuns.Count, stays), change) : default, ct).ConfigureAwait(false);
             foreach (var id in left) logger.LogError("Seat erase left run {RunId} as it is: nobody can tell whose it is until it is put right.", id);
             return (count, left.Count);
         }
