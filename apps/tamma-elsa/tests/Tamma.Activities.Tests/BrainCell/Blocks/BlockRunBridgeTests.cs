@@ -99,14 +99,34 @@ public class BlockRunBridgeTests
     }
 
     private Task<TestCell> CellOnAsync(MemoryBlockTables tables, int piece, params BrainFlowFile[] flows) => CellOnAsync(tables, piece, null, flows);
-    private Task<TestCell> CellOnAsync(MemoryBlockTables tables, int piece, Action<IServiceCollection>? change, params BrainFlowFile[] flows) => BuildCellAsync(CellPool.Desktop, flows, Time, _said, services =>
+    private Task<TestCell> CellOnAsync(MemoryBlockTables tables, int piece, Action<IServiceCollection>? change, params BrainFlowFile[] flows) => LockedAsync(tables, BuildCellAsync(CellPool.Desktop, flows, Time, _said, services =>
     {
         services.Single(d => d.ServiceType == typeof(BrainCellOptions)).ImplementationInstance.As<BrainCellOptions>().BlocksPiece = piece;
         services.AddLogging(b => b.SetMinimumLevel(LogLevel.Trace).AddProvider(_said));
         services.AddScoped<BrainCellSeatEraser>();
         services.AddSingleton<IBlockTables>(_tables = tables);
         change?.Invoke(services);
-    });
+    }));
+
+    /// <summary>A start in blocks takes its locks where the other form's start takes them.</summary>
+    private static async Task<TestCell> LockedAsync(MemoryBlockTables tables, Task<TestCell> building)
+    {
+        var cell = await building;
+        var locks = cell.Services.GetRequiredService<Medallion.Threading.IDistributedLockProvider>();
+        WorkflowInstanceLock.IsEffectiveDistributedLock(locks).Should().BeTrue("otherwise the other form's start takes them elsewhere");
+        tables.Take = async (names, ct) =>
+        {
+            var held = new Stack<IAsyncDisposable>();
+            foreach (var name in names) held.Push(await locks.CreateLock(name).AcquireAsync(TimeSpan.FromSeconds(30), ct));
+            return new Given(held);
+        };
+        return cell;
+    }
+
+    private sealed class Given(Stack<IAsyncDisposable> held) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync() { while (held.TryPop(out var one)) await one.DisposeAsync(); }
+    }
 
     private BrainFlowStoreState Store => _cell.Services.GetRequiredService<BrainFlowStoreState>();
     private Tamma.ElsaServer.WorkflowSeeder Seeder() => new(_cell.Services.GetRequiredService<IServiceScopeFactory>(), _cell.Services.GetRequiredService<IConfiguration>(),
@@ -1185,79 +1205,151 @@ public class BlockRunBridgeTests
         TestContext.Out.WriteLine($"first were: {string.Join(", ", firsts.Select(f => f ? "the old one" : "the new one"))}");
     }
 
-    /// <summary>Four connections for locks, in the real database, and far more starts at once than that. All of them end, and each one begins its run.</summary>
-    [Test, Category("Postgres")]
-    public async Task More_starts_at_once_than_connections_for_locks_all_begin()
-    {
-        if (Environment.GetEnvironmentVariable(BrainCellPostgresTests.ConnEnvVar) is not { Length: > 0 } conn) { Assert.Ignore($"{BrainCellPostgresTests.ConnEnvVar} is not set."); return; }
-        await _cell.DisposeAsync();
-        var few = new Npgsql.NpgsqlConnectionStringBuilder(conn) { Timeout = 5, ApplicationName = $"few-{Guid.NewGuid():N}"[..20] }.ConnectionString;
-        _cell = await CellOnAsync(new MemoryBlockTables { Clock = () => _clock }, 1, s => s.AddSingleton<Medallion.Threading.IDistributedLockProvider>(new PostgresAdvisoryDistributedLockProvider(few, PostgresAdvisoryDistributedLockProvider.MinLockPoolSize)), Old(), Blocks());
-        _clock += BlockServer.Pause;
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        var got = await Task.WhenAll(Enumerable.Range(0, 40).Select(_ => Task.Run(() => SendAsync("start", Start(Guid.NewGuid().ToString())))));
-        TestContext.Out.WriteLine($"40 starts, 4 connections for locks | {watch.Elapsed.TotalMilliseconds:F0} ms");
-        got.Count(g => g.Status == 200).Should().Be(40);
-        _tables.Now.Runs.Should().HaveCount(40);
-    }
-
-    /// <summary>The same without a database, with few connections and many starts.</summary>
-    private sealed class FewConnections(int connections) : Medallion.Threading.IDistributedLockProvider, ISharedConnectionLocks
-    {
-        private readonly SemaphoreSlim _free = new(connections);
-        private readonly ConcurrentDictionary<string, SemaphoreSlim> _locks = new();
-        public readonly ConcurrentBag<string> Taken = [];
-        public Medallion.Threading.IDistributedLock CreateLock(string name) => new One(this, name);
-        public async ValueTask<Medallion.Threading.IDistributedSynchronizationHandle> AcquireAllAsync(IReadOnlyList<string> names, TimeSpan timeout, CancellationToken ct)
-        {
-            await _free.WaitAsync(ct);
-            Taken.Add(string.Join(" then ", names.Select(n => n.Split(':')[2])));
-            // Long enough for all the others to take what is free.
-            await Task.Delay(20, ct);
-            foreach (var name in names) await _locks.GetOrAdd(name, _ => new(1)).WaitAsync(ct);
-            return new Held(() => { foreach (var name in names) _locks[name].Release(); _free.Release(); });
-        }
-        private sealed class One(FewConnections all, string name) : Medallion.Threading.IDistributedLock
-        {
-            public string Name => name;
-            public ValueTask<Medallion.Threading.IDistributedSynchronizationHandle> AcquireAsync(TimeSpan? timeout = null, CancellationToken ct = default) => all.AcquireAllAsync([name], timeout ?? default, ct);
-            public async ValueTask<Medallion.Threading.IDistributedSynchronizationHandle?> TryAcquireAsync(TimeSpan timeout = default, CancellationToken ct = default) => await AcquireAsync(timeout, ct);
-            public Medallion.Threading.IDistributedSynchronizationHandle Acquire(TimeSpan? timeout = null, CancellationToken ct = default) => throw new NotSupportedException();
-            public Medallion.Threading.IDistributedSynchronizationHandle? TryAcquire(TimeSpan timeout = default, CancellationToken ct = default) => throw new NotSupportedException();
-        }
-        private sealed class Held(Action release) : Medallion.Threading.IDistributedSynchronizationHandle
-        {
-            public CancellationToken HandleLostToken => default;
-            public void Dispose() => release();
-            public ValueTask DisposeAsync() { release(); return default; }
-        }
-    }
-
+    /// <summary>Both locks are taken in one order before anything is looked for, and by whoever writes.</summary>
     [Test]
-    public async Task A_start_takes_both_its_locks_on_one_connection_and_always_in_the_same_order()
+    public async Task A_start_takes_both_its_locks_always_in_the_same_order()
     {
-        await _cell.DisposeAsync();
-        var few = new FewConnections(3);
-        _cell = await CellOnAsync(new MemoryBlockTables { Clock = () => _clock }, 1, s => s.AddSingleton<Medallion.Threading.IDistributedLockProvider>(few), Old(), Blocks());
-        _clock += BlockServer.Pause;
-        _cell.Services.GetRequiredService<BrainCellOptions>().BlockStartWithin = TimeSpan.FromSeconds(5);
-        few.Taken.Clear();
+        var (take, taken) = (_tables.Take!, new ConcurrentBag<string>());
+        _tables.Take = (names, ct) => { taken.Add(string.Join(" then ", names.Select(n => n.Split(':')[2]))); return take(names, ct); };
         var got = await Task.WhenAll(Enumerable.Range(0, 24).Select(_ => Task.Run(() => SendAsync("start", Start(Guid.NewGuid().ToString())))));
         got.Count(g => g.Status == 200).Should().Be(24);
-        few.Taken.Should().HaveCount(24).And.OnlyContain(names => names == "run then start");
+        taken.Should().HaveCount(24).And.OnlyContain(names => names == "run then start");
+    }
+
+    // ── Both forms on a real database ───────────────────────────────────────
+
+    /// <summary>The tables and the locks of these cells are in a real database, with few connections; its flows are through their pause.</summary>
+    private async Task<(string Conn, string Schema, PostgresBlockTables Tables)> OnPostgresAsync(int piece = 1)
+    {
+        if (Environment.GetEnvironmentVariable(BrainCellPostgresTests.ConnEnvVar) is not { Length: > 0 } conn) Assert.Ignore($"{BrainCellPostgresTests.ConnEnvVar} is not set.");
+        conn = Environment.GetEnvironmentVariable(BrainCellPostgresTests.ConnEnvVar)!;
+        await _cell.DisposeAsync();
+        var few = new Npgsql.NpgsqlConnectionStringBuilder(conn) { Timeout = 5, MaxPoolSize = 4, ApplicationName = $"few-{Guid.NewGuid():N}"[..20] }.ConnectionString;
+        var schema = $"blocks_{Guid.NewGuid():N}"[..20];
+        PostgresBlockTables Of(int on) => new(few, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, schema, makes: on > 0, PostgresAdvisoryDistributedLockProvider.BuildLockConnectionString(few, 4));
+        Action<IServiceCollection> With(PostgresBlockTables tables) => s => s.AddSingleton<IBlockTables>(tables).AddSingleton<Medallion.Threading.IDistributedLockProvider>(new PostgresAdvisoryDistributedLockProvider(few, 4));
+        var tables = Of(1);
+        _cell = await CellOnAsync(new MemoryBlockTables(), 1, With(tables), Old(), Blocks());
+        await SqlAsync(conn, $"UPDATE \"{schema}\".tamma_brain_block_flow_openings SET since = since - interval '10 minutes'");
+        if (piece > 0) return (conn, schema, tables);
+        await _cell.DisposeAsync();
+        tables = Of(0);
+        _cell = await CellOnAsync(new MemoryBlockTables(), 0, With(tables), Old(), Blocks());
+        return (conn, schema, tables);
+    }
+
+    private static async Task<long> SqlAsync(string conn, string sql)
+    {
+        await using var c = new Npgsql.NpgsqlConnection(conn);
+        await c.OpenAsync();
+        await using var command = new Npgsql.NpgsqlCommand(sql, c);
+        return await command.ExecuteScalarAsync() is long n ? n : 0;
+    }
+
+    /// <summary>An id begins one way only, also where each form takes the locks in its own way: both are the same in the database.</summary>
+    [Test, Category("Postgres")]
+    public async Task Of_two_starts_with_one_id_in_both_forms_one_begins_also_in_a_real_database()
+    {
+        var (conn, schema, tables) = await OnPostgresAsync();
+        try
+        {
+            for (var n = 0; n < 12; n++)
+            {
+                var run = Guid.NewGuid().ToString();
+                // The start in blocks has written and waits before its commit, so the other one has all the time to begin.
+                var written = new TaskCompletionSource();
+                tables.BeforeCommit = n % 2 == 0 ? () => { written.TrySetResult(); return Task.Delay(300); } : null;
+                var @new = Task.Run(() => SendAsync("start", Start(run)));
+                if (n % 2 == 0) await Task.WhenAny(written.Task, @new);
+                var a = await _cell.Bridge(b => b.StartAsync(OldStart(run), default));
+                var b = await @new;
+                (a.Ok, b.Status == 200).Should().Match<(bool Old, bool New)>(r => r.Old != r.New);
+                (a.Ok ? b.Code : a.Error).Should().Be("other_way");
+                ((await InstancesAsync()).Count(i => i.CorrelationId == run) + await SqlAsync(conn, $"SELECT count(*) FROM \"{schema}\".tamma_brain_block_runs WHERE run_id = '{run}'")).Should().Be(1);
+            }
+        }
+        finally { await SqlAsync(conn, $"DROP SCHEMA \"{schema}\" CASCADE"); }
+    }
+
+    /// <summary>
+    /// A start in blocks has looked for the other form's run and has written, but its connection ends before the commit. So its locks are
+    /// free, the other form begins with this id, and no run in blocks is there.
+    /// </summary>
+    [Test, Category("Postgres")]
+    public async Task A_start_whose_connection_ends_leaves_the_id_to_the_other_form()
+    {
+        var (conn, schema, tables) = await OnPostgresAsync();
+        try
+        {
+            var run = Guid.NewGuid().ToString();
+            BrainCellResult<InternalCellDirectiveResponse>? old = null;
+            tables.BeforeCommit = async () =>
+            {
+                await PostgresBlockTablesTests.EndHolderAsync(conn, $"tamma:brain-cell:start:{Me.TenantId}:{run}");
+                old = await _cell.Bridge(b => b.StartAsync(OldStart(run), default));
+            };
+            var (status, code, _) = await SendAsync("start", Start(run));
+            tables.BeforeCommit = null;
+            old!.Ok.Should().BeTrue();
+            (status, code).Should().Be((503, "instance_unavailable"));
+            (await SqlAsync(conn, $"SELECT count(*) FROM \"{schema}\".tamma_brain_block_runs")).Should().Be(0);
+            (await InstancesAsync()).Should().ContainSingle(i => i.CorrelationId == run);
+        }
+        finally { await SqlAsync(conn, $"DROP SCHEMA \"{schema}\" CASCADE"); }
+    }
+
+    /// <summary>Four connections for locks and four for all else, and far more starts at once than that, of both forms. All of them end, and each one begins its run.</summary>
+    [TestCase(0), TestCase(1), Category("Postgres")]
+    public async Task More_starts_at_once_than_connections_all_begin(int piece)
+    {
+        var (conn, schema, _) = await OnPostgresAsync(piece);
+        try
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var old = Enumerable.Range(0, 24).Select(_ => Task.Run(async () => (await _cell.Bridge(b => b.StartAsync(OldStart(), default))).Ok)).ToList();
+            var @new = Enumerable.Range(0, piece == 0 ? 0 : 40).Select(_ => Task.Run(async () => (await SendAsync("start", Start(Guid.NewGuid().ToString()))).Status == 200)).ToList();
+            (await Task.WhenAll(old.Concat(@new))).Should().OnlyContain(begun => begun);
+            TestContext.Out.WriteLine($"{old.Count} starts of the other form and {@new.Count} in blocks, 4 connections for locks and 4 for all else | {watch.Elapsed.TotalMilliseconds:F0} ms");
+            (await SqlAsync(conn, $"SELECT count(*) FROM \"{schema}\".tamma_brain_block_runs")).Should().Be(@new.Count);
+        }
+        finally { await SqlAsync(conn, $"DROP SCHEMA \"{schema}\" CASCADE"); }
+    }
+
+    /// <summary>Somebody holds a table for a long time. The other form's start says that nobody can tell now, before a gateway gives up; afterwards it begins.</summary>
+    [TestCase(0), TestCase(1), Category("Postgres")]
+    public async Task While_a_table_is_held_the_other_start_is_told_to_come_again_and_soon(int piece)
+    {
+        var (conn, schema, _) = await OnPostgresAsync(piece);
+        try
+        {
+            await using (var c = new Npgsql.NpgsqlConnection(conn))
+            {
+                await c.OpenAsync();
+                await using var tx = await c.BeginTransactionAsync();
+                await using (var hold = new Npgsql.NpgsqlCommand($"LOCK TABLE \"{schema}\".tamma_brain_block_runs IN ACCESS EXCLUSIVE MODE", c)) await hold.ExecuteNonQueryAsync();
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                var no = await _cell.Bridge(b => b.StartAsync(OldStart(), default));
+                (no.StatusCode, no.Error).Should().Be((503, "instance_unavailable"));
+                watch.Elapsed.Should().BeGreaterThan(TimeSpan.FromSeconds(1.5)).And.BeLessThan(TimeSpan.FromSeconds(4));
+                (await InstancesAsync()).Should().BeEmpty();
+            }
+            (await _cell.Bridge(b => b.StartAsync(OldStart(), default))).Ok.Should().BeTrue();
+        }
+        finally { await SqlAsync(conn, $"DROP SCHEMA \"{schema}\" CASCADE"); }
     }
 
     private static InternalCellStartRequest OldStart(string? run = null) => StartRequest(Id, CellPool.Desktop) with { RunId = run ?? Guid.NewGuid().ToString() };
 
     /// <summary>
-    /// The form is switched off and nobody ever made its tables: the other form's start begins, whatever a look at them finds.
-    /// No tables, a look that fails and one that hangs are no reason not to begin.
+    /// The form is switched off and nobody ever made its tables: the other form's start begins. What this cell's own look finds or found has
+    /// no part in that, also if it fails or hangs.
     /// </summary>
     [TestCase("absent"), TestCase("fails"), TestCase("hangs")]
     public async Task With_the_form_switched_off_and_no_tables_the_other_start_begins(string look)
     {
         await _cell.DisposeAsync();
-        var tables = new MemoryBlockTables { Clock = () => _clock, State = BlockTablesState.Absent, Found = look == "absent" ? BlockTablesState.Absent : BlockTablesState.Unclear };
+        var tables = new MemoryBlockTables { Clock = () => _clock, State = look == "fails" ? BlockTablesState.Unclear : BlockTablesState.Absent, Found = BlockTablesState.Absent };
+        if (look == "fails") tables.BeforeLook = _ => throw new IOException("MARKER");
         _cell = await CellOnAsync(tables, 0, Old());
         if (look == "hangs") tables.BeforeLook = ct => Task.Delay(Timeout.Infinite, ct);
         var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -1299,6 +1391,20 @@ public class BlockRunBridgeTests
         (await _cell.Bridge(b => b.StartAsync(OldStart(), default))).Ok.Should().BeTrue();
     }
 
+    /// <summary>Not even whether there are tables can be asked: the database isn't there. With the form switched off that is answered as always then; with it, the app is told to come again.</summary>
+    [TestCase(0), TestCase(1)]
+    public async Task If_the_database_cannot_be_asked_at_all_the_other_start_begins_nothing(int piece)
+    {
+        var tables = _tables;
+        await _cell.DisposeAsync();
+        _cell = await CellOnAsync(tables, piece, Old());
+        tables.BeforeAsk = _ => throw new IOException("MARKER");
+        Task<BrainCellResult<InternalCellDirectiveResponse>> Begin() => _cell.Bridge(b => b.StartAsync(OldStart(), default));
+        if (piece == 0) await FluentActions.Awaiting(() => Begin()).Should().ThrowAsync<IOException>();
+        else (await Begin()).StatusCode.Should().Be(503);
+        (await InstancesAsync()).Should().BeEmpty();
+    }
+
     /// <summary>Another cell has made the tables and begun a run after this one had looked.</summary>
     [TestCase(0), TestCase(1)]
     public async Task Tables_that_came_later_are_seen_by_the_other_start(int piece)
@@ -1311,6 +1417,46 @@ public class BlockRunBridgeTests
         tables.Found = BlockTablesState.Ready;
         var taken = await _cell.Bridge(b => b.StartAsync(OldStart(RunId), default));
         (taken.StatusCode, taken.Error).Should().Be((409, "other_way"));
+    }
+
+    /// <summary>
+    /// The form is switched off here and this cell has never seen the tables. Another one has made them and begun a run, and this one's own
+    /// look hangs. That the id is taken is still known, and one that is free begins.
+    /// </summary>
+    [Test]
+    public async Task A_cell_that_never_saw_the_tables_knows_a_taken_id_also_while_its_own_look_hangs()
+    {
+        await Good("start", Start());
+        var tables = new MemoryBlockTables { Clock = () => _clock, State = BlockTablesState.Absent, Found = BlockTablesState.Absent, Now = _tables.Now };
+        await _cell.DisposeAsync();
+        _cell = await CellOnAsync(tables, 0, Old());
+        (tables.Found, tables.BeforeLook) = (BlockTablesState.Ready, ct => Task.Delay(Timeout.Infinite, ct));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var taken = await _cell.Bridge(b => b.StartAsync(OldStart(RunId), default)).WaitAsync(TimeSpan.FromSeconds(20));
+        (taken.StatusCode, taken.Error).Should().Be((409, "other_way"));
+        (await InstancesAsync()).Should().BeEmpty();
+        (await _cell.Bridge(b => b.StartAsync(OldStart(), default)).WaitAsync(TimeSpan.FromSeconds(20))).Ok.Should().BeTrue();
+        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(2));
+    }
+
+    /// <summary>Another cell has the form switched on and has made the tables. This one looks into them and writes nothing, whatever its index says; what is withdrawn there counts for it all the same.</summary>
+    [Test]
+    public async Task With_the_form_switched_off_a_new_index_writes_nothing()
+    {
+        var tables = _tables;
+        await _cell.DisposeAsync();
+        _cell = await CellOnAsync(tables, 0, Old(), Blocks(), Another());
+        var before = tables.Now;
+        await IndexAsync([Old(), Blocks(), Another()], withdrawn: ["2.0.0"], off: ["other-flow"]);
+        tables.Now.Should().BeSameAs(before);
+        Store.Active!.RunnableBlocks.Should().Be(0);
+        Store.UnclearBlocks.Should().BeEmpty();
+
+        // The same index in a cell that has the form writes both.
+        _cell.Services.GetRequiredService<BrainCellOptions>().BlocksPiece = 1;
+        await LookAsync();
+        tables.Now.Withdrawn.Should().Contain(new BlockKey(Id, "2.0.0"));
+        tables.Now.Openings["other-flow"].Open.Should().BeFalse();
     }
 
     /// <summary>With the form switched off nobody makes the tables, and the account of a person is only called deleted after a look that has just been made.</summary>
@@ -1372,6 +1518,19 @@ public class BlockRunBridgeTests
         Store.Activate(Store.Active! with { Index = Store.Active!.Index with { Withdrawn = [(Id, FlowSemVer.Parse("2.0.0"))] } });
         await LookAsync();
         Store.Unavailable.Should().Be("no_valid_version");
+    }
+
+    /// <summary>Another cell has read a newer index that withdraws the only version. The older index here doesn't make it startable.</summary>
+    [TestCase(true), TestCase(false)]
+    public async Task A_version_that_another_cell_has_withdrawn_makes_no_cell_ready(bool inBothPlaces)
+    {
+        await _cell.DisposeAsync();
+        _cell = await CellAsync(1, Blocks());
+        var key = new BlockKey(Id, "2.0.0");
+        _tables.Now = _tables.Now with { Withdrawn = [key], Marks = inBothPlaces ? _tables.Now.Marks.SetItem(key, _tables.Now.Marks[key] with { Withdrawn = true }) : _tables.Now.Marks };
+        await LookAsync();
+        Store.Unavailable.Should().Be("no_valid_version");
+        (await SendAsync("start", Start())).Status.Should().NotBe(200);
     }
 
     [Test]

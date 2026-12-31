@@ -160,6 +160,46 @@ public class BlockRepairTests
         Good(await _tables.WhereAsync(_run)).Ended.Should().Be(BlockFlow.Cancelled);
     }
 
+    /// <summary>
+    /// The note says something else in two things at once, or is about a version of which only one place is left. All that survives is tried
+    /// together, so what it proves is found.
+    /// </summary>
+    [Test]
+    public async Task No_note_is_written_against_one_that_proves_another_version_and_another_end()
+    {
+        (await _tables.PublishAsync(Sample, "2.1.0")).Should().BeNull();
+        var (now, was) = (_tables.Now, _whole.Runs[0].Run);
+        var (first, second) = (new BlockKey(Flow, First), new BlockKey(Flow, "2.1.0"));
+        // The run was cancelled on 2.0.0, and its record was put back as an open one on 2.1.0, which has the same content.
+        var on = now with { Runs = [(_run, was with { Version = "2.1.0" })], Notes = now.Notes.SetItem(_run, BlockStored.NoteOf(_run, was with { Ended = BlockFlow.Cancelled })!) };
+        foreach (var left in new[]
+        {
+            on, on with { Marks = on.Marks.Remove(first) }, on with { Flows = on.Flows.Remove(first) }, on with { Marks = on.Marks.Remove(first), Flows = on.Flows.Remove(first), Withdrawn = [first] },
+            on with { Notes = on.Notes.SetItem(_run, BlockStored.NoteOf(_run, was with { Ended = "stopped" })!) },
+            on with { Notes = on.Notes.SetItem(_run, BlockStored.NoteOf(_run, was)!), Marks = on.Marks.Remove(first) },
+        })
+        {
+            _tables.Now = left;
+            (await Asked("write-note", _run)).Should().Be((1, "nothing written: note_proves_another_version"));
+            _tables.Now.Should().BeSameAs(left);
+        }
+        on.Marks.Should().ContainKey(second);
+    }
+
+    /// <summary>Prints how long it takes to compare a note with as many versions as there may be, for a small record and for a big one.</summary>
+    [TestCase(1), TestCase(200_000)]
+    public async Task Prints_how_long_a_note_is_compared_with_as_many_versions_as_there_may_be(int size)
+    {
+        var many = BlockSends.Many(BlockServer.MostVersions - 1);
+        var row = _whole.Runs[0].Run;
+        row = row with { State = row.State.Insert(1, $"\"filler\":\"{new string('x', size)}\",") };
+        _tables.Now = _whole with { Flows = _whole.Flows.SetItems(many.Flows), Marks = _whole.Marks.SetItems(many.Marks), Runs = [(_run, row)], Notes = _whole.Notes.SetItem(_run, new("me", new string('0', 64))) };
+        await Asked("check");
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        await Asked("write-note", _run);
+        TestContext.Out.WriteLine($"{BlockServer.MostVersions} versions, a record of {row.State.Length} characters | write-note | {watch.Elapsed.TotalMilliseconds:F0} ms");
+    }
+
     /// <summary>After an account was deleted nothing of it is brought back for an hour, also not by whoever runs the server.</summary>
     [Test]
     public async Task No_note_is_written_for_a_person_whose_account_was_just_deleted()

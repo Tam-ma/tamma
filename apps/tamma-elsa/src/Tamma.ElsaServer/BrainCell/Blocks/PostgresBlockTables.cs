@@ -23,7 +23,7 @@ internal sealed partial class PostgresBlockTables : IBlockTables
     public const string OpenRuns = "tamma_brain_open_block_runs";
     private const int MostTries = 10;
 
-    private readonly string _connectionString;
+    private readonly string _connectionString, _lockConnectionString;
     private readonly string _schema;
     private readonly string _runs, _notes, _ends, _flows, _marks, _withdrawn, _openings, _erased, _open;
     private readonly bool _makes;
@@ -34,16 +34,20 @@ internal sealed partial class PostgresBlockTables : IBlockTables
     private volatile bool _seen;
 
     /// <param name="makes">Whether <see cref="EnsureAsync"/> may make the tables. A cell in which the form is switched off only looks.</param>
-    public PostgresBlockTables(string connectionString, ILogger logger, string schema = DefaultSchema, bool makes = true)
+    /// <param name="lockConnectionString">
+    /// For what holds locks while something else is asked: the connections of <see cref="PostgresAdvisoryDistributedLockProvider"/>. From the
+    /// others, as many operations as there are connections could each hold one and wait for another.
+    /// </param>
+    public PostgresBlockTables(string connectionString, ILogger logger, string schema = DefaultSchema, bool makes = true, string? lockConnectionString = null)
     {
         if (!SafeName().IsMatch(schema)) throw new ArgumentException("no name of a schema", nameof(schema));
+        _lockConnectionString = lockConnectionString ?? PostgresAdvisoryDistributedLockProvider.BuildLockConnectionString(connectionString);
         (_connectionString, _logger, _schema, _makes) = (connectionString, logger, schema, makes);
         string In(string name) => $"\"{schema}\".{name}";
         (_runs, _notes, _ends, _flows, _marks, _withdrawn, _openings, _erased, _open) = (In(Tables[0]), In(Tables[1]), In(Tables[2]), In(Tables[3]), In(Tables[4]), In(Tables[5]), In(Tables[6]), In(Tables[7]), In(OpenRuns));
     }
 
     public BlockTablesState State { get => (BlockTablesState)_state; private set => _state = (int)value; }
-    public bool Seen => _seen;
 
     // ── Making them ─────────────────────────────────────────────────────
 
@@ -217,14 +221,36 @@ internal sealed partial class PostgresBlockTables : IBlockTables
     /// <summary>Test seam: runs before the change is committed, with everything written.</summary>
     internal Func<Task>? BeforeCommit { get; set; }
 
-    public async Task<T> WorkAsync<T>(BlockReads what, Func<BlockStore, (T Answer, BlockChange? Change)> decide, CancellationToken ct)
+    public Task<T> WorkAsync<T>(BlockReads what, Func<BlockStore, (T Answer, BlockChange? Change)> decide, CancellationToken ct) => WorkAsync(what, [], _ => Task.FromResult(decide), ct);
+
+    /// <summary>So long <see cref="AskAsync"/> reads tables that are there. A gateway waits five seconds for a cell, so the answer that nobody can tell still gets there.</summary>
+    internal static readonly TimeSpan AsksFor = TimeSpan.FromSeconds(2);
+
+    public async Task<(bool There, T? Found)> AskAsync<T>(BlockReads what, Func<BlockStore, T> look, CancellationToken ct)
+    {
+        await using var conn = new NpgsqlConnection(_connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+        // This waits for no lock on a table, and it takes as long as any other question to this database does.
+        await using (var there = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM unnest(@names) AS n WHERE to_regclass(format('%I.%I', @schema, n)) IS NOT NULL)", conn))
+        {
+            there.Parameters.Add(Parameter("names", Tables.ToArray()));
+            there.Parameters.Add(Parameter("schema", _schema));
+            if (await there.ExecuteScalarAsync(ct).ConfigureAwait(false) is not true) return (false, default);
+        }
+        using var soon = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        soon.CancelAfter(AsksFor);
+        try { return (true, await InOneAsync<T>(conn, what, t => (look(t), null), soon.Token).ConfigureAwait(false)); }
+        catch (Exception ex) when (!ct.IsCancellationRequested) { throw new BlockTablesUnreadableException(ex); }
+    }
+
+    public async Task<T> WorkAsync<T>(BlockReads what, IReadOnlyList<string> locks, Func<CancellationToken, Task<Func<BlockStore, (T Answer, BlockChange? Change)>>> held, CancellationToken ct)
     {
         if (State != BlockTablesState.Ready) throw new InvalidOperationException("the tables can't be used");
         for (var tries = 1; ; tries++)
         {
             try
             {
-                return await OnceAsync(what, decide, ct).ConfigureAwait(false);
+                return await OnceAsync(what, locks, held, ct).ConfigureAwait(false);
             }
             // Somebody else changed what was read: read it again and decide again.
             catch (PostgresException ex) when (tries < MostTries && ex.SqlState is PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.DeadlockDetected or PostgresErrorCodes.UniqueViolation)
@@ -234,15 +260,26 @@ internal sealed partial class PostgresBlockTables : IBlockTables
         }
     }
 
-    private async Task<T> OnceAsync<T>(BlockReads what, Func<BlockStore, (T Answer, BlockChange? Change)> decide, CancellationToken ct)
+    /// <summary>The lock for a person, by the name <see cref="PostgresAdvisoryDistributedLockProvider"/> would take it by.</summary>
+    internal static string PersonLock(string schema, string person) => $"tamma:brain-cell:block-person:{schema}:{person}";
+
+    // Every lock is held by the session that writes. If it ends, so does what it was writing, and nobody who takes the lock then can miss it.
+    private async Task<T> OnceAsync<T>(BlockReads what, IReadOnlyList<string> locks, Func<CancellationToken, Task<Func<BlockStore, (T Answer, BlockChange? Change)>>> held, CancellationToken ct)
     {
-        await using var conn = new NpgsqlConnection(_connectionString);
+        await using var conn = new NpgsqlConnection(locks.Count > 0 ? _lockConnectionString : _connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
-        if (what.Holds is not { } person) return await InOneAsync(conn, what, decide, ct).ConfigureAwait(false);
+        if (locks.Count == 0 && what.Holds is null) return await InOneAsync(conn, what, await held(ct).ConfigureAwait(false), ct).ConfigureAwait(false);
         // Before the transaction, because its first question of any kind fixes the moment it sees, also one for a lock.
-        var key = PostgresAdvisoryDistributedLockProvider.ComputeAdvisoryKey($"tamma:brain-cell:block-person:{_schema}:{person}");
         try
         {
+            foreach (var name in locks)
+            {
+                await using var take = new NpgsqlCommand("SELECT pg_try_advisory_lock(@k)", conn) { Parameters = { Parameter("k", PostgresAdvisoryDistributedLockProvider.ComputeAdvisoryKey(name)) } };
+                while (await take.ExecuteScalarAsync(ct).ConfigureAwait(false) is not true) await Task.Delay(50, ct).ConfigureAwait(false);
+            }
+            var decide = await held(ct).ConfigureAwait(false);
+            if (what.Holds is not { } person) return await InOneAsync(conn, what, decide, ct).ConfigureAwait(false);
+            var key = PostgresAdvisoryDistributedLockProvider.ComputeAdvisoryKey(PersonLock(_schema, person));
             if (!what.Erases)
             {
                 // Also not free while a deletion waits, so starts can't hold one up for ever.

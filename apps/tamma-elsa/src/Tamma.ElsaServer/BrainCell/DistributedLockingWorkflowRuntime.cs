@@ -152,26 +152,6 @@ public static class WorkflowInstanceLock
         }
     }
 
-    /// <summary>
-    /// The same under several locks, taken in this order. On one connection where the provider can do that; whoever takes several has to use
-    /// this and the same order everywhere.
-    /// </summary>
-    internal static async Task<T> RunAllAsync<T>(
-        IDistributedLockProvider? distributedLocks, BrainCellInstanceLocks? localLocks, IReadOnlyList<string> lockKeys, TimeSpan timeout, CancellationToken ct, Func<Task<T>> action)
-    {
-        if (distributedLocks is ISharedConnectionLocks together)
-        {
-            await using var all = await together.AcquireAllAsync(lockKeys, timeout, ct).ConfigureAwait(false);
-            return await action().ConfigureAwait(false);
-        }
-        foreach (var key in lockKeys.Reverse())
-        {
-            var inner = action;
-            action = () => RunAsync(distributedLocks, localLocks, key, timeout, ct, inner);
-        }
-        return await action().ConfigureAwait(false);
-    }
-
     public static Task RunAsync(
         IDistributedLockProvider? distributedLocks,
         BrainCellInstanceLocks? localLocks,

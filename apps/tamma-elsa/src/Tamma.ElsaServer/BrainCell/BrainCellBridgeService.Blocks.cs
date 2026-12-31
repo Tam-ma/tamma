@@ -24,8 +24,8 @@ public sealed partial class ElsaBrainCellBridgeService
     // ── The four messages ───────────────────────────────────────────────
 
     // One lock for one run id, whoever sends it: a run id belongs to one person.
-    // The other start's lock too, so the same id can never begin both ways at once. Always in this order and on one connection, so
-    // however many begin at once, none waits for a connection that another one holds.
+    // The other start's lock too, so the same id can never begin both ways at once. Always in this order, and held by the very connection that
+    // writes the run: if it is lost, there is no run either.
     // After a while a start here gives up and saves nothing, so none is under way longer than the pause of a flow that opens.
     public async Task<BrainCellResult<BlockRunResponse>> StartRunAsync(BlockStartRequest request, CancellationToken ct)
     {
@@ -35,13 +35,15 @@ public sealed partial class ElsaBrainCellBridgeService
     }
 
     private Task<BlockReply> StartRunSoonAsync(BlockStartRequest request, CancellationToken ct)
-        => WorkflowInstanceLock.RunAllAsync(_distributedLocks, _locks, [RunLockOf(request), $"tamma:brain-cell:start:{request.Caller.TenantId}:{request.RunId}"], _lockTimeout, ct, async () =>
+    {
+        var person = PersonOf(request.Caller);
+        return _blockTables!.WorkAsync<BlockReply>(BlockReads.Start(request, person), [RunLockOf(request), StartLockOf(request.Caller.TenantId, request.RunId)], async held =>
         {
-            var other = await OtherWayAsync(request, ct).ConfigureAwait(false);
+            var other = await OtherWayAsync(request, held).ConfigureAwait(false);
             var said = PublishedIn(_flowStore.Active, request.Flow, _options.BlocksPiece);
-            var person = PersonOf(request.Caller);
-            return await _blockTables!.WorkAsync(BlockReads.Start(request, person), Of(t => BlockServer.Start(t, new(person, request.Paid), request, said, _options.BlocksPiece, other)), ct).ConfigureAwait(false);
-        });
+            return Of(t => BlockServer.Start(t, new(person, request.Paid), request, said, _options.BlocksPiece, other));
+        }, ct);
+    }
 
     public Task<BrainCellResult<BlockRunResponse>> ReportAsync(BlockReportRequest request, CancellationToken ct)
         => ClearlyAsync("report", request, ct, () => WithRunLockAsync(request, ct, () => _blockTables!.WorkAsync(BlockReads.Report(request.RunId, request.Report),
@@ -63,6 +65,8 @@ public sealed partial class ElsaBrainCellBridgeService
         => WithLockAsync(RunLockOf(request), ct, answer);
 
     private static string RunLockOf(BlockMessage request) => $"tamma:brain-cell:run:{request.RunId}";
+    /// <summary>The one both forms take to start.</summary>
+    private static string StartLockOf(string tenant, string runId) => $"tamma:brain-cell:start:{tenant}:{runId}";
 
     private static Func<BlockStore, (BlockReply, BlockChange?)> Of(Func<BlockStore, BlockReply> answer) => t => answer(t) is var reply ? (reply, reply.Change) : default;
 
@@ -114,34 +118,22 @@ public sealed partial class ElsaBrainCellBridgeService
         return there.Count == 0 ? null : there.Any(i => IsOwnedBy(i.WorkflowState, request.Caller)) ? BlockRefusals.OtherWay : BlockRefusals.UnknownRun;
     }
 
-    /// <summary>So long the other form's start waits for a look at tables of which nothing was ever seen here.</summary>
-    private static readonly TimeSpan s_firstLook = TimeSpan.FromSeconds(2);
-
     /// <summary>
-    /// Why a run in the other form can't begin with this id: one in blocks has it. Asked under the start's lock. Without tables nothing is
-    /// taken, and that is looked at anew each time, because another cell may have made them. While nobody can tell, the start is told to come
-    /// again. Only where the form is switched off and the tables were never seen, a look that fails holds nobody up.
+    /// Why a run in the other form can't begin with this id: one in blocks has it. Asked under the start's lock, and anew each time, because
+    /// another cell may have made the tables. Without tables nothing is taken. If they are there and can't be read, the start is told to come
+    /// again. If not even that can be asked, the database can't be reached, and with the form switched off it is answered as always then.
     /// </summary>
     private async Task<(int Status, string Code)?> TakenInBlocksAsync(InternalCaller caller, string runId, CancellationToken ct)
     {
         if (_blockTables is null || !BlockWords.IsId(runId)) return null;
         try
         {
-            if (_blockTables.State != BlockTablesState.Ready)
-            {
-                var asBefore = _options.BlocksPiece == 0 && !_blockTables.Seen;
-                using var soon = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                if (asBefore) soon.CancelAfter(s_firstLook);
-                try { await _blockTables.EnsureAsync(soon.Token).ConfigureAwait(false); }
-                catch (Exception) when (asBefore && !_blockTables.Seen && !ct.IsCancellationRequested) { return null; }
-                if (_blockTables.State == BlockTablesState.Absent || _blockTables.State == BlockTablesState.Unclear && asBefore && !_blockTables.Seen) return null;
-            }
-            var seen = await _blockTables.LookAsync(BlockReads.Run(runId), t => BlockServer.AboutRun(t, runId, PersonOf(caller)), ct).ConfigureAwait(false);
-            return seen.Free ? null : (409, seen.Person == PersonOf(caller) ? BlockRefusals.OtherWay : "run_id_conflict");
+            var (there, seen) = await _blockTables.AskAsync(BlockReads.Run(runId), t => BlockServer.AboutRun(t, runId, PersonOf(caller)), ct).ConfigureAwait(false);
+            return !there || seen!.Free ? null : (409, seen.Person == PersonOf(caller) ? BlockRefusals.OtherWay : "run_id_conflict");
         }
-        catch (Exception ex) when (!ct.IsCancellationRequested)
+        catch (Exception ex) when (!ct.IsCancellationRequested && (ex is BlockTablesUnreadableException || _options.BlocksPiece > 0))
         {
-            _logger.LogError("Brain cell begins no run {RunId}: whether a run in blocks has this id can't be told now ({Kind})", runId, ex.GetType().Name);
+            _logger.LogError("Brain cell begins no run {RunId}: whether a run in blocks has this id can't be told now ({Kind})", runId, ex is BlockTablesUnreadableException ? ex.Message : ex.GetType().Name);
             return (503, BlockRefusals.Unavailable);
         }
     }

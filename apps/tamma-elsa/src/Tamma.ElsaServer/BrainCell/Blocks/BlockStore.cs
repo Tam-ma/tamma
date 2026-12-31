@@ -61,7 +61,9 @@ internal static class BlockStored
     public static string Sha256Of(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
 
     /// <summary>The note that belongs to this record. A record that can't be read has none.</summary>
-    public static BlockNoteRow? NoteOf(string id, BlockRunRow r)
+    public static BlockNoteRow? NoteOf(string id, BlockRunRow r) => SaidOf(id, r) is { } said ? new(r.Person, Sha256Of(said)) : null;
+
+    private static string? SaidOf(string id, BlockRunRow r)
     {
         object? Json(string json) => TryRead(json, out var value) ? value : double.NaN;
         var record = new Obj
@@ -69,7 +71,38 @@ internal static class BlockStored
             ["person"] = r.Person, ["computer"] = r.Computer, ["flow"] = r.Flow, ["version"] = r.Version, ["hash"] = r.Hash, ["inputs"] = Json(r.Inputs),
             ["number"] = new System.Numerics.BigInteger(r.Number), ["block"] = r.Block, ["ended"] = r.Ended, ["loops"] = Json(r.Loops), ["taken"] = Json(r.Taken), ["state"] = Json(r.State),
         };
-        return HashOf(new Arr { id, record }) is { } hash ? new(r.Person, hash) : null;
+        return Exact(new Arr { id, record });
+    }
+
+    /// <summary>
+    /// The hash of the note as it would be if this record were on another version or had another end. All else is written and read once, so
+    /// very many can be compared. Null: the record can't be read, so it has no note.
+    /// </summary>
+    public static Func<BlockKey, string, string?, string>? NotesLike(string id, BlockRunRow r)
+    {
+        if (NoteOf(id, r) is null) return null;
+        // The writing of a record with a word of its own in each place that is exchanged; what stands between them stays.
+        var places = new[] { "flow", "version", "hash", "ended" }.Select(p => $"{p}-{Guid.NewGuid():N}").ToArray();
+        var said = SaidOf(id, r with { Flow = places[0], Version = places[1], Hash = places[2], Ended = places[3] })!;
+        var parts = new List<(byte[] Before, int Place)>();
+        var at = 0;
+        foreach (var (start, place) in places.Select((p, n) => (Start: said.IndexOf($"\"{p}\"", StringComparison.Ordinal), Place: n)).OrderBy(p => p.Start))
+        {
+            parts.Add((Encoding.UTF8.GetBytes(said[at..start]), place));
+            at = start + places[place].Length + 2;
+        }
+        var rest = Encoding.UTF8.GetBytes(said[at..]);
+        return (key, hash, ended) =>
+        {
+            using var sum = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            foreach (var (before, place) in parts)
+            {
+                sum.AppendData(before);
+                sum.AppendData(Encoding.UTF8.GetBytes(BlockJson.Said(place switch { 0 => key.Flow, 1 => key.Version, 2 => hash, _ => ended })));
+            }
+            sum.AppendData(rest);
+            return Convert.ToHexString(sum.GetHashAndReset()).ToLowerInvariant();
+        };
     }
 
     public static string HashOfEnd(string run, string person) => HashOf(new Arr { run, person })!;
@@ -254,8 +287,6 @@ internal enum BlockTablesState
 internal interface IBlockTables
 {
     BlockTablesState State { get; }
-    /// <summary>This cell has seen the tables, or some of them, at least once. Then there may be runs in them, also while nobody can look.</summary>
-    bool Seen { get; }
     /// <summary>
     /// Looks for the tables unless they are known to be there, and makes them if the form is switched on. It never changes tables that are,
     /// and never raises: <see cref="State"/> says how it went.
@@ -269,7 +300,21 @@ internal interface IBlockTables
     /// meanwhile, it reads and decides again. <paramref name="decide"/> only works out; it may run more than once.
     /// </summary>
     Task<T> WorkAsync<T>(BlockReads what, Func<BlockStore, (T Answer, BlockChange? Change)> decide, CancellationToken ct);
+    /// <summary>
+    /// The same under these locks, taken in this order before anything is read. Whoever writes holds them itself: if they are lost, nothing
+    /// is written either. <paramref name="held"/> is asked once they are held, before the moment that is read.
+    /// </summary>
+    Task<T> WorkAsync<T>(BlockReads what, IReadOnlyList<string> locks, Func<CancellationToken, Task<Func<BlockStore, (T Answer, BlockChange? Change)>>> held, CancellationToken ct);
+    /// <summary>
+    /// Whether the tables are there right now, and if so what is in them. It relies on nothing this cell knows, and
+    /// gives up after a short while if somebody holds a table.
+    /// </summary>
+    /// <exception cref="BlockTablesUnreadableException">They are there and can't be read now. Any other exception: not even that could be asked.</exception>
+    Task<(bool There, T? Found)> AskAsync<T>(BlockReads what, Func<BlockStore, T> look, CancellationToken ct);
 }
+
+/// <summary>The tables are there, and what is in them can't be read now.</summary>
+internal sealed class BlockTablesUnreadableException(Exception why) : Exception(why.GetType().Name, why);
 
 internal static class BlockTablesLook
 {
@@ -362,9 +407,11 @@ internal static class BlockLoad
         if (what.OnlyOpen) ids.UnionWith(await OpenAsync(rows, what.AllRuns ? null : what.Person!, ends, settled, ct).ConfigureAwait(false));
         else if (what.AllRuns) ids.UnionWith(await rows.RunIdsAsync(null, ct).ConfigureAwait(false));
         else if (what.Person is { } person) ids.UnionWith(await rows.RunIdsAsync(person, ct).ConfigureAwait(false));
-        if (what.Shop || what.Flow is not null) ids.UnionWith(await rows.RunsAgainstMarksAsync(what.Shop ? null : what.Flow, ct).ConfigureAwait(false));
+        if (what.Shop || CanBeThere(what.Flow)) ids.UnionWith(await rows.RunsAgainstMarksAsync(what.Shop ? null : what.Flow, ct).ConfigureAwait(false));
         return await WithAsync(rows, what, ends, ids, ct).ConfigureAwait(false);
     }
+
+    private static bool CanBeThere(string? flow) => flow is not null && BlockJson.CanBeStored(flow);
 
     /// <summary>The ids of all these runs but those that were found whole and over with exactly what is stored now.</summary>
     private static async Task<List<string>> OpenAsync(IBlockRows rows, string? person, IReadOnlyList<BlockEndRow> ends, BlockSettled settled, CancellationToken ct)
@@ -394,8 +441,8 @@ internal static class BlockLoad
         ids.UnionWith(ends.SelectMany(e => new[] { e.Key, e.Run }));
         var runs = await rows.RunsAsync(ids, ct).ConfigureAwait(false);
         var notes = await rows.NotesAsync(ids, ct).ConfigureAwait(false);
-        // All flows, or one, or none.
-        var (some, flow) = (what.Shop || what.Flow is not null, what.Shop ? null : what.Flow);
+        // All flows, or one, or none. Of one whose name can't be stored there is nothing, and it isn't asked for.
+        var (some, flow) = (what.Shop || CanBeThere(what.Flow), what.Shop ? null : what.Flow);
         var found = some ? (await rows.DefinitionsOfAsync(flow, ct).ConfigureAwait(false)).ToList() : [];
         // A run brings the definition it is on, whatever flow that belongs to.
         if (!what.Shop && runs.Select(r => r.Run.Key).Distinct().Except(found.Select(f => f.Key)).ToList() is { Count: > 0 } more) found.AddRange(await rows.DefinitionsAsync(more, ct).ConfigureAwait(false));

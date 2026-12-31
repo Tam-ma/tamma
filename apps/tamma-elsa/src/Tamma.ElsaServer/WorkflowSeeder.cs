@@ -269,7 +269,7 @@ public class WorkflowSeeder : BackgroundService
         if (scope.ServiceProvider.GetService<IBlockTables>() is not { } tables) return null;
         var troubles = new SortedSet<string>(StringComparer.Ordinal);
         var tooMany = new SortedSet<string>(StringComparer.Ordinal);
-        var (there, runnable, done) = (0, 0, false);
+        var (there, runnable, done) = (new List<BrainFlowFile>(), 0, false);
         try
         {
             await tables.EnsureAsync(ct).ConfigureAwait(false);
@@ -282,13 +282,18 @@ public class WorkflowSeeder : BackgroundService
             {
                 var refused = stored.Contains(file) ? null
                     : await tables.WorkAsync(alone, t => BlockServer.Publish(t, file.FlowId, file.Version.ToString(), file.BlocksJson!), ct).ConfigureAwait(false);
-                if (refused is null) (there, runnable) = (there + 1, runnable + (set.Index.IsWithdrawn(file.FlowId, file.Version) ? 0 : 1));
+                if (refused is null) there.Add(file);
                 else (refused == BrainFlowReasons.TooManyVersions ? tooMany : troubles).Add(file.Key);
             }
-            var off = await tables.LookAsync(shop, t => set.Index.Withdrawn.Where(w => BlockServer.Withdraw(t, w.FlowId, w.Version.ToString()).Change is not null).ToList(), ct).ConfigureAwait(false);
+            // With the form switched off nothing is written; what the index withdraws counts here all the same.
+            var off = _brainCell is not { BlocksPiece: > 0 } ? [] : await tables.LookAsync(shop, t => set.Index.Withdrawn.Where(w => BlockServer.Withdraw(t, w.FlowId, w.Version.ToString()).Change is not null).ToList(), ct).ConfigureAwait(false);
             foreach (var (flow, version) in off)
                 await tables.WorkAsync(alone, t => BlockServer.Withdraw(t, flow, version.ToString()), ct).ConfigureAwait(false);
-            troubles.UnionWith(await tables.LookAsync(shop, t => BlockServer.Damaged(t).Versions.Select(k => $"{k.Flow}@{k.Version}").ToList(), ct).ConfigureAwait(false));
+            // What either place or the index calls withdrawn is no version to run; a newer index may have been read by another cell.
+            bool Runs(BlockStore t, BrainFlowFile f) => new BlockKey(f.FlowId, f.Version.ToString()) is var key && !set.Index.IsWithdrawn(f.FlowId, f.Version) && !t.Withdrawn.Contains(key)
+                && !(t.Marks.TryGetValue(key, out var mark) && mark.Withdrawn);
+            (var damaged, runnable) = await tables.LookAsync(shop, t => (BlockServer.Damaged(t).Versions.Select(k => $"{k.Flow}@{k.Version}").ToList(), there.Count(f => Runs(t, f))), ct).ConfigureAwait(false);
+            troubles.UnionWith(damaged);
             done = true;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -300,15 +305,16 @@ public class WorkflowSeeder : BackgroundService
             _logger.LogError("Brain flows in blocks that are not published: {Flows}. At most {Most} versions of flows in this form may be stored, all flows together, and so many are there already",
                 string.Join(", ", tooMany), BlockServer.MostVersions);
         if (troubles.Count > 0) _logger.LogError("Brain flows in blocks that no new run can take, because what is kept of them contradicts itself or the store: {Flows}", string.Join(", ", troubles));
-        return done ? (there, runnable) : null;
+        return done ? (there.Count, runnable) : null;
     }
 
     /// <summary>
     /// Tells the shared tables which flows a start takes from now on and which not. If that can't be written, no new run begins until the next
-    /// look has written it; the other flows go on.
+    /// look has written it; the other flows go on. With the form switched off a cell says nothing.
     /// </summary>
     internal async Task OpenBlocksAsync(BrainFlowSet set, CancellationToken ct)
     {
+        if (_brainCell is not { BlocksPiece: > 0 }) return;
         using var scope = _scopeFactory.CreateScope();
         if (scope.ServiceProvider.GetService<IBlockTables>() is not { State: BlockTablesState.Ready } tables) return;
         // A flow that also has a version for a newer engine may be startable there.

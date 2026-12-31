@@ -110,12 +110,15 @@ internal static partial class BlockJson
             {
                 case Dictionary<string, object?> o: foreach (var (name, y) in o) { todo.Push(name); todo.Push(y); } break;
                 case List<object?> a: foreach (var y in a) todo.Push(y); break;
-                case string s when s.Contains('\0') || HasHalf(s): return "a text";
+                case string s when !CanBeStored(s): return "a text";
                 case BigInteger n when n < int.MinValue || n > int.MaxValue: return "a number";
                 case double d when !(d >= int.MinValue && d < 2147483648.0): return "a number";
             }
         return null;
     }
+
+    /// <summary>Whether a database keeps this text: not with a zero byte or half a character.</summary>
+    public static bool CanBeStored(string s) => !s.Contains('\0') && !HasHalf(s);
 
     private static bool HasHalf(string s)
     {

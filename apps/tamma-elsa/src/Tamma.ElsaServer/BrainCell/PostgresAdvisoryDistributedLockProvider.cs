@@ -32,7 +32,7 @@ namespace Tamma.ElsaServer.BrainCell;
 /// before returning the connection to the dedicated lock pool (and Npgsql resets pooled
 /// sessions with <c>DISCARD ALL</c> on reuse).</para>
 /// </summary>
-public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockProvider, ISharedConnectionLocks
+public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockProvider
 {
     public const int DefaultMaxLockPoolSize = 50;
     public const int MinLockPoolSize = 4;
@@ -118,45 +118,6 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
         return new PostgresAdvisoryLock(_lockConnectionString, name);
     }
 
-    public async ValueTask<IDistributedSynchronizationHandle> AcquireAllAsync(IReadOnlyList<string> names, TimeSpan timeout, CancellationToken cancellationToken)
-    {
-        if (names.Count == 0 || names.Any(string.IsNullOrWhiteSpace)) throw new ArgumentException("Lock names are required.", nameof(names));
-        var keys = names.Select(ComputeAdvisoryKey).ToArray();
-        var conn = new NpgsqlConnection(_lockConnectionString);
-        try
-        {
-            await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
-            var waited = System.Diagnostics.Stopwatch.StartNew();
-            foreach (var key in keys)
-                while (true)
-                {
-                    await using (var cmd = new NpgsqlCommand("SELECT pg_try_advisory_lock(@k)", conn))
-                    {
-                        cmd.Parameters.AddWithValue("k", key);
-                        if (await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true) break;
-                    }
-                    if (waited.Elapsed >= timeout) throw new TimeoutException($"Timed out after {timeout} waiting for {keys.Length} PostgreSQL advisory locks.");
-                    await Task.Delay(50, cancellationToken).ConfigureAwait(false);
-                }
-            return new PostgresAdvisoryHandle(conn, keys, _lockConnectionString);
-        }
-        catch
-        {
-            // It may hold some of them, and a session that goes back to the pool would keep them until it is used again.
-            try
-            {
-                if (conn.State == ConnectionState.Open)
-                {
-                    await using var release = new NpgsqlCommand("SELECT pg_advisory_unlock_all()", conn);
-                    await release.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
-                }
-            }
-            catch { NpgsqlConnection.ClearPool(conn); }
-            await conn.DisposeAsync().ConfigureAwait(false);
-            throw;
-        }
-    }
-
     public static long ComputeAdvisoryKey(string name)
     {
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"tamma:elsa:lock:{name}"));
@@ -194,7 +155,7 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
                         cmd.Parameters.AddWithValue("k", _key);
                         var acquired = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
                         if (acquired is true)
-                            return new PostgresAdvisoryHandle(conn, [_key], connectionString);
+                            return new PostgresAdvisoryHandle(conn, _key, connectionString);
                     }
 
                     if (DateTime.UtcNow >= deadline)
@@ -231,7 +192,7 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
                     await using var cmd = new NpgsqlCommand("SELECT pg_advisory_lock(@k)", conn);
                     cmd.Parameters.AddWithValue("k", _key);
                     await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-                    return new PostgresAdvisoryHandle(conn, [_key], connectionString);
+                    return new PostgresAdvisoryHandle(conn, _key, connectionString);
                 }
                 catch
                 {
@@ -249,7 +210,7 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
     private sealed class PostgresAdvisoryHandle : IDistributedSynchronizationHandle
     {
         private readonly NpgsqlConnection _connection;
-        private readonly long[] _keys;
+        private readonly long _key;
         private readonly string _connectionString;
         private readonly int _backendPid;
         private readonly CancellationTokenSource _handleLostCts = new();
@@ -257,10 +218,10 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
         private readonly Task _watcherTask;
         private int _disposed;
 
-        public PostgresAdvisoryHandle(NpgsqlConnection connection, long[] keys, string connectionString)
+        public PostgresAdvisoryHandle(NpgsqlConnection connection, long key, string connectionString)
         {
             _connection = connection;
-            _keys = keys;
+            _key = key;
             _connectionString = connectionString;
             _backendPid = connection.ProcessID;
             _connection.StateChange += OnConnectionStateChange;
@@ -379,8 +340,8 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
             {
                 if (watcherStopped && _connection.State == ConnectionState.Open)
                 {
-                    using var cmd = new NpgsqlCommand("SELECT pg_advisory_unlock(k) FROM unnest(@k) AS k", _connection);
-                    cmd.Parameters.AddWithValue("k", _keys);
+                    using var cmd = new NpgsqlCommand("SELECT pg_advisory_unlock(@k)", _connection);
+                    cmd.Parameters.AddWithValue("k", _key);
                     cmd.ExecuteNonQuery();
                     unlocked = true;
                 }
@@ -410,8 +371,8 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
             {
                 if (watcherStopped && _connection.State == ConnectionState.Open)
                 {
-                    await using var cmd = new NpgsqlCommand("SELECT pg_advisory_unlock(k) FROM unnest(@k) AS k", _connection);
-                    cmd.Parameters.AddWithValue("k", _keys);
+                    await using var cmd = new NpgsqlCommand("SELECT pg_advisory_unlock(@k)", _connection);
+                    cmd.Parameters.AddWithValue("k", _key);
                     await cmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
                     unlocked = true;
                 }

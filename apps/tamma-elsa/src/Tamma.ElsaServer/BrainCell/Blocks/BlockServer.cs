@@ -463,16 +463,29 @@ internal static class BlockServer
 
     /// <summary>
     /// What the note that is there says against the record: it names another person, or it was written about this very record with another end
-    /// or on another version. A hash that fits none of these proves nothing, and nobody can tell what was changed.
+    /// or on another version, or both. Every version of which anything is left is tried with every end it can have. A hash that fits none of
+    /// these proves nothing, and nobody can tell what was changed.
     /// </summary>
     private static string? Disproved(BlockStore t, string id, BlockRunRow row)
     {
         if (t.Note(id) is not { } note) return null;
         if (note.Person != row.Person) return "note_names_another_person";
-        bool About(BlockRunRow other) => BlockStored.NoteOf(id, other)?.Hash == note.Hash;
-        if (About(row)) return null;
-        var ends = t.Flows.TryGetValue(row.Key, out var definition) && definition.Flow is { } flow ? flow.Outcomes : [];
-        if (ends.Append(BlockFlow.Cancelled).Append(null).Where(e => e != row.Ended).Any(e => About(row with { Ended = e }))) return "note_proves_another_end";
-        return t.Shop.Marks.Any(m => About(row with { Flow = m.Key.Flow, Version = m.Key.Version, Hash = m.Value.Hash })) ? "note_proves_another_version" : null;
+        if (BlockStored.NotesLike(id, row) is not { } hashOf) return null;
+        bool About(BlockKey key, string hash, string? ended) => hashOf(key, hash, ended) == note.Hash;
+        if (About(row.Key, row.Hash, row.Ended)) return null;
+        // If its definition is lost, a version may have had any end that the other versions of its flow have.
+        var ofFlow = t.Shop.Flows.ToLookup(f => f.Key.Flow, f => f.Value.Flow?.Outcomes ?? []);
+        var known = new Dictionary<string, List<string?>>(StringComparer.Ordinal);
+        List<string?> Ends(IEnumerable<string> own) => own.Append(BlockFlow.Cancelled).Append(row.Ended).Append(null).Distinct().ToList();
+        List<string?> EndsOf(BlockKey key) => t.Flows.TryGetValue(key, out var d) && d.Flow is { } flow ? Ends(flow.Outcomes)
+            : known.TryGetValue(key.Flow, out var all) ? all : known[key.Flow] = Ends(ofFlow[key.Flow].SelectMany(o => o));
+        if (EndsOf(row.Key).Any(e => About(row.Key, row.Hash, e))) return "note_proves_another_end";
+        foreach (var key in t.Marks.Keys.Union(t.Flows.Keys).Union(t.Withdrawn).Append(row.Key))
+        {
+            // Of one that is only in the list the content is lost; it may have been the same.
+            var hashes = new[] { t.Marks.TryGetValue(key, out var mark) ? mark.Hash : null, t.Flows.TryGetValue(key, out var there) ? there.Hash : null, row.Hash }.OfType<string>().Distinct().ToList();
+            if (EndsOf(key).Any(e => hashes.Any(h => About(key, h, e)))) return "note_proves_another_version";
+        }
+        return null;
     }
 }

@@ -29,7 +29,6 @@ public class BlockHealthTests
         public int Times;
         public Func<CancellationToken, Task> Before = _ => Task.CompletedTask;
         public BlockTablesState State { get; set; } = BlockTablesState.Ready;
-        public bool Seen => State != BlockTablesState.Absent;
         public Task EnsureAsync(CancellationToken ct) { Interlocked.Increment(ref Times); return Before(ct); }
         /// <summary>What a look finds, and whether the role may make them.</summary>
         public Func<(BlockTablesState State, bool? May)>? Found;
@@ -41,6 +40,8 @@ public class BlockHealthTests
             (State, var may) = Found();
             return Task.FromResult(may);
         }
+        public Task<T> WorkAsync<T>(BlockReads what, IReadOnlyList<string> locks, Func<CancellationToken, Task<Func<BlockStore, (T Answer, BlockChange? Change)>>> held, CancellationToken ct) => throw new NotSupportedException();
+        public Task<(bool There, T? Found)> AskAsync<T>(BlockReads what, Func<BlockStore, T> look, CancellationToken ct) => throw new NotSupportedException();
         public async Task<T> WorkAsync<T>(BlockReads what, Func<BlockStore, (T Answer, BlockChange? Change)> decide, CancellationToken ct)
         {
             Interlocked.Increment(ref Times);

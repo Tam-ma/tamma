@@ -101,7 +101,10 @@ internal sealed class MemoryBlockTables : IBlockTables
     /// <summary>What happens before a look, and before anything is read.</summary>
     internal Func<CancellationToken, Task>? BeforeLook { get; set; }
     internal Action? BeforeRead { get; set; }
-    public bool Seen { get; private set; }
+    /// <summary>What happens before the question whether the tables are there.</summary>
+    internal Func<CancellationToken, Task>? BeforeAsk { get; set; }
+    /// <summary>How the locks of an operation are taken here, so whoever else takes them is kept out; null: nobody else does.</summary>
+    internal Func<IReadOnlyList<string>, CancellationToken, Task<IAsyncDisposable>>? Take { get; set; }
     public bool? MayMake { get; set; } = true;
     public Task EnsureAsync(CancellationToken ct) => State == BlockTablesState.Ready ? Task.CompletedTask : LookOnlyAsync(ct);
     public async Task<bool?> LookOnlyAsync(CancellationToken ct)
@@ -111,10 +114,29 @@ internal sealed class MemoryBlockTables : IBlockTables
         return State == BlockTablesState.Unclear ? null : MayMake;
     }
 
+    public async Task<T> WorkAsync<T>(BlockReads what, IReadOnlyList<string> locks, Func<CancellationToken, Task<Func<BlockStore, (T Answer, BlockChange? Change)>>> held, CancellationToken ct)
+    {
+        await using var all = Take is null ? null : await Take(locks, ct).ConfigureAwait(false);
+        return await WorkAsync(what, await held(ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+    }
+
+    public async Task<(bool There, T? Found)> AskAsync<T>(BlockReads what, Func<BlockStore, T> look, CancellationToken ct)
+    {
+        if (BeforeAsk is { } first) await first(ct).ConfigureAwait(false);
+        var there = Found ?? State;
+        if (there == BlockTablesState.Absent) return (false, default);
+        try
+        {
+            if (there != BlockTablesState.Ready) throw new InvalidOperationException("the tables can't be used");
+            BeforeRead?.Invoke();
+            return (true, look(await BlockLoad.ReadAsync(Now with { At = Clock() }, what, Settled, ct).ConfigureAwait(false)));
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested) { throw new BlockTablesUnreadableException(ex); }
+    }
+
     public async Task<T> WorkAsync<T>(BlockReads what, Func<BlockStore, (T Answer, BlockChange? Change)> decide, CancellationToken ct)
     {
         if (State != BlockTablesState.Ready) throw new InvalidOperationException("the tables can't be used");
-        Seen = true;
         BeforeRead?.Invoke();
         while (true)
         {

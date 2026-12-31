@@ -4,7 +4,7 @@ A run in this form stands in tables of its own and is no workflow instance. Elsa
 
 ## The tables
 
-A Desktop cell in which the form is switched on makes them when it starts, once, in the schema `Elsa` of the pool's database. If they are there, nothing is changed. With `piece` 0 a cell makes none and only looks whether another one has made them.
+A Desktop cell in which the form is switched on makes them when it starts, once, in the schema `Elsa` of the pool's database. If they are there, nothing is changed. With `piece` 0 a cell makes none and only looks whether another one has made them. It publishes and withdraws nothing in them and says nothing about which flow can be started; what its own index withdraws counts for it all the same.
 
 | Table | What stands in it |
 |---|---|
@@ -78,9 +78,8 @@ When a flow gets its first version in this form, or its switch is turned on agai
 
 Both forms use the same kind of run id, so the other form's start asks the tables whether a run in blocks has it.
 
-- There are no tables: the id is free. The cell looks anew each time, because another cell may have made them.
-- The tables are there, or were, and can't be asked now: the start is answered with 503 `instance_unavailable` and begins nothing. The app sends the same again.
-- With `piece` 0, in a cell that has never seen the tables, a look that fails or takes longer than two seconds holds nobody up.
+- There are no tables: the id is free. The cell asks anew for each start, because another cell may have made them.
+- The tables are there and can't be read within two seconds: the start is answered with 503 `instance_unavailable` and begins nothing. The app sends the same again.
 
 ## The list of flows while the tables can't be used
 
@@ -90,7 +89,7 @@ An app that asks for this form gets `blocks_v1_workflows` and `withdrawn_version
 
 The signed flow store says what is published, and the tables follow it at every look. If something contradicts itself, a cell never guesses: the run is answered with 500 and no code, and a flow gets no new run. A stored `form_version` that isn't a text counts as damaged too. If something goes wrong on the way, for example the database can't be reached, that is no damaged run: the answer is 503 `instance_unavailable`, and the same message can be sent again. Both are in the log; the flow is in `unclear_flows` too. If only the tables and the store differ, a start is answered with 503 until the next look at the store has brought them together. Damage in one flow stops new runs of that flow only, also if it is the moment since when it can be started.
 
-A cell whose flows are all in this form is ready as long as one version of them can run.
+A cell whose flows are all in this form is ready as long as one version of them can run. One that is withdrawn doesn't count, wherever that stands: in the index, on its mark or in the list.
 
 ```
 dotnet Tamma.ElsaServer.dll blocks check
@@ -105,7 +104,7 @@ They use the cell's own connection string, make no tables, and say ids, versions
 - **A record is damaged.** Put the record right from the backup, then `write-note`. It is refused unless the run is whole after it (`record_lost`, `record_damaged`). If the person ended the run meanwhile, it stays ended. The note that is there is a witness, and nothing is written against it:
   - `note_names_another_person`: the note is another person's than the record.
   - `note_proves_another_end`: the note was written about this very record with another end, for example a cancelled one.
-  - `note_proves_another_version`: the note was written about this very record on another version.
+  - `note_proves_another_version`: the note was written about this very record on another version, with the same end or another one.
   - `account_being_deleted`, `account_deleted`: see above. `record_changed`: somebody changed the record meanwhile, so ask again.
 
   There is no way to force it. Put the record right as the note says, then it is written. If the note is lost, or its hash fits no such record, it proves nothing: then **the backup has to prove whose the run is and how it ended** before you write the note.

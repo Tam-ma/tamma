@@ -19,12 +19,14 @@ public class BlockManyRunsTests
         private readonly BlockSettled _settled = new();
         private readonly Rows _rows = new(now);
         public Action<int>? OnRead { set => _rows.OnRead = value; }
+        public Action<string?>? OnFlow { set => _rows.OnFlow = value; }
         public BlockTablesState State => BlockTablesState.Ready;
         public (int Whole, TimeSpan In) Read { get => (_rows.Whole, _rows.Time.Elapsed); }
         public void Reset() { _rows.Whole = 0; _rows.Time.Reset(); }
-        public bool Seen => true;
         public Task EnsureAsync(CancellationToken ct) => Task.CompletedTask;
         public Task<bool?> LookOnlyAsync(CancellationToken ct) => Task.FromResult<bool?>(true);
+        public Task<T> WorkAsync<T>(BlockReads what, IReadOnlyList<string> locks, Func<CancellationToken, Task<Func<BlockStore, (T Answer, BlockChange? Change)>>> held, CancellationToken ct) => throw new NotSupportedException();
+        public Task<(bool There, T? Found)> AskAsync<T>(BlockReads what, Func<BlockStore, T> look, CancellationToken ct) => throw new NotSupportedException();
         public async Task<T> WorkAsync<T>(BlockReads what, Func<BlockStore, (T Answer, BlockChange? Change)> decide, CancellationToken ct)
             => decide(await BlockLoad.ReadAsync(_rows, what, _settled, ct)).Answer;
     }
@@ -37,7 +39,9 @@ public class BlockManyRunsTests
         public readonly Stopwatch Time = new();
         public int Whole;
         public Action<int>? OnRead;
+        public Action<string?>? OnFlow;
 
+        private Task<T> Of<T>(string? flow, Func<Task<T>> read) { OnFlow?.Invoke(flow); return In(read); }
         private async Task<T> In<T>(Func<Task<T>> read) { Time.Start(); try { return await read(); } finally { Time.Stop(); } }
         public Task<IReadOnlyCollection<string>> RunIdsAsync(string? person, CancellationToken ct) => In(() => Task.FromResult<IReadOnlyCollection<string>>(person is null ? _runs.Keys : _of[person].ToList()));
         private readonly Dictionary<string, (string? Run, string? Note)> _prints = c.Runs.ToDictionary(r => r.Id, r => (BlockContents.PrintOf(r.Run), BlockContents.PrintOf(c.Notes[r.Id])));
@@ -52,14 +56,39 @@ public class BlockManyRunsTests
         });
         public Task<IReadOnlyList<(string Id, BlockNoteRow Note)>> NotesAsync(IReadOnlyCollection<string> ids, CancellationToken ct) => In(() => Task.FromResult<IReadOnlyList<(string, BlockNoteRow)>>(ids.Where(c.Notes.ContainsKey).Select(i => (i, c.Notes[i])).ToList()));
         public Task<IReadOnlyList<BlockEndRow>> EndsAsync(CancellationToken ct) => In(() => _all.EndsAsync(ct));
-        public Task<IReadOnlyCollection<string>> RunsAgainstMarksAsync(string? flow, CancellationToken ct) => In(() => _all.RunsAgainstMarksAsync(flow, ct));
-        public Task<IReadOnlyList<(BlockKey Key, string Digest)>> DefinitionsOfAsync(string? flow, CancellationToken ct) => In(() => _all.DefinitionsOfAsync(flow, ct));
+        public Task<IReadOnlyCollection<string>> RunsAgainstMarksAsync(string? flow, CancellationToken ct) => Of(flow, () => _all.RunsAgainstMarksAsync(flow, ct));
+        public Task<IReadOnlyList<(BlockKey Key, string Digest)>> DefinitionsOfAsync(string? flow, CancellationToken ct) => Of(flow, () => _all.DefinitionsOfAsync(flow, ct));
         public Task<IReadOnlyList<(BlockKey Key, string Digest)>> DefinitionsAsync(IReadOnlyCollection<BlockKey> keys, CancellationToken ct) => In(() => _all.DefinitionsAsync(keys, ct));
         public Task<IReadOnlyList<(BlockKey Key, string Json)>> TextsAsync(IReadOnlyCollection<BlockKey> keys, CancellationToken ct) => In(() => _all.TextsAsync(keys, ct));
-        public Task<IReadOnlyList<(BlockKey Key, BlockMarkRow Mark)>> MarksAsync(string? flow, CancellationToken ct) => In(() => _all.MarksAsync(flow, ct));
-        public Task<IReadOnlyList<BlockKey>> WithdrawnAsync(string? flow, CancellationToken ct) => In(() => _all.WithdrawnAsync(flow, ct));
-        public Task<IReadOnlyList<(string Flow, BlockOpening Opening)>> OpeningsAsync(string? flow, CancellationToken ct) => In(() => _all.OpeningsAsync(flow, ct));
+        public Task<IReadOnlyList<(BlockKey Key, BlockMarkRow Mark)>> MarksAsync(string? flow, CancellationToken ct) => Of(flow, () => _all.MarksAsync(flow, ct));
+        public Task<IReadOnlyList<BlockKey>> WithdrawnAsync(string? flow, CancellationToken ct) => Of(flow, () => _all.WithdrawnAsync(flow, ct));
+        public Task<IReadOnlyList<(string Flow, BlockOpening Opening)>> OpeningsAsync(string? flow, CancellationToken ct) => Of(flow, () => _all.OpeningsAsync(flow, ct));
         public Task<bool> JustErasedAsync(string person, CancellationToken ct) => In(() => _all.JustErasedAsync(person, ct));
+    }
+
+    /// <summary>
+    /// The name of a flow that no database can keep: with a zero byte or half a character. It is never looked for, and all else is answered
+    /// as for any other flow that isn't there: whose the id is comes first.
+    /// </summary>
+    [TestCase(0), TestCase(0xD800)]
+    public async Task A_flow_name_that_cannot_be_stored_is_never_asked_for(int odd)
+    {
+        var flow = $"no{(char)odd}flow";
+        var tables = new MemoryBlockTables();
+        (await tables.PublishAsync(Sample)).Should().BeNull();
+        var (run, asked) = (NewId(), new List<string?>());
+        await tables.RunAsync(run, 1);
+        var counted = new Counted(tables.Now) { OnFlow = asked.Add };
+        foreach (var (id, who) in new[] { (run, Me), (run, new BlockAsker("somebody-else", true)), (NewId(), Me) })
+        {
+            var (here, usual) = (await counted.StartAsync(id, who, flow), await tables.StartAsync(id, who, "no-such-flow"));
+            here.Value.Should().BeNull();
+            (here.StatusCode, here.Error).Should().Be((usual.StatusCode, usual.Error));
+        }
+        asked.Should().NotContain(flow);
+        asked.Clear();
+        await counted.StartAsync(NewId(), Me);
+        asked.Should().Contain(Flow, "a name that can be stored is asked for");
     }
 
     private static Task<(List<OpenBlockRun> Runs, bool More)?> ListAsync(IBlockTables tables, string person = "me") => tables.LookAsync(BlockReads.List(person), t => BlockServer.Active(t, person, Computer), default);

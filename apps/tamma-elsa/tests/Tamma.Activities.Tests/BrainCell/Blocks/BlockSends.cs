@@ -71,9 +71,12 @@ internal static class BlockSends
 
     public static Task<BrainCellResult<BlockRunResponse>> StartAsync(this IBlockTables tables, string run, BlockAsker? who = null, string flow = Flow, Obj? inputs = null, BlockPublished? said = null)
     {
-        var m = new BlockStartRequest { Caller = BrainCellCatalogFlowTests.Caller(CellPool.Desktop), RunId = run, Computer = Computer, MayBegin = true, Flow = flow, Inputs = inputs ?? Object("""{"mode":"file_and_link"}""") };
+        var m = StartOf(run, flow, inputs);
         return SendAsync(tables, BlockReads.Start(m, (who ?? Me).Person), t => BlockServer.Start(t, who ?? Me, m, said, 1));
     }
+
+    public static BlockStartRequest StartOf(string run, string flow = Flow, Obj? inputs = null)
+        => new() { Caller = BrainCellCatalogFlowTests.Caller(CellPool.Desktop), RunId = run, Computer = Computer, MayBegin = true, Flow = flow, Inputs = inputs ?? Object("""{"mode":"file_and_link"}""") };
 
     /// <summary>What is loaded for a start of the sample.</summary>
     public static Task<T> SeenByStartAsync<T>(this IBlockTables tables, Func<BlockStore, T> look)
@@ -94,11 +97,12 @@ internal static class BlockSends
     public static Task<IReadOnlyList<string>> EraseAsync(this IBlockTables tables, string person)
         => tables.WorkAsync(BlockReads.Erase(person), t => BlockServer.Erase(t, person) is var (change, left) ? (left, change) : default, default);
 
-    /// <summary>What a cell answers: whatever goes wrong on the way is "not now", and the app sends the same again.</summary>
-    public static async Task<int> StatusAsync(Func<Task<BrainCellResult<BlockRunResponse>>> send)
+    /// <summary>What a cell answers to a start, and why, as its log line says it. That the account is being deleted is an answer too; whatever else goes wrong is a fault of the test or the server.</summary>
+    public static async Task<(int Status, string? Why)> WhyAsync(this IBlockTables tables, string run, BlockAsker? who = null, string flow = Flow, Obj? inputs = null, BlockPublished? said = null)
     {
-        try { return (await send()).StatusCode; }
-        catch (Exception) { return 503; }
+        var m = StartOf(run, flow, inputs);
+        try { return (await tables.WorkAsync(BlockReads.Start(m, (who ?? Me).Person), t => BlockServer.Start(t, who ?? Me, m, said, 1) is var r ? (r, r.Change) : default, default)) is var reply ? (reply.Answer.StatusCode, reply.Why) : default; }
+        catch (PersonBusyException) { return (503, nameof(PersonBusyException)); }
     }
 
     /// <summary>A run after so many reports.</summary>
