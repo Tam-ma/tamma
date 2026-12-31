@@ -76,9 +76,9 @@ internal static class BlockStored
 
     /// <summary>
     /// The hash of the note as it would be if this record were on another version or had another end. All else is written and read once, so
-    /// very many can be compared. With it how many bytes each comparison reads, about. Null: the record can't be read, so it has no note.
+    /// very many can be compared. Null: the record can't be read, so it has no note.
     /// </summary>
-    public static (Func<BlockKey, string, string?, string> HashOf, int Bytes)? NotesLike(string id, BlockRunRow r)
+    public static Func<BlockKey, string, string?, string>? NotesLike(string id, BlockRunRow r)
     {
         if (SaidOf(id, r) is not { } own) return null;
         // The writing of a record with a word of its own in each place that is exchanged; what stands between them stays. None of these words
@@ -97,8 +97,7 @@ internal static class BlockStored
             at = start + places[place].Length + 2;
         }
         var rest = Encoding.UTF8.GetBytes(said[at..]);
-        return (Like, parts.Sum(p => p.Before.Length) + rest.Length);
-        string Like(BlockKey key, string hash, string? ended)
+        return (key, hash, ended) =>
         {
             using var sum = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             foreach (var (before, place) in parts)
@@ -108,7 +107,7 @@ internal static class BlockStored
             }
             sum.AppendData(rest);
             return Convert.ToHexString(sum.GetHashAndReset()).ToLowerInvariant();
-        }
+        };
     }
 
     public static string HashOfEnd(string run, string person) => HashOf(new Arr { run, person })!;

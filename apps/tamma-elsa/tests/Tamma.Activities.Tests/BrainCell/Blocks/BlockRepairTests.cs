@@ -210,7 +210,7 @@ public class BlockRepairTests
 
     /// <summary>
     /// As many versions as there may be, each with an end of its own, so each version is to be tried with every end. Nobody waits for that: it
-    /// is refused after a fixed amount of work, and nothing is written. With few versions a record of the same size is compared to the end.
+    /// is refused after two seconds, and nothing is written. With few versions a record of the same size is compared to the end.
     /// </summary>
     [TestCase(1), TestCase(200_000)]
     public async Task A_note_is_compared_only_so_long(int size)
@@ -231,9 +231,38 @@ public class BlockRepairTests
             await Asked("check");
             var watch = System.Diagnostics.Stopwatch.StartNew();
             (await Asked("write-note", _run)).Should().Be(answer);
+            watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(10));
             TestContext.Out.WriteLine($"{versions} versions with an end each, {row.State.Length} characters | {watch.Elapsed.TotalMilliseconds:F0} ms");
             _tables.Now.Should().BeSameAs(on);
         }
+    }
+
+    /// <summary>The same limit if the end in the record is a damaged one of 8 MiB, and if there are many flows and the record's has many ends in many versions.</summary>
+    [TestCase(true), TestCase(false)]
+    public async Task A_note_is_compared_only_so_long_whatever_there_is_much_of(bool end)
+    {
+        var row = _whole.Runs[0].Run;
+        var many = Enumerable.Range(1, BlockServer.MostVersions - 1).ToDictionary(
+            n => new BlockKey(end || n <= 2560 ? Flow : $"flow-{n}", $"3.0.{n}"),
+            n => end ? Sample : Sample.Replace("\"completed\",", "\"completed\"," + string.Concat(Enumerable.Range(0, 60).Select(e => $"\"completed_{e}\","))).Replace($"\"{Flow}\"", n <= 2560 ? $"\"{Flow}\"" : $"\"flow-{n}\""));
+        var on = _whole with
+        {
+            Flows = _whole.Flows.SetItems(many),
+            Marks = _whole.Marks.SetItems(many.Select(m => KeyValuePair.Create(m.Key, new BlockMarkRow(m.Key.Flow, m.Key.Version, new string('1', 64), false)))),
+            Runs = [(_run, end ? row with { Ended = new string('x', 8 * 1024 * 1024) } : row)],
+            Notes = _whole.Notes.SetItem(_run, new("me", new string('0', 64))),
+        };
+        if (!end) BlockDefinition.Read(many.Values.Last()).Flow!.Outcomes.Should().HaveCountGreaterThan(60);
+        _tables.Now = on;
+        await Asked("check");
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var (exit, said) = await Asked("write-note", _run);
+        TestContext.Out.WriteLine($"{(end ? "an end of 8 MiB" : "many flows and ends")} | {said} | {watch.Elapsed.TotalMilliseconds:F0} ms");
+        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(10));
+        // The many ends are gone through in time, unless the machine is slow; the big one never is.
+        if (!end && exit == 0) return;
+        (exit, said).Should().Be((1, "nothing written: too_much_to_compare"));
+        _tables.Now.Should().BeSameAs(on);
     }
 
     /// <summary>Prints how long it takes to compare a note with as many versions as there may be, for a small record and for a big one.</summary>
