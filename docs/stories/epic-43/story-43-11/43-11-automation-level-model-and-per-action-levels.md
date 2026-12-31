@@ -1546,6 +1546,11 @@ Amendment 5 made the whole channel-outbox write machinery. That was too broad: t
 - A new hosted service, `Tamma.Api.Services.PromptStore.Published.PublishedPromptRefresher`, is catalogued as `automation:published-prompt-refresher` (platform automation, mutating) and is **machinery**, like every hosted service. It reads the signed prompt store and keeps the last good set; it decides nothing.
 - **Pins.** Catalog 335 → 336; `BackgroundActor` 40 → 41; machinery 97 → 98; platform-automation 98 → 99; hosted services 40 → 41.
 
+## Amendment 9 — 2026-12-31: the count of unreadable saved runs is machinery
+
+- A new hosted service, `Tamma.ElsaServer.BrainCell.BrainCellUnreadableRunsService`, is catalogued as `automation:brain-cell-unreadable-runs-service` (platform automation, read-only) and is **machinery**, like every hosted service. It counts once a day the saved runs that a cell cannot read and logs the count; it changes and decides nothing.
+- **Pins.** Catalog 340 → 341; `BackgroundActor` 40 → 41; machinery 97 → 98; platform-automation 98 → 99; hosted services 40 → 41; engine-host-only hosted services 10 → 11.
+
 ## Execution order for the follow-up stories (from the nine implementation plans, 2026-08-03)
 
 Derived from each plan's stated dependencies; the plans are next to their

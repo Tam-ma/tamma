@@ -199,10 +199,12 @@ public static class DesktopFindingRisk
 
     /// <summary>One line per finding for a person card or an issue body.</summary>
     public static string Describe(FindingAssessment a)
-        => $"{a.Id}: impact {a.Impact} ({a.ImpactReason}); probability {a.Probability} ({a.ProbabilityReason}); "
-           + $"severity {a.Severity} ({a.SeverityReason})"
+        => $"{a.Id}: impact {a.Impact}{Why(a.ImpactReason)}; probability {a.Probability}{Why(a.ProbabilityReason)}; "
+           + $"severity {a.Severity}{Why(a.SeverityReason)}"
            + (a.Workaround is { } w ? w ? "; has a workaround" : "; no workaround" : string.Empty)
            + (a.ByDesign ? "; by design" : string.Empty);
+
+    private static string Why(string reason) => reason.Length > 0 ? $" ({reason})" : string.Empty;
 
     private static string Short(string? s)
         => DesktopReviewSettle.Text(s?.ReplaceLineEndings(" "), MaxReasonChars) ?? string.Empty;

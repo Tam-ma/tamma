@@ -141,7 +141,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void BackgroundActor_has_40_members()
+    public void BackgroundActor_has_41_members()
     {
         // 31 → 32 (Epic 31 P3, 2026-08-08): + CiCompletionPollerService — the
         // DG-5 durable CI completion poller (an IHostedService in Tamma.Api)
@@ -175,7 +175,8 @@ public class ActionVocabularyCountTests
         // 39 → 40 (2026-12-15, review of #758: + automation:early-document-decision-sweep, re-queues saved document decisions after a restart — machinery).
         // 40 → 41 (2026-12-22: + automation:published-prompt-refresher — machinery).
         // 41 → 40 (2026-12-22: - automation:agent-seeder, prompts live in the prompt store).
-        Enum.GetValues<BackgroundActor>().Should().HaveCount(40);
+        // 40 → 41 (2026-12-31: + automation:brain-cell-unreadable-runs-service, counts the saved runs a cell cannot read — machinery).
+        Enum.GetValues<BackgroundActor>().Should().HaveCount(41);
     }
 
     [Test]
@@ -206,7 +207,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void TotalCatalogMembers_is_336()
+    public void TotalCatalogMembers_is_341()
     {
         // 96 + 17 + 8 + 62 + 35 + 8 = 226 — was 225 (effect 61): Story 40-1 AC7
         // minted effect:git.runner.install (see ExternalEffect_has_62_members).
@@ -288,7 +289,8 @@ public class ActionVocabularyCountTests
         // 335 → 336 (2026-12-22: + automation:published-prompt-refresher).
         // 336 → 335 (2026-12-22: - automation:agent-seeder).
         // 335 → 340 — agent-action 111 → 116 (prompts from the store).
-        ActionCatalog.All.Should().HaveCount(340);
-        ActionCatalog.ByKey.Should().HaveCount(340);
+        // 340 → 341 (2026-12-31: + automation:brain-cell-unreadable-runs-service).
+        ActionCatalog.All.Should().HaveCount(341);
+        ActionCatalog.ByKey.Should().HaveCount(341);
     }
 }

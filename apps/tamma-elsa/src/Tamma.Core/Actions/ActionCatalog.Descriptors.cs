@@ -1109,6 +1109,8 @@ public static partial class ActionCatalog
             "Tamma.ElsaServer.Handlers.EarlyDocumentDecisionSweep", reversible: false),
         Automation(BackgroundActor.PublishedPromptRefresher, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Prompt store refresh", "Reads the signed prompt store and keeps its last good set of prompts.",
             "Tamma.Api.Services.PromptStore.Published.PublishedPromptRefresher"),
+        Automation(BackgroundActor.BrainCellUnreadableRunsService, ActionGroup.PlatformAutomation, ActionRisk.ReadOnly, "Unreadable run count", "Counts once a day the saved runs that a cell cannot read.",
+            "Tamma.ElsaServer.BrainCell.BrainCellUnreadableRunsService"),
 
         // ── platform-task (8) — all platform-automation ──────────────────────
 

@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Elsa.Extensions;
 using Elsa.Workflows;
@@ -43,6 +45,14 @@ public sealed record DesktopFiling
 
     /// <summary>The person approved filing after the client reported <c>needs_approval</c>.</summary>
     public bool Approved { get; init; }
+
+    /// <summary>
+    /// Which question the text of the issue is from: <see cref="DesktopFileIssue.ShownAtReview"/> (it has only what the question about
+    /// the review showed) or <see cref="DesktopFileIssue.ShownAtApproval"/>. Null in a run saved without this mark:
+    /// its filing is made new, and the ordinary rule for a new text applies to it.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TextShown { get; init; }
 }
 
 /// <summary>
@@ -87,6 +97,9 @@ public static class DesktopFileIssue
     public const string Failed = "failed";
     public const string InvalidReceipt = "invalid_receipt";
 
+    public const string ShownAtReview = "review";
+    public const string ShownAtApproval = "approval";
+
     public const string KnownIssueLabel = "known-issue";
     public const string TechDebtLabel = "tech-debt";
     public const string DocLocationHint = "project_conventions";
@@ -124,21 +137,17 @@ public static class DesktopFileIssue
     // ── Plan ────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// The deferral and its issue, from the decided settle. The title is the dedupe key, so it is
-    /// built from closed values only: the kind, the review and the finding ids. The issue's own
-    /// title (<paramref name="subject"/>) is added when the flow has one.
+    /// The deferral and its issue, from the decided settle and the findings in <paramref name="shown"/>, the ones its question listed.
+    /// The title is the dedupe key, so it is built from closed values only: the kind, the review and the finding ids. The issue's own
+    /// title (<paramref name="subject"/>) is added when the flow has one and it fits; otherwise <paramref name="runMark"/> tells the
+    /// issues of different work apart.
     /// </summary>
     public static DesktopFiling Plan(
-        string workflowId, string reviewLabel, ReviewSettle settle, string kind, string when, string by,
-        string? suggestedFix, string? subject, string? tried)
+        string workflowId, string reviewLabel, ReviewSettle settle, IReadOnlyList<SettleIssue> shown, string kind, string when, string by,
+        string? suggestedFix, string? subject, string? tried, string? runMark)
     {
-        var issues = settle.Issues ?? Array.Empty<SettleIssue>();
-        var ids = issues.Select(i => i.Id).ToList();
+        var ids = shown.Select(i => i.Id).ToList();
         var priority = settle.Loop?.Priority ?? (kind == DesktopFindingRisk.TechDebt ? "p2" : "p3");
-        var safeSubject = string.IsNullOrWhiteSpace(subject) ? null : Inert(subject.ReplaceLineEndings(" "), 80).Replace('"', '\'');
-        var title = (kind == DesktopFindingRisk.TechDebt ? "Tech debt" : "Known issue") + $": {reviewLabel} findings "
-                    + (ids.Count > 0 ? string.Join(", ", ids) : "without ids")
-                    + (safeSubject is null ? string.Empty : $" in \"{safeSubject}\"");
         return new DesktopFiling
         {
             Kind = kind,
@@ -146,20 +155,51 @@ public static class DesktopFileIssue
             By = by,
             Priority = priority,
             FindingIds = ids,
-            Title = Truncate(title, MaxTitleChars),
-            Body = BodyOf(workflowId, reviewLabel, settle, kind, when, by, suggestedFix, tried),
+            Title = TitleOf(kind, reviewLabel, ids, settle.Issues?.Count ?? 0, subject, runMark),
+            Body = BodyOf(workflowId, reviewLabel, settle, shown, kind, when, by, suggestedFix, tried),
             Labels = new[] { LabelOf(kind), "tamma:" + priority },
+            TextShown = ShownAtReview,
         };
     }
+
+    /// <summary>The name of the work is there whole or not at all, and as many findings as fit. Without that name, all of it unchanged, the run's mark is there.</summary>
+    private static string TitleOf(string kind, string reviewLabel, IReadOnlyList<string> ids, int total, string? subject, string? runMark)
+    {
+        var lead = (kind == DesktopFindingRisk.TechDebt ? "Tech debt" : "Known issue") + $": {reviewLabel} findings ";
+        string Findings(int listed)
+            => total == 0 ? "without ids"
+                : listed == 0 ? $"({Count(total)} open)"
+                : string.Join(", ", ids.Take(listed)) + (total > listed ? $" and {Count(total - listed)} more" : string.Empty);
+        var name = subject?.ReplaceLineEndings(" ").Trim() ?? string.Empty;
+        var safe = name.Length is 0 or > MaxTitleChars ? string.Empty : Inert(name, MaxTitleChars).Replace('"', '\'');
+        var all = lead + Findings(ids.Count) + (safe.Length > 0 ? $" in \"{safe}\"" : string.Empty);
+        if (safe.Length > 0 && safe == name && ids.Count == total && all.Length <= MaxTitleChars) return all;
+        var mark = MarkText(runMark);
+        if (all.Length + mark.Length <= MaxTitleChars) return all + mark;
+        var listed = ids.Count;
+        while (listed > 0 && (lead + Findings(listed) + mark).Length > MaxTitleChars) listed--;
+        return lead + Findings(listed) + mark;
+    }
+
+    private static string MarkText(string? runMark) => string.IsNullOrEmpty(runMark) ? string.Empty : $" (run {runMark})";
+
+    /// <summary>A mark of this run that says nothing about its content and is the same at every repeat. Letters only, so no redaction takes it for a number.</summary>
+    public static string RunMarkOf(ActivityExecutionContext context) => RunMarkOf(context.WorkflowExecutionContext.Id);
+
+    internal static string RunMarkOf(string instanceId)
+        => string.Concat(SHA256.HashData(Encoding.UTF8.GetBytes(instanceId)).Take(5).SelectMany(b => new[] { (char)('a' + (b >> 4)), (char)('a' + (b & 15)) }));
+
+    private static string Count(int n) => n.ToString(CultureInfo.InvariantCulture);
 
     /// <summary>At most this many findings and risk entries are listed; the rest are counted ("and M more").</summary>
     public const int MaxListedFindings = 20;
     public const int MaxRiskEntries = 10;
-    private const int MaxRiskEntryChars = 300;
+    /// <summary>Room for every entry a question can show whole.</summary>
+    private const int MaxRiskEntryChars = 1_000;
     private const int MaxTriedChars = 500;
     private const int MaxRationaleChars = 1_000;
     /// <summary>Room for every fix a person may write: one character takes at most two units here.</summary>
-    private const int MaxFixChars = 2 * DesktopLoopSettle.MaxPersonsDirectionChars;
+    private const int MaxFixChars = 2 * DesktopLoopSettle.MaxPersonsFixChars;
 
     /// <summary>
     /// Each section has its own limit, so the body stays under <see cref="MaxBodyChars"/> without
@@ -167,30 +207,81 @@ public static class DesktopFileIssue
     /// The risk block gets what is left, up to <see cref="MaxRiskEntries"/> entries.
     /// </summary>
     private static string BodyOf(
-        string workflowId, string reviewLabel, ReviewSettle settle, string kind, string when, string by, string? suggestedFix, string? tried)
+        string workflowId, string reviewLabel, ReviewSettle settle, IReadOnlyList<SettleIssue> shown, string kind, string when, string by, string? suggestedFix, string? tried)
     {
         var findings = new StringBuilder("## Findings\n");
-        var issues = settle.Issues ?? Array.Empty<SettleIssue>();
-        if (issues.Count == 0) findings.Append("- The review gave no finding ids.\n");
+        var unlisted = (settle.Issues?.Count ?? 0) - shown.Count;
+        if (shown.Count + unlisted == 0) findings.Append("- The review gave no finding ids.\n");
         // Ids, severities and categories are closed values the cell checked.
-        foreach (var i in issues.Take(MaxListedFindings))
+        foreach (var i in shown.Take(MaxListedFindings))
             findings.Append("- `").Append(i.Id).Append("` (").Append(i.Severity).Append(", ").Append(i.Category).Append(")\n");
-        if (issues.Count > MaxListedFindings) findings.Append("- and ").Append(issues.Count - MaxListedFindings).Append(" more\n");
+        if (shown.Count > MaxListedFindings) findings.Append("- and ").Append(Count(shown.Count - MaxListedFindings)).Append(" more\n");
+        if (unlisted > 0) findings.Append("- ").Append(shown.Count > 0 ? "and " : string.Empty).Append(Count(unlisted)).Append(" more that the question did not list by name\n");
 
         var rest = new StringBuilder();
         rest.Append("\n## What was tried\n").Append(string.IsNullOrWhiteSpace(tried) ? "Not recorded." : Inert(tried, MaxTriedChars)).Append('\n');
-        rest.Append("\n## Decision\nDeferred as ").Append(Words(kind)).Append(" by the ")
-            .Append(DesktopAuthors.Name(by))
-            .Append(when == DesktopFindingRisk.WhenFixNext ? ", to be fixed next" : ", for the backlog").Append(".\n");
+        rest.Append(DecisionSection(kind, when, by));
         if (settle.Loop?.Rationale is { Length: > 0 } rationale) rest.Append("\nReason:\n").Append(Fenced(FenceText(rationale, MaxRationaleChars)));
-        if (!string.IsNullOrWhiteSpace(suggestedFix)) rest.Append("\n## Suggested fix\n").Append(Fenced(FenceText(suggestedFix, MaxFixChars)));
+        if (!string.IsNullOrWhiteSpace(suggestedFix)) rest.Append(FixHeader).Append(Fenced(FenceText(suggestedFix, MaxFixChars)));
         rest.Append("\n## Run\nWorkflow `").Append(workflowId).Append("`, ").Append(reviewLabel)
             .Append(", stopped because the loop was ").Append(settle.Trigger == DesktopReviewProgress.RoundCapReason ? "at its round cap" : "stuck")
             .Append(". The client adds the link to this run.\n");
 
         const string riskHeader = "\n## Risk\n";
         var budget = MaxBodyChars - findings.Length - riskHeader.Length - rest.Length;
-        return findings + riskHeader + RiskBlock(settle.Loop?.Assessment, budget) + rest;
+        return findings + riskHeader + RiskBlock(settle.Loop?.Assessment?.Where(a => shown.Any(i => i.Id == a.Id)).ToList(), budget) + rest;
+    }
+
+    /// <summary>
+    /// What was tried, for the issue: <paramref name="lead"/>, then why the last round failed. It names whole findings, as many of the
+    /// ones in <paramref name="shown"/> as there is room for, and counts all the others.
+    /// </summary>
+    public static string TriedOf(string lead, ReviewLoop loop, IReadOnlyList<SettleIssue> shown)
+    {
+        string Tried(int most) => $"{lead}; last result: {DesktopReviewProgress.ExplainNamed(loop, shown, most)}.";
+        var named = shown.Count;
+        while (named > 0 && Inert(Tried(named), int.MaxValue).Length > MaxTriedChars) named--;
+        return Tried(named);
+    }
+
+    private const string FixHeader = "\n## Suggested fix\n";
+
+    private static string DecisionSection(string kind, string when, string by)
+        => $"\n## Decision\nDeferred as {Words(kind)} by the {DesktopAuthors.Name(by)}{(when == DesktopFindingRisk.WhenFixNext ? ", to be fixed next" : ", for the backlog")}.\n";
+
+    /// <summary>The suggested fix in an issue's text; null without one. A fence cannot be closed from inside, so its end is certain.</summary>
+    private static string? FixIn(string body)
+    {
+        const string open = FixHeader + "```text\n";
+        var at = body.IndexOf(open, StringComparison.Ordinal);
+        if (at < 0) return null;
+        var end = body.IndexOf("\n```", at + open.Length, StringComparison.Ordinal);
+        return end < 0 ? null : body[(at + open.Length)..end];
+    }
+
+    /// <summary>The client's own approval card shows this much of an issue's text.</summary>
+    private const int MaxCardChars = 300;
+
+    /// <summary>
+    /// The filing of a run saved without <see cref="DesktopFiling.TextShown"/>, made new: it is not approved, its text is short enough for
+    /// the client's card to show all of it, and it has the ids of the findings listed there. The ordinary rule for a new text applies to
+    /// it: a question, or the level the person set for filing issues.
+    /// </summary>
+    private static DesktopFiling Renewed(DesktopFiling f, string? runMark)
+    {
+        string Findings(int listed)
+            => "## Findings\n" + (f.FindingIds.Count == 0 ? "- The review gave no finding ids.\n"
+                : string.Concat(f.FindingIds.Take(listed).Select(id => $"- `{id}`\n"))
+                  + (f.FindingIds.Count > listed ? $"- {(listed > 0 ? "and " : string.Empty)}{Count(f.FindingIds.Count - listed)} more, not listed here\n" : string.Empty));
+        bool Fits(string text) => WireText.Length(text.Trim()) <= MaxCardChars;
+
+        var rest = DecisionSection(f.Kind, f.When, f.By);
+        if (FixIn(f.Body) is { } fix)
+            rest += Fits(Findings(0) + rest + FixHeader + Fenced(fix)) ? FixHeader + Fenced(fix) : "\nA suggested fix was left out: it is too long for this text.\n";
+        var n = f.FindingIds.Count;
+        while (n > 0 && !Fits(Findings(n) + rest)) n--;
+        var mark = MarkText(runMark);
+        return f with { Title = WireText.CutTitle(f.Title, MaxTitleChars - mark.Length) + mark, Body = (Findings(n) + rest).Trim(), Approved = false, TextShown = ShownAtApproval, FindingIds = f.FindingIds.Take(n).ToList() };
     }
 
     /// <summary>The risk entries that fit in <paramref name="budget"/>, at most <see cref="MaxRiskEntries"/>, fenced, then "and M more".</summary>
@@ -281,9 +372,10 @@ public static class DesktopFileIssue
     /// <summary>
     /// Where a <c>file_issue</c> receipt leads: filed (done with a valid <c>filed_issue</c>), the person
     /// asked (needs_approval, once), or not filed (denied, blocked "unsupported", out of time, failed, or a done
-    /// receipt without a usable issue).
+    /// receipt without a usable issue). A filing without <see cref="DesktopFiling.TextShown"/> that needs an approval is still
+    /// pending and made new: the step goes out again with it.
     /// </summary>
-    public static (DesktopFiling Filing, bool NeedsApproval) Apply(DesktopFiling f, string outcome, StepReceipt? receipt)
+    public static (DesktopFiling Filing, bool NeedsApproval) Apply(DesktopFiling f, string outcome, StepReceipt? receipt, string? runMark)
     {
         switch (outcome)
         {
@@ -295,6 +387,8 @@ public static class DesktopFileIssue
                         Reused = filed.Reused == true, DocLocation = filed.DocLocation,
                     }, false)
                     : (NotFiledAs(f, InvalidReceipt), false);
+            case WaitForDesktopStepActivity.OutcomeNeedsApproval when f.TextShown is null:
+                return (Renewed(f, runMark), false);
             case WaitForDesktopStepActivity.OutcomeNeedsApproval when !f.Approved:
                 return (f, true);
             case WaitForDesktopStepActivity.OutcomeNeedsApproval or WaitForDesktopStepActivity.OutcomeDenied:
@@ -327,7 +421,7 @@ public static class DesktopFileIssue
         Purpose = WaitPurposes.Approval,
         ReasonCode = "action_approval_required",
         ActionKey = ActionKey,
-        Question = prefix + $"File the issue \"{f.Title}\" ({string.Join(", ", f.Labels)}) for the deferred review findings?",
+        Question = prefix + ApprovalQuestion(f),
         Options = new[]
         {
             new DesktopWaitOption(ChoiceApprove, "File the issue", ActionKey: ActionKey),
@@ -336,6 +430,10 @@ public static class DesktopFileIssue
         TimeoutSeconds = timeoutSeconds,
         OriginalReasonCode = "file_issue_needs_approval",
     };
+
+    private static string ApprovalQuestion(DesktopFiling f)
+        => $"File the issue \"{f.Title}\" ({string.Join(", ", f.Labels)}) for the deferred review findings?"
+           + (f.TextShown == ShownAtApproval ? " This is its text:\n\n" + f.Body : string.Empty);
 
     public static bool IsApprovalWait(PendingHumanWait? w) => w is { Kind: "action_approval", ActionKey: ActionKey };
 
@@ -355,14 +453,15 @@ public static class DesktopFileIssue
 
     /// <summary>
     /// The state's next filing and wait after an answer, the same in every flow: approved (step again),
-    /// done (not filed), or the question again.
+    /// done (not filed), or the question again. The approval of a filing without <see cref="DesktopFiling.TextShown"/> is for its
+    /// earlier text: it goes out made new, by the ordinary rule for a new text. A no ends the filing, also there.
     /// </summary>
     public static (DesktopFiling Filing, PendingHumanWait? Wait, bool Done) Answer(
-        DesktopFiling f, bool timedOut, string? choice, string stage, int nextSeq, int timeoutSeconds)
+        DesktopFiling f, bool timedOut, string? choice, string stage, int nextSeq, int timeoutSeconds, string? runMark)
     {
         var (after, askAgain) = AfterApproval(f, timedOut, choice);
         if (askAgain is not null) return (after, ApprovalWait(after, stage, nextSeq, timeoutSeconds, askAgain), false);
-        return (after, null, !after.Approved);
+        return after is { Approved: true, TextShown: null } ? (Renewed(after, runMark), null, false) : (after, null, !after.Approved);
     }
 
     // ── The outcome ─────────────────────────────────────────────────────
@@ -557,6 +656,4 @@ public static class DesktopFileIssue
             ["followUpRunId"] = runId,
         }, Stage);
     }
-
-    private static string Truncate(string s, int max) => WireText.Cut(s, max);
 }

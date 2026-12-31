@@ -9,8 +9,8 @@ public abstract record LoopAnswer
     /// <summary>Carry on with <paramref name="Direction"/>; <paramref name="Replan"/>: re-design / re-plan first.</summary>
     public sealed record Continue(ReviewSettle Settle, string Direction, bool Replan, string By) : LoopAnswer;
 
-    /// <summary>Done with the open findings, deferred as a known issue or tech debt.</summary>
-    public sealed record Defer(ReviewSettle Settle, string Kind, string When, string By, string? SuggestedFix) : LoopAnswer;
+    /// <summary>Done with the open findings, deferred as a known issue or tech debt. <paramref name="Shown"/>: the ones its question listed, and the only ones an issue names.</summary>
+    public sealed record Defer(ReviewSettle Settle, IReadOnlyList<SettleIssue> Shown, string Kind, string When, string By, string? SuggestedFix) : LoopAnswer;
 
     /// <summary>Ask again (a stricter action to approve, or a direction without text).</summary>
     public sealed record AskAgain(ReviewSettle Settle, string Prefix) : LoopAnswer;
@@ -45,15 +45,14 @@ public static class DesktopLoopSettle
     public const int MaxEmptyAnswers = 2;
 
     /// <summary>The most of a person's direction that every brief of the loop can carry.</summary>
-    public const int MaxPersonsDirectionChars = 1_000;
+    public const int MaxPersonsDirectionChars = 4_000;
 
-    private const string DirectionGoesOn = " [cut here: the person wrote more]";
+    /// <summary>The most of a suggested fix that an issue has room for. A longer one is asked for again, never cut.</summary>
+    public const int MaxPersonsFixChars = 1_000;
 
     /// <summary>The person's own words; a longer text says that it was cut.</summary>
     private static string? PersonsWords(string? answer)
-        => DesktopReviewSettle.Text(answer, int.MaxValue) is not { } words ? null
-            : WireText.Length(words) <= MaxPersonsDirectionChars ? words
-            : WireText.Cut(words, MaxPersonsDirectionChars - DirectionGoesOn.Length) + DirectionGoesOn;
+        => DesktopReviewSettle.Text(answer, int.MaxValue) is { } words ? DesktopAuthors.Answer(words, ByPerson) : null;
 
     /// <summary>The direction the loop carries on with, for the reviewer.</summary>
     internal static string DirectionForReview(string? direction, string? by)
@@ -149,9 +148,9 @@ public static class DesktopLoopSettle
     /// Orchestrator has the authority (the client approves on its own within it). person, the risk
     /// guard, or an unusable answer: an escalation the person answers.
     /// </summary>
-    public static PendingHumanWait WaitFor(ReviewSettle settle, string stage, int seq, int timeoutSeconds, string stopMessage, string? tried, string prefix, bool isPart = false)
+    public static PendingHumanWait WaitFor(ReviewSettle settle, string stage, int seq, int timeoutSeconds, string stopMessage, string? tried, string prefix, bool isPart = false, IReadOnlyList<string>? repeated = null)
     {
-        var question = About(settle, stopMessage, tried, prefix);
+        var question = About(settle, stopMessage, tried, prefix, repeated);
         var id = $"wait-{stage}-{seq.ToString(CultureInfo.InvariantCulture)}";
 
         if (settle.Decision != DesktopReviewSettle.Person)
@@ -177,7 +176,7 @@ public static class DesktopLoopSettle
                 }, IsPersonOnly(settle));
             }
             // Nobody can approve what they cannot read whole.
-            question = About(settle, stopMessage, tried, prefix);
+            question = About(settle, stopMessage, tried, prefix, repeated);
         }
 
         var unreadable = settle.Decision != DesktopReviewSettle.Person;
@@ -200,19 +199,34 @@ public static class DesktopLoopSettle
     private static PendingHumanWait Marked(PendingHumanWait wait, bool personOnly) => personOnly ? wait.ForThePerson() : wait;
 
     /// <summary>What the loop stands at. The findings are the last to be shortened.</summary>
-    private static QuestionText About(ReviewSettle settle, string stopMessage, string? tried, string prefix)
+    private static QuestionText About(ReviewSettle settle, string stopMessage, string? tried, string prefix, IReadOnlyList<string>? repeated)
     {
         var loop = settle.Loop;
-        var text = new QuestionText().Must(prefix + stopMessage);
+        var text = new QuestionText();
+        // The findings are listed below, so their names in the message make room first.
+        var ids = repeated is { Count: > 0 } ? string.Join(", ", repeated) : null;
+        var at = ids is null ? -1 : stopMessage.IndexOf(ids, StringComparison.Ordinal);
+        text = at < 0 ? text.Must(prefix + stopMessage)
+            : text.Must(prefix + stopMessage[..at]).List(2, string.Empty, repeated!, ", ", string.Empty).Must(stopMessage[(at + ids!.Length)..]);
         text = settle.Issues is not { Count: > 0 } issues
             ? text.Must(settle.Issues is null ? " The review gave no finding ids." : " Open findings: none.")
-            : text.List(4, " Open findings: ", issues.Select(i => $"{i.Id} ({i.Severity}, {i.Category})").ToList(), ", ", ".");
+            : text.List(4, FindingsLead, FindingEntries(issues), ", ", ".");
         text = loop?.Assessment is { Count: > 0 } assessed
             ? text.List(3, " Risk: ", assessed.Select(DesktopFindingRisk.Describe).ToList(), "; ", ".")
                 .Must($" Recommended: {OptionLabel(loop.Recommended)}, {loop.RecommendedWhen ?? DesktopFindingRisk.WhenBacklog}.")
             : text.Must(" The findings were not rated.");
         return text.Context(2, string.Empty, tried, string.Empty);
     }
+
+    private const string FindingsLead = " Open findings: ";
+
+    private static List<string> FindingEntries(IReadOnlyList<SettleIssue> issues) => issues.Select(i => $"{i.Id} ({i.Severity}, {i.Category})").ToList();
+
+    /// <summary>The findings that this question named. A long list may have been cut to its first ones, or to their number.</summary>
+    private static IReadOnlyList<SettleIssue> ShownIssues(ReviewSettle settle, PendingHumanWait wait)
+        => settle.Issues is { Count: > 0 } issues
+            ? issues.Take(QuestionText.ShownIn(wait.Question, FindingsLead, FindingEntries(issues), ", ", ".")).ToList()
+            : Array.Empty<SettleIssue>();
 
     /// <summary>What the person is asked to approve, always whole, and why.</summary>
     private static string ChoiceOf(ReviewSettle settle)
@@ -264,7 +278,7 @@ public static class DesktopLoopSettle
                 return outcome switch
                 {
                     SettleOutcome.Accept when updated.Loop?.DoneKind is { } kind
-                        => new LoopAnswer.Defer(updated, kind, updated.Loop.When ?? DesktopFindingRisk.WhenBacklog, ByOrchestrator, ShownFix(updated, wait)),
+                        => new LoopAnswer.Defer(Shown(updated, wait), ShownIssues(updated, wait), kind, updated.Loop.When ?? DesktopFindingRisk.WhenBacklog, ByOrchestrator, ShownFix(updated, wait)),
                     SettleOutcome.Revise when !string.IsNullOrWhiteSpace(updated.Loop?.Direction)
                         => new LoopAnswer.Continue(updated, updated.Loop!.Direction!, updated.Loop.Replan, ByOrchestrator),
                     SettleOutcome.AskAgain => new LoopAnswer.AskAgain(updated, string.Empty),
@@ -289,11 +303,11 @@ public static class DesktopLoopSettle
             case ChoiceRetry:
                 return new LoopAnswer.AskAgain(settle with { EmptyAnswers = settle.EmptyAnswers + 1 }, "A direction needs text: write it as the answer. ");
             case ChoiceKnownIssue or ChoiceKnownIssueFixNext or ChoiceTechDebt or ChoiceTechDebtFixNext
-                when by == ByPerson && DesktopReviewSettle.Text(answer, int.MaxValue) is { } fix && WireText.Length(fix) > MaxPersonsDirectionChars:
+                when by == ByPerson && FixLength(answer) is var length && length > MaxPersonsFixChars:
                 return new LoopAnswer.AskAgain(settle, string.Create(CultureInfo.InvariantCulture,
-                    $"The suggested fix has {WireText.Length(fix):N0} characters and an issue takes {MaxPersonsDirectionChars:N0}: shorten it. Nothing was filed. "));
+                    $"The suggested fix has {length:N0} characters and an issue takes {MaxPersonsFixChars:N0}: shorten it. Nothing was filed. "));
             case ChoiceKnownIssue or ChoiceKnownIssueFixNext or ChoiceTechDebt or ChoiceTechDebtFixNext:
-                return new LoopAnswer.Defer(settle,
+                return new LoopAnswer.Defer(Shown(settle, wait), ShownIssues(settle, wait),
                     c.StartsWith(DesktopFindingRisk.TechDebt, StringComparison.Ordinal) ? DesktopFindingRisk.TechDebt : DesktopFindingRisk.KnownIssue,
                     c.EndsWith(DesktopFindingRisk.WhenFixNext, StringComparison.Ordinal) ? DesktopFindingRisk.WhenFixNext : DesktopFindingRisk.WhenBacklog,
                     by, (by == ByPerson ? PersonsWords(answer) : null) ?? ShownFix(settle, wait));
@@ -309,9 +323,26 @@ public static class DesktopLoopSettle
         }
     }
 
+    /// <summary>The settle as the issue tells of it: the Orchestrator's reason and its notes on the risks only where this question showed them whole. The ratings are closed values and stay.</summary>
+    private static ReviewSettle Shown(ReviewSettle settle, PendingHumanWait wait)
+        => settle.Loop is not { } loop ? settle : settle with
+        {
+            Loop = loop with
+            {
+                Rationale = loop.Rationale is { Length: > 0 } why && wait.Question.Contains($"\"{why}\"", StringComparison.Ordinal) ? why : null,
+                Assessment = loop.Assessment?.Select(a => wait.Question.Contains(DesktopFindingRisk.Describe(a), StringComparison.Ordinal) ? a
+                    : a with { ImpactReason = string.Empty, ProbabilityReason = string.Empty, SeverityReason = string.Empty }).ToList(),
+            },
+        };
+
     /// <summary>The Orchestrator's fix, when this question showed it. One that nobody was shown goes nowhere, not into an issue either. Every deferral takes it from here.</summary>
     private static string? ShownFix(ReviewSettle settle, PendingHumanWait wait)
         => wait.Kind == "action_approval" && settle.Loop is { DoneKind: DesktopFindingRisk.TechDebt } loop ? loop.SuggestedFix : null;
+
+    /// <summary>The length of a fix as the person wrote it, without white space at its ends, or as it goes out when that is longer.</summary>
+    private static int FixLength(string? answer)
+        => string.IsNullOrWhiteSpace(answer) ? 0
+            : Math.Max(WireText.Length(answer.Trim()), WireText.Length(DesktopReviewSettle.Text(answer, int.MaxValue) ?? string.Empty));
 
     /// <summary>The settle as resolved by a direction.</summary>
     public static ReviewSettle Resolved(LoopAnswer.Continue c) => c.Settle with { ResolvedBy = c.By, Resolution = c.Replan ? "replan" : "direction" };

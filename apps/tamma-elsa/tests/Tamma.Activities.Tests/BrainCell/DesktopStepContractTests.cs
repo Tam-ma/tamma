@@ -1472,19 +1472,18 @@ public class DesktopStepContractTests
             case DesktopReviewSettle.ReasonPerson:
             {
                 var r = await ReachTeamSettleAsync(flow);
-                var wait1 = await ExhaustSettleToWaitAsync(r);
-                if (expectedChoices.Length == 3) return wait1;
-                r = await RespondOkAsync(
-                    new InternalCellDirectiveResponse
+                if (expectedChoices.Length == 3) return await ExhaustSettleToWaitAsync(r);
+                // The extra round is spent on a proposal: after a person's own no, the next change is asked about before any review.
+                r = await NextOkAsync(r, DesktopCodingPolicy.Settle, new StepReceipt
+                {
+                    Status = ReceiptStatus.Succeeded,
+                    Settle = new SettleReceipt
                     {
-                        ElsaInstanceId = _lastInstanceId,
-                        BookmarkToken = _lastBookmarkToken ?? string.Empty,
-                        WorkflowVersion = "x",
-                        PackVersion = "x",
-                        Decision = new InternalCellDecision.AwaitHuman(wait1),
+                        Votes = new[] { "orchestrator", "author", "reviewer-1" }
+                            .Select((slot, i) => new SettleVoteReceipt { Slot = slot, Account = $"a{i}", Model = $"m{i}", Vote = DesktopReviewSettle.Revise, Reason = "r" }).ToList(),
                     },
-                    wait1.WaitId, DesktopReviewSettle.ChoiceRevise);
-                // Re-trigger red_review cap once more to spend the extra round.
+                });
+                r = await RespondOkAsync(r, ExpectWait(r).WaitId, DesktopReviewSettle.ChoiceApprove);
                 r = await TriggerCodingRedReviewCapFromGreenAsync(flow, r);
                 return await ExhaustSettleToWaitAsync(r);
             }
@@ -2088,6 +2087,7 @@ public class DesktopStepContractTests
 
     private static DesktopFiling SampleFiling() => new()
     {
+        TextShown = DesktopFileIssue.ShownAtReview,
         Kind = DesktopFindingRisk.KnownIssue,
         When = DesktopFindingRisk.WhenBacklog,
         By = DesktopLoopSettle.ByOrchestrator,
@@ -2416,19 +2416,11 @@ public class DesktopStepContractTests
 
     // ── Bridge scenario helpers for settle, caps, and retries ───────────
 
-    private string _lastInstanceId = string.Empty;
-    private string? _lastBookmarkToken;
-
     private async Task<InternalAwaitHuman> ExhaustSettleToWaitAsync(InternalCellDirectiveResponse r)
     {
         for (var i = 0; i < 8; i++)
         {
-            if (r.Decision is InternalCellDecision.AwaitHuman ah)
-            {
-                _lastInstanceId = r.ElsaInstanceId;
-                _lastBookmarkToken = r.BookmarkToken;
-                return ah.Wait;
-            }
+            if (r.Decision is InternalCellDecision.AwaitHuman ah) return ah.Wait;
             var cur = StageOf(r)!;
             r = await NextOkAsync(r, cur, new StepReceipt { Status = ReceiptStatus.Succeeded });
         }

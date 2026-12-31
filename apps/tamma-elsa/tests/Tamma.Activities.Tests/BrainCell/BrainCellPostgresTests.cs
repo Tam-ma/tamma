@@ -334,7 +334,7 @@ public class BrainCellPostgresTests
             readiness.FailureReason.Should().Be("claim_fence_failed");
 
             var healthResult = (Microsoft.AspNetCore.Http.HttpResults.JsonHttpResult<Dictionary<string, object?>>)
-                BrainCellEndpoints.Health(options, flowState, readiness);
+                BrainCellEndpoints.Health(options, flowState, readiness, new Tamma.ElsaServer.Scheduling.RecurringTaskFailures(TimeProvider.System));
             healthResult.StatusCode.Should().Be(503);
             healthResult.Value!["ready"].Should().Be(false);
             healthResult.Value!["reason"].Should().Be("claim_fence_failed");

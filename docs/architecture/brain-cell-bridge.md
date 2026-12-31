@@ -797,6 +797,12 @@ outcome to them. Otherwise the outcome is the person's, and the coding run still
   - Without the field, or when one check names more than one tool, nothing is remembered and nothing is skipped.
   - The list belongs to one `desktop-coding` run. Another coding child of the same issue run starts with an empty one.
   - Client and gateway: Tam-ma/tamma-desktop#1169 and Tam-ma/tamma-brain#135.
+- When the receipt that reports the child does not count, or is itself `failed`, or the child did not end as `completed`, a good result is not used and no tool is
+  vouched for. `stopped_by_person` and `not_available` do the same as in the table, from the cell's own record. If a person had answered in the child,
+  `refusal_disputed` is asked, and only the person answers.
+- A client that goes on without the support for these flows ends an open one, and the refusal stands. When the flow had already ended with the person's
+  `stopped_by_person`, the run stops as in the table. Every other result counts for nothing there. An answer the cell had already accepted in the
+  flow, or in one below it, is carried out before that is decided.
 - A child that fails, runs out of time, is cancelled or ends with another result leaves the refusal standing: a normal retry of the stage. None of this costs another attempt. The coding run's own deadline still ends it with `wait_expired`.
 - Each flow starts at most once per stage, code and subject. After that the outcome is the person's.
 - The flows are in `requires.flows` of the coding version and are pinned at its start, so a missing or switched-off one refuses the start, like any other required flow.

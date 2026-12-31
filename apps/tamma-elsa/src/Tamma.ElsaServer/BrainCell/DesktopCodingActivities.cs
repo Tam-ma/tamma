@@ -157,7 +157,7 @@ public class DesktopCodingAdvanceActivity : CodeActivity
 
     protected override void Execute(ActivityExecutionContext context)
     {
-        var current = DesktopRefusalEvents.WithClientSupport(context, DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context)));
+        var current = DesktopRefusalEvents.WithClientSupport(context, DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context))) with { RunMark = DesktopFileIssue.RunMarkOf(context) };
         var lastingError = AutomaticAnswers.ConsumeLastingErrorReason(context);
         var abortedByPerson = AutomaticAnswers.ConsumeStepAbortedByPerson(context);
         var retryAutoRoundUsed = DesktopStepRetryState.HasUsedTempRetryAutoRound(context, current.Stage);
@@ -204,7 +204,7 @@ public class DesktopCodingApplyHumanResponseActivity : CodeActivity
 
     protected override void Execute(ActivityExecutionContext context)
     {
-        var current = DesktopRefusalEvents.WithClientSupport(context, DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context)));
+        var current = DesktopRefusalEvents.WithClientSupport(context, DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context))) with { RunMark = DesktopFileIssue.RunMarkOf(context) };
         var timedOut = TimedOut.GetOrDefault(context);
         var by = DesktopAuthors.Of(context);
         var next = DesktopCodingPolicy.ApplyHumanResponse(

@@ -147,6 +147,12 @@ public sealed record DesktopDebugState
     /// <summary>The independent reviewer sent the root cause back.</summary>
     public bool RootCauseRejected { get; init; }
 
+    /// <summary>
+    /// The person sent a root cause back: no fix starts for another one until they approve it. A round that was only a proposed one
+    /// does not set it. Always written: a saved run without it counts as sent back.
+    /// </summary>
+    public bool RootCauseRefusedByPerson { get; init; } = true;
+
     // fix ⇄ verify ⇄ review
     /// <summary>Times the fix was sent back by verify or review.</summary>
     public int FixRounds { get; init; }
@@ -200,6 +206,10 @@ public sealed record DesktopDebugState
     /// <summary>The client declared the <c>file_issue</c> capability: a deferral is filed as a tracker issue.</summary>
     public bool FileIssueSupported { get; init; }
 
+    /// <summary>Tells this run's issue apart from another's (<see cref="DesktopFileIssue.RunMarkOf(Elsa.Workflows.ActivityExecutionContext)"/>). Set from the running flow each time, never saved.</summary>
+    [JsonIgnore]
+    public string? RunMark { get; init; }
+
     /// <summary>The deferral's tracker issue: planned, filed or not filed (<see cref="DesktopFileIssue"/>).</summary>
     public DesktopFiling? Filing { get; init; }
 
@@ -212,6 +222,10 @@ public sealed record DesktopDebugState
     public string? LastStage { get; init; }
     public string? ReasonCode { get; init; }
     public string? Message { get; init; }
+
+    /// <summary>The person stopped this run.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool EndedByPerson { get; init; }
 
     [JsonIgnore] public bool IsTerminal => DesktopDebugPolicy.IsTerminalStage(Stage);
 }
@@ -486,10 +500,14 @@ public static partial class DesktopDebugPolicy
         bool keepCountsOnAutoRetry = true,
         bool settleChoices = false,
         bool markedAnswers = false,
-        bool commitSentBack = false)
+        bool commitSentBack = false,
+        IReadOnlyList<string>? personSaid = null)
         => new()
         {
+            Said = (personSaid ?? Array.Empty<string>()).Aggregate((IReadOnlyList<SaidAtWait>)Array.Empty<SaidAtWait>(),
+                (all, words) => DesktopAuthors.Add(all, "answer before this debugging", DesktopLoopSettle.ByPerson, words)),
             CommitSentBack = commitSentBack,
+            RootCauseRefusedByPerson = false,
             ApprovalChanges = approvalChanges && BrainCellProtocolVersion.IsAtLeastV2(BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V2)),
             MeasuredFailure = measuredFailureJson is null ? null : BrainCellWire.Deserialize<MeasuredFailure>(measuredFailureJson),
             Stage = Intake,
@@ -577,9 +595,9 @@ public static partial class DesktopDebugPolicy
             ActionOutcome = stageId == FileIssue || (approvalChanges && stageId == Fix) ? receipt.ActionOutcome : null,
             Changed = approvalChanges && stageId == Fix ? receipt.Changed : null,
             FiledIssue = stageId == FileIssue ? receipt.FiledIssue : null,
-            // The one note that decides something: the client cannot file issues. No other text is kept.
+            // The client's fixed words can decide something. No other text is kept.
             Notes = stageId == FileIssue && receipt.Status == ReceiptStatus.Blocked
-                    && receipt.Notes?.Contains(DesktopFileIssue.Unsupported, StringComparison.OrdinalIgnoreCase) == true ? DesktopFileIssue.Unsupported : null,
+                    && receipt.Notes?.Contains(DesktopFileIssue.Unsupported, StringComparison.OrdinalIgnoreCase) == true ? DesktopFileIssue.Unsupported : DesktopResultWords.Only(receipt.Notes),
             Documents = receipt.Documents
                 .Select(doc => new DocumentSummary { Kind = doc.Kind, Sha256 = doc.Sha256.ToLowerInvariant(), ByteLen = doc.ByteLen })
                 .ToList(),
@@ -859,7 +877,7 @@ public static partial class DesktopDebugPolicy
                 + "For `done`, if the log statement or its run output is missing, report it as a finding with a stable id. "
                 + "For `not_applicable`, if the reason is wrong, report that as a finding with a stable id. "
                 + "Approve it, or list the changes it needs. "
-                + FixReviewRules + RecheckOnly(s) + DesktopLoopSettle.DirectionForReview(s.LoopDirection, s.LoopDirectionBy) + DesktopAssumptions.CheckRule + DesktopAssumptions.RequestOnComputer,
+                + FixReviewRules + RecheckOnly(s) + DesktopLoopSettle.DirectionForReview(s.LoopDirection, s.LoopDirectionBy) + DesktopAuthors.NewerThanDirection(s.Said, s.LoopDirection) + DesktopAssumptions.CheckRule + DesktopAssumptions.RequestOnComputer,
                 new List<string>
                 {
                     "the fix removes the documented cause",
@@ -996,7 +1014,7 @@ public static partial class DesktopDebugPolicy
                 Said = DesktopAuthors.Add(s.Said, ApprovalChanges.SaidFor("commit"), by),
             };
         if (choice == "approve") return cleared with { CommitApproved = true, CommitSentBack = s.CommitSentBack && by != DesktopLoopSettle.ByPerson };
-        return denied ? Terminal(cleared, Escalate, DesktopCyclePolicy.CommitDenied, "The person stopped this work at the fix's commit.") : CommitWait(cleared, denied: true);
+        return denied ? Terminal(cleared, Escalate, DesktopCyclePolicy.CommitDenied, "The person stopped this work at the fix's commit.") with { EndedByPerson = true } : CommitWait(cleared, denied: true);
     }
 
     private static DesktopDebugState AdvanceResult(
@@ -1009,14 +1027,15 @@ public static partial class DesktopDebugPolicy
             AutoRetriedStages = outcome == WaitForDesktopStepActivity.OutcomeSucceeded ? Array.Empty<string>() : s.AutoRetriedStages,
         };
         if (abortedByPerson)
-            return Terminal(next, Escalate, "needs_person", "A person needs to look at this bug.");
+            return Terminal(next, Escalate, "needs_person", "A person needs to look at this bug.") with { EndedByPerson = true };
         if (DesktopAssumptions.Of(receiptJson) is { Count: > 0 } assumed)
             next = next with { Assumptions = DesktopAssumptions.Merge(s.Assumptions, assumed) };
 
         // The file_issue step decides only whether the deferral was filed: the fix is done either way.
         if (s.Stage == FileIssue && s.Filing is { } filing)
         {
-            var (f, needsApproval) = DesktopFileIssue.Apply(filing, outcome, Read(receiptJson));
+            var (f, needsApproval) = DesktopFileIssue.Apply(filing, outcome, Read(receiptJson), next.RunMark);
+            if (!needsApproval && f.Status == DesktopFileIssue.Pending) return next with { Filing = f };
             if (!needsApproval) return FinishFiling(next with { Filing = f });
             var seq = next.WaitSeq + 1;
             return next with { Filing = f, WaitSeq = seq, PendingWait = DesktopFileIssue.ApprovalWait(f, FileIssue, seq, next.WaitTimeoutSeconds) };
@@ -1039,6 +1058,9 @@ public static partial class DesktopDebugPolicy
                 AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
                 personOnly: autoUsed, automaticRound: !autoUsed, originalReason: lastingErrorReason);
         }
+        if (outcome == WaitForDesktopStepActivity.OutcomeFailed && DesktopResultWords.Names(Read(receiptJson)?.Notes, DesktopResultWords.CommitLost))
+            return AskWait(next with { LastResultCode = $"{s.Stage}|{DesktopCyclePolicy.CommitLost}", AnsweredResultCode = null }, s.Stage, "step_failed",
+                DesktopCyclePolicy.CommitLostQuestion, personOnly: true, originalReason: DesktopCyclePolicy.CommitLost);
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
         {
             if (!s.KeepCountsOnAutoRetry)
@@ -1129,7 +1151,7 @@ public static partial class DesktopDebugPolicy
             case RootCauseReview:
                 return receipt?.ReviewApproved switch
                 {
-                    true => Go(next, Fix),
+                    true => StartFix(next, DesktopReviewSettle.ReadIssues(receipt.ReviewIssues), byPerson: false),
                     false when next.Rounds >= next.MaxRounds => BeginSettle(next, RootCauseReview, receipt!.ReviewIssues, next.RootCause?.Sha256),
                     false => EndRound(next with { RootCauseRejected = true, RootCause = null, ConfirmedId = null }),
                     _ => Retry(next),
@@ -1265,7 +1287,7 @@ public static partial class DesktopDebugPolicy
             ? $" Tried: {l.Rounds.ToString(CultureInfo.InvariantCulture)} fix review round(s), then a different approach; last result: {DesktopReviewProgress.Explain(l)}."
             : null;
         var seq = s.WaitSeq + 1;
-        var wait = DesktopLoopSettle.WaitFor(settle, s.Stage, seq, s.WaitTimeoutSeconds, LoopStopMessage(s, settle.Trigger!), tried, prefix);
+        var wait = DesktopLoopSettle.WaitFor(settle, s.Stage, seq, s.WaitTimeoutSeconds, LoopStopMessage(s, settle.Trigger!), tried, prefix, repeated: s.ReviewLoop?.Repeated);
         // The wait after a settle without an answer is the person's when settle_choices is declared without marked_answers.
         if (s.SettleChoices && !s.MarkedAnswers && settle.Decision == DesktopReviewSettle.Person)
             wait = AsPersonOnlyWait(wait);
@@ -1323,10 +1345,10 @@ public static partial class DesktopDebugPolicy
                         + (d.When == DesktopFindingRisk.WhenFixNext ? " (fix queued next)." : " (backlog)."),
                 };
                 var tried = s.ReviewLoop is { } l
-                    ? $"{l.Rounds.ToString(CultureInfo.InvariantCulture)} fix review round(s); last result: {DesktopReviewProgress.Explain(l)}."
+                    ? DesktopFileIssue.TriedOf($"{l.Rounds.ToString(CultureInfo.InvariantCulture)} fix review round(s)", l, d.Shown)
                     : null;
-                var filing = DesktopFileIssue.Plan(WorkflowId, ReviewLabel(d.Settle.ReviewStage), d.Settle, d.Kind, d.When, d.By,
-                    d.SuggestedFix, subject: null, tried);
+                var filing = DesktopFileIssue.Plan(WorkflowId, ReviewLabel(d.Settle.ReviewStage), d.Settle, d.Shown, d.Kind, d.When, d.By,
+                    d.SuggestedFix, subject: null, tried, s.RunMark);
                 return deferred.FileIssueSupported
                     ? Go(deferred with { Filing = filing }, FileIssue)
                     : FinishFiling(deferred with { Filing = DesktopFileIssue.NotFiledAs(filing, DesktopFileIssue.Unsupported) });
@@ -1335,7 +1357,7 @@ public static partial class DesktopDebugPolicy
                 return LoopSettleWait(s, a.Settle, a.Prefix);
             case LoopAnswer.Cancel x:
                 return Terminal(s with { Settle = x.Settle }, Halt, "cancelled",
-                    $"The {DesktopAuthors.Name(by)} cancelled the run when the fix review loop could not go on by itself.");
+                    $"The {DesktopAuthors.Name(by)} cancelled the run when the fix review loop could not go on by itself.") with { EndedByPerson = by == DesktopLoopSettle.ByPerson };
             default:
                 throw new InvalidOperationException("unknown loop answer");
         }
@@ -1397,7 +1419,7 @@ public static partial class DesktopDebugPolicy
         if (AutomaticAnswers.HandOver(s.PendingWait, timedOut, choice, by) is { } handed) return s with { PendingWait = handed };
         if (s.Stage == FileIssue && s.Filing is { } filing && DesktopFileIssue.IsApprovalWait(s.PendingWait))
         {
-            var (after, wait, done) = DesktopFileIssue.Answer(filing, timedOut, choice, FileIssue, s.WaitSeq + 1, s.WaitTimeoutSeconds);
+            var (after, wait, done) = DesktopFileIssue.Answer(filing, timedOut, choice, FileIssue, s.WaitSeq + 1, s.WaitTimeoutSeconds, s.RunMark);
             var answered = s with { PendingWait = wait, WaitSeq = wait is null ? s.WaitSeq : s.WaitSeq + 1, Filing = after };
             return done ? FinishFiling(answered) : answered;
         }
@@ -1452,7 +1474,7 @@ public static partial class DesktopDebugPolicy
             };
         // A settle wait never offers retry, so this comes after the "not done" answer above.
         if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
-            return AfterSettleAnswer(cleared, settle, s.PendingWait!, choice);
+            return AfterSettleAnswer(cleared, settle, s.PendingWait!, choice, by);
 
         return (s.Stage, c) switch
         {
@@ -1462,13 +1484,13 @@ public static partial class DesktopDebugPolicy
             (Reproduce, ChoiceNoRepro) => Go(cleared with { NoRepro = true, NoReproBy = by }, Hypothesize),
             (Hypothesize, ChoiceMoreInfo) => Go(cleared with { MaxRounds = s.Rounds + 1 }, Hypothesize),
             _ => Terminal(cleared, Escalate, c == ChoiceStop ? s.PendingWait.OriginalReasonCode ?? "needs_person" : "needs_person",
-                "A person needs to look at this bug."),
+                "A person needs to look at this bug.") with { EndedByPerson = by == DesktopLoopSettle.ByPerson && s.PendingWait.Options.Any(o => o.Id == c) },
         };
     }
 
     // ── Terminal directive ──────────────────────────────────────────────
 
-    public static DesktopStepDirective TerminalDirective(DesktopDebugState s) => EndOf(s) with { CommitSentBack = s.CommitSentBack };
+    public static DesktopStepDirective TerminalDirective(DesktopDebugState s) => EndOf(s) with { CommitSentBack = s.CommitSentBack, EndedByPerson = s.EndedByPerson };
 
     private static DesktopStepDirective EndOf(DesktopDebugState s) => s.Stage switch
     {
@@ -1759,7 +1781,8 @@ public static partial class DesktopDebugPolicy
         var seq = s.WaitSeq + 1;
         var wait = DesktopReviewSettle.WaitFor(settle, s.Stage, seq, s.WaitTimeoutSeconds, ReviewLabel(settle.ReviewStage));
         // The wait after a settle without an answer is the person's when settle_choices is declared without marked_answers.
-        if (s.SettleChoices && !s.MarkedAnswers && settle.Decision == DesktopReviewSettle.Person)
+        if ((s.SettleChoices && !s.MarkedAnswers && settle.Decision == DesktopReviewSettle.Person)
+            || (s.RootCauseRefusedByPerson && settle.ReviewStage == RootCauseReview))
             wait = AsPersonOnlyWait(wait);
         return next with
         {
@@ -1768,7 +1791,34 @@ public static partial class DesktopDebugPolicy
         };
     }
 
-    private static DesktopDebugState AfterSettleAnswer(DesktopDebugState s, ReviewSettle settle, PendingHumanWait wait, string? choice)
+    /// <summary>The root cause is accepted. After the person sent one back, only their own approval starts the fix.</summary>
+    private static DesktopDebugState StartFix(DesktopDebugState s, IReadOnlyList<SettleIssue>? issues, bool byPerson)
+    {
+        if (byPerson || !s.RootCauseRefusedByPerson) return Go(s with { RootCauseRefusedByPerson = false }, Fix);
+        var used = s.SettleExtraRounds.TryGetValue(RootCauseReview, out var u) ? u : 0;
+        var settle = DesktopReviewSettle.Begin(
+            (s.Settle?.Seq ?? 0) + 1, RootCauseReview, DesktopReviewSettle.Orchestrator, issues ?? Array.Empty<SettleIssue>(), reviewers: 1, used, s.RootCause?.Sha256)
+            with { Decision = DesktopReviewSettle.Person, DecidedBy = DesktopReviewSettle.ByRule, ReviseAllowed = true };
+        var seq = s.WaitSeq + 1;
+        var wait = DesktopReviewSettle.WaitFor(settle, SettleOrchestrator, seq, s.WaitTimeoutSeconds, ReviewLabel(RootCauseReview));
+        return Go(s, SettleOrchestrator) with
+        {
+            Settle = settle,
+            WaitSeq = seq,
+            PendingWait = AsPersonOnlyWait(wait with
+            {
+                Question = "A cause is ready to be fixed, and the decision is yours. Read it on this computer: fix this cause, look for another one, or stop?",
+                Options = wait.Options.Select(o => o.Id switch
+                {
+                    DesktopReviewSettle.ChoiceAccept => o with { Label = "Fix this cause" },
+                    DesktopReviewSettle.ChoiceRevise => o with { Label = "Look for another cause" },
+                    _ => o,
+                }).ToList(),
+            }),
+        };
+    }
+
+    private static DesktopDebugState AfterSettleAnswer(DesktopDebugState s, ReviewSettle settle, PendingHumanWait wait, string? choice, string by)
     {
         var (outcome, updated) = DesktopReviewSettle.Respond(settle, wait, choice);
         var next = s with { Settle = updated };
@@ -1777,10 +1827,11 @@ public static partial class DesktopDebugPolicy
         {
             case SettleOutcome.AskAgain:
                 var seq = s.WaitSeq + 1;
-                return next with { WaitSeq = seq, PendingWait = DesktopReviewSettle.WaitFor(updated, s.Stage, seq, s.WaitTimeoutSeconds, ReviewLabel(review)) };
+                var again = DesktopReviewSettle.WaitFor(updated, s.Stage, seq, s.WaitTimeoutSeconds, ReviewLabel(review));
+                return next with { WaitSeq = seq, PendingWait = s.RootCauseRefusedByPerson && review == RootCauseReview ? AsPersonOnlyWait(again) : again };
 
             case SettleOutcome.Accept when review == RootCauseReview:
-                return Go(next, Fix);
+                return StartFix(next, updated.Issues, byPerson: by == DesktopLoopSettle.ByPerson);
             case SettleOutcome.Accept:
                 return Terminal(next with { Rejection = Array.Empty<string>() }, Complete, "fixed_with_follow_ups",
                     "Root cause found and fixed; the review's open issues are follow-ups.");
@@ -1794,6 +1845,7 @@ public static partial class DesktopDebugPolicy
                     var ruledOut = granted.RuledOut + granted.Hypotheses.Count(h => h.Result == RuledOutResult);
                     return Go(granted with
                     {
+                        RootCauseRefusedByPerson = s.RootCauseRefusedByPerson || DesktopReviewSettle.SentBackByPerson(choice, by),
                         RootCauseRejected = true, RootCause = null, ConfirmedId = null, RuledOut = ruledOut,
                         Hypotheses = Array.Empty<DebugHypothesis>(), MaxRounds = granted.Rounds + 1,
                     }, Hypothesize);
@@ -1803,7 +1855,7 @@ public static partial class DesktopDebugPolicy
 
             default:
                 return Terminal(next, Escalate, review == RootCauseReview ? "root_cause_rejected" : "fix_rejected",
-                    "The review ran out of rounds and was not settled; a person needs to look.");
+                    "The review ran out of rounds and was not settled; a person needs to look.") with { EndedByPerson = by == DesktopLoopSettle.ByPerson };
         }
     }
 
@@ -1849,7 +1901,7 @@ public static partial class DesktopDebugPolicy
                 ? $"\nThe fix for the last root cause kept being sent back ({string.Join(", ", s.Rejection)}). The cause may be wrong: look for another one."
                 : "\nThe independent reviewer did not accept the last root cause. Use the review on this computer.");
         if (!string.IsNullOrWhiteSpace(s.OriginalRequest)) sb.Append("\n\n## Original request\n\n").Append(DesktopCyclePolicy.Truncate(s.OriginalRequest, 4_000)).Append('\n');
-        sb.Append(DesktopAuthors.Section(s.Said)).AppendAssumptions(s.Assumptions);
+        sb.AppendSaid(s.Said).AppendAssumptions(s.Assumptions);
         if (s.IsRevision)
         {
             var attempt = s.Attempts.TryGetValue(s.Stage, out var a) ? a : 0;

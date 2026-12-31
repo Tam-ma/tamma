@@ -1,0 +1,406 @@
+{
+  "about": "Every fixed word a client may put in the notes of a step receipt (receipt_reason in tamma-desktop). A word without a rule of its own in the engine says why. Beside a success every word is judged, in all flows (DesktopResultWords.DenySuccess).",
+  "version": 1,
+  "words": [
+    {
+      "word": "applied",
+      "rule": false,
+      "why": "Outcome of the hygiene and commit-and-push flows, which read it from the receipt's own closed field; the word is only shown."
+    },
+    {
+      "word": "approved",
+      "rule": false,
+      "why": "Outcome of the hygiene and commit-and-push flows, which read it from the receipt's own closed field; the word is only shown."
+    },
+    {
+      "word": "blocked-secret",
+      "rule": false,
+      "why": "Outcome of the hygiene and commit-and-push flows, which read it from the receipt's own closed field; the word is only shown."
+    },
+    {
+      "word": "cancelled",
+      "rule": false,
+      "why": "The run ends by its cancel request, not by this word."
+    },
+    {
+      "word": "clean",
+      "rule": false,
+      "why": "Outcome of the hygiene and commit-and-push flows, which read it from the receipt's own closed field; the word is only shown."
+    },
+    {
+      "word": "committed",
+      "rule": false,
+      "why": "Outcome of the hygiene and commit-and-push flows, which read it from the receipt's own closed field; the word is only shown."
+    },
+    {
+      "word": "declined",
+      "rule": false,
+      "why": "Outcome of the hygiene and commit-and-push flows, which read it from the receipt's own closed field; the word is only shown."
+    },
+    {
+      "word": "done_facts.unsupported",
+      "rule": false,
+      "why": "Belongs to a step whose receipt has its own closed outcome; the word is only shown."
+    },
+    {
+      "word": "existing_tests_edited",
+      "rule": false,
+      "why": "Handled as a refusal with its own field in the receipt; the word is only shown."
+    },
+    {
+      "word": "failed",
+      "rule": false,
+      "why": "Outcome of the hygiene and commit-and-push flows, which read it from the receipt's own closed field; the word is only shown."
+    },
+    {
+      "word": "file_issue.failed",
+      "rule": false,
+      "why": "Belongs to a step whose receipt has its own closed outcome; the word is only shown."
+    },
+    {
+      "word": "file_issue.invalid_call",
+      "rule": false,
+      "why": "Belongs to a step whose receipt has its own closed outcome; the word is only shown."
+    },
+    {
+      "word": "file_issue.no_permission",
+      "rule": false,
+      "why": "Belongs to a step whose receipt has its own closed outcome; the word is only shown."
+    },
+    {
+      "word": "file_issue.no_token",
+      "rule": false,
+      "why": "Belongs to a step whose receipt has its own closed outcome; the word is only shown."
+    },
+    {
+      "word": "fixed",
+      "rule": false,
+      "why": "Outcome of the hygiene and commit-and-push flows, which read it from the receipt's own closed field; the word is only shown."
+    },
+    {
+      "word": "gaps-found",
+      "rule": false,
+      "why": "Outcome of the hygiene and commit-and-push flows, which read it from the receipt's own closed field; the word is only shown."
+    },
+    {
+      "word": "git_action.commit_lost",
+      "rule": true
+    },
+    {
+      "word": "git_action.failed",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "git_action.local_branch_ready",
+      "rule": false,
+      "why": "The action is reported as done. Naming what was not delivered in the record is planned."
+    },
+    {
+      "word": "git_action.merged_locally_no_pr",
+      "rule": false,
+      "why": "The action is reported as done. Naming what was not delivered in the record is planned."
+    },
+    {
+      "word": "git_action.no_executor",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "git_action.no_remote",
+      "rule": false,
+      "why": "The action is reported as done. Naming what was not delivered in the record is planned."
+    },
+    {
+      "word": "git_action.no_workspace",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "git_action.nothing_to_commit",
+      "rule": true
+    },
+    {
+      "word": "git_action.premerge_failed",
+      "rule": true
+    },
+    {
+      "word": "git_action.requires_approval",
+      "rule": false,
+      "why": "The receipt says needs_approval; the word adds nothing."
+    },
+    {
+      "word": "git_action.sync_conflict",
+      "rule": true
+    },
+    {
+      "word": "governance.denied",
+      "rule": false,
+      "why": "The receipt says denied; the word adds nothing."
+    },
+    {
+      "word": "hash_changed",
+      "rule": false,
+      "why": "The cell's own word, sent back by the client; the step rules handle it by status."
+    },
+    {
+      "word": "hash_missing",
+      "rule": false,
+      "why": "The cell's own word, sent back by the client; the step rules handle it by status."
+    },
+    {
+      "word": "hygiene_action.unsupported",
+      "rule": false,
+      "why": "Belongs to a step whose receipt has its own closed outcome; the word is only shown."
+    },
+    {
+      "word": "inputs.invalid_reads_stages",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "inputs.missing",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "inputs.stage_missing",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "inputs.stage_truncated",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "mcp_tool.no_executor",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "mcp_tool.not_approved",
+      "rule": false,
+      "why": "The receipt says denied or blocked; the word adds nothing."
+    },
+    {
+      "word": "needs-you",
+      "rule": false,
+      "why": "Outcome of the hygiene and commit-and-push flows, which read it from the receipt's own closed field; the word is only shown."
+    },
+    {
+      "word": "no-remote",
+      "rule": false,
+      "why": "Outcome of the hygiene and commit-and-push flows, which read it from the receipt's own closed field; the word is only shown."
+    },
+    {
+      "word": "no_base_commit",
+      "rule": false,
+      "why": "Handled as a refusal with its own field in the receipt; the word is only shown."
+    },
+    {
+      "word": "not-needed",
+      "rule": false,
+      "why": "Outcome of the hygiene and commit-and-push flows, which read it from the receipt's own closed field; the word is only shown."
+    },
+    {
+      "word": "not-requested",
+      "rule": false,
+      "why": "Outcome of the hygiene and commit-and-push flows, which read it from the receipt's own closed field; the word is only shown."
+    },
+    {
+      "word": "nothing-to-commit",
+      "rule": false,
+      "why": "Outcome of the hygiene and commit-and-push flows, which read it from the receipt's own closed field; the word is only shown."
+    },
+    {
+      "word": "nothing-to-propose",
+      "rule": false,
+      "why": "Outcome of the hygiene and commit-and-push flows, which read it from the receipt's own closed field; the word is only shown."
+    },
+    {
+      "word": "output_invalid",
+      "rule": false,
+      "why": "The cell's own word, sent back by the client; the step rules handle it by status."
+    },
+    {
+      "word": "project_probe.unsupported",
+      "rule": false,
+      "why": "Belongs to a step whose receipt has its own closed outcome; the word is only shown."
+    },
+    {
+      "word": "prompt.template_invalid",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "proposed",
+      "rule": false,
+      "why": "Outcome of the hygiene and commit-and-push flows, which read it from the receipt's own closed field; the word is only shown."
+    },
+    {
+      "word": "provider_turn.failed",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "provider_turn.invalid_tool_allowlist",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "provider_turn.invalid_turn_budget",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "provider_turn.no_executor",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "provider_turn.no_provider_hub",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "provider_turn.no_route",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "provider_turn.no_workspace",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "provider_turn.restrictions_unenforced",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "provider_turn.tool_unavailable",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "provider_turn.unknown_skill",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "pushed",
+      "rule": false,
+      "why": "Outcome of the hygiene and commit-and-push flows, which read it from the receipt's own closed field; the word is only shown."
+    },
+    {
+      "word": "reported",
+      "rule": false,
+      "why": "Outcome of the hygiene and commit-and-push flows, which read it from the receipt's own closed field; the word is only shown."
+    },
+    {
+      "word": "review.missing_verdict",
+      "rule": false,
+      "why": "The review runs again within its attempts."
+    },
+    {
+      "word": "review_diff_unreadable",
+      "rule": false,
+      "why": "The review did not run: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "review_partial",
+      "rule": false,
+      "why": "Arrives as blocked, so the person is asked. The client shows what was not reviewed on the computer."
+    },
+    {
+      "word": "seats.invalid_directive",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "secret-staged",
+      "rule": false,
+      "why": "Outcome of the hygiene and commit-and-push flows, which read it from the receipt's own closed field; the word is only shown."
+    },
+    {
+      "word": "secret-tracked",
+      "rule": false,
+      "why": "Outcome of the hygiene and commit-and-push flows, which read it from the receipt's own closed field; the word is only shown."
+    },
+    {
+      "word": "secret-tracked-rotate",
+      "rule": false,
+      "why": "Outcome of the hygiene and commit-and-push flows, which read it from the receipt's own closed field; the word is only shown."
+    },
+    {
+      "word": "skipped",
+      "rule": false,
+      "why": "Outcome of the hygiene and commit-and-push flows, which read it from the receipt's own closed field; the word is only shown."
+    },
+    {
+      "word": "staged",
+      "rule": false,
+      "why": "Outcome of the hygiene and commit-and-push flows, which read it from the receipt's own closed field; the word is only shown."
+    },
+    {
+      "word": "step.failed",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "tracker_action.denied",
+      "rule": false,
+      "why": "The receipt says denied; the word adds nothing."
+    },
+    {
+      "word": "tracker_action.failed",
+      "rule": false,
+      "why": "Belongs to a step whose receipt has its own closed outcome; the word is only shown."
+    },
+    {
+      "word": "tracker_action.unknown_action",
+      "rule": false,
+      "why": "Belongs to a step whose receipt has its own closed outcome; the word is only shown."
+    },
+    {
+      "word": "tracker_action.unsupported",
+      "rule": false,
+      "why": "Belongs to a step whose receipt has its own closed outcome; the word is only shown."
+    },
+    {
+      "word": "unsupported",
+      "rule": false,
+      "why": "Belongs to a step whose receipt has its own closed outcome; the word is only shown."
+    },
+    {
+      "word": "verify_gate.cancelled",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "verify_gate.changed_checkout",
+      "rule": true
+    },
+    {
+      "word": "verify_gate.no_executor",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "verify_gate.no_workspace",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "verify_gate.unknown_check",
+      "rule": false,
+      "why": "The step failed or is blocked on this computer: the status decides, the word is only shown to the person."
+    },
+    {
+      "word": "waiting-approval",
+      "rule": false,
+      "why": "Outcome of the hygiene and commit-and-push flows, which read it from the receipt's own closed field; the word is only shown."
+    }
+  ]
+}

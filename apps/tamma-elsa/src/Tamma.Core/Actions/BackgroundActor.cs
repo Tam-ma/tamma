@@ -227,6 +227,11 @@ public enum BackgroundActor
     /// <summary><c>Tamma.Api.Services.PromptStore.Published.PublishedPromptRefresher</c> — 2026-12-22:
     /// checks the signed prompt store on an interval and keeps its last good set in Postgres.</summary>
     [Wire("published-prompt-refresher")] PublishedPromptRefresher,
+
+    /// <summary><c>Tamma.ElsaServer.BrainCell.BrainCellUnreadableRunsService</c> — 2026-12-31:
+    /// every enabled cell, whatever its pool. Counts once a day the saved runs that the cell
+    /// cannot read, and logs the count.</summary>
+    [Wire("brain-cell-unreadable-runs-service")] BrainCellUnreadableRunsService,
 }
 
 /// <summary><see cref="BackgroundActor"/> wire helper.</summary>

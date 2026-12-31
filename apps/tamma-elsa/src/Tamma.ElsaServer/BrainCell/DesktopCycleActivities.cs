@@ -204,7 +204,7 @@ public class DesktopCycleAdvanceActivity : CodeActivity
 
     protected override void Execute(ActivityExecutionContext context)
     {
-        var current = DesktopCyclePolicy.Deserialize(CycleStateJson.Get(context));
+        var current = DesktopCyclePolicy.Deserialize(CycleStateJson.Get(context)) with { RunMark = DesktopFileIssue.RunMarkOf(context) };
         var outcome = Outcome.GetOrDefault(context) ?? string.Empty;
         var receipt = ReceiptJson.GetOrDefault(context);
         var lastingError = AutomaticAnswers.ConsumeLastingErrorReason(context);
@@ -281,7 +281,7 @@ public class DesktopCycleApplyHumanResponseActivity : CodeActivity
 
     protected override void Execute(ActivityExecutionContext context)
     {
-        var current = DesktopCyclePolicy.Deserialize(CycleStateJson.Get(context));
+        var current = DesktopCyclePolicy.Deserialize(CycleStateJson.Get(context)) with { RunMark = DesktopFileIssue.RunMarkOf(context) };
         var timedOut = TimedOut.GetOrDefault(context);
         var choice = Choice.GetOrDefault(context);
         var answer = Answer.GetOrDefault(context);

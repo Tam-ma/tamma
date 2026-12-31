@@ -165,7 +165,10 @@ public class DesktopCodingDisputeBridgeTests
             Measured = new RefusalMeasurement { TestsTotal = 9, TestsFailed = 2, FailedChecks = new(), RedTestsSha256 = RedSha },
         };
         r = await NextAsync(r, P.Green, Dispute(refusal.RefusalId, check));
-        var next = await AnswerAsync(r, D.RealBug, AnsweredBy.Auto);
+        var others = await AnswerAsync(r, D.RealBug, AnsweredBy.Auto);
+        others.Ok.Should().BeTrue(others.Error);
+        Wait(others.Value!).ReasonCode.Should().Be("refusal_disputed", "it is the person's question now");
+        var next = await AnswerAsync(others.Value!, D.RealBug, AnsweredBy.User);
         next.Ok.Should().BeTrue(next.Error);
         var wait = Wait(next.Value!);
         wait.ReasonCode.Should().Be("needs_debug");
@@ -178,6 +181,102 @@ public class DesktopCodingDisputeBridgeTests
 
         (await AnswerAsync(next.Value!, "abort", AnsweredBy.User)).Ok.Should().BeTrue();
         JsonSerializer.Serialize(await StoredAsync(r.ElsaInstanceId)).Should().NotContain(DesktopRefusalEvents.MeasuredFailureProperty);
+    }
+
+    /// <summary>
+    /// "It is a bug" starts a normal debug run and allows nothing in it: its commit is asked about, refused or made exactly as in a debug
+    /// run the person started by hand, when the client's level asks for every action and when it does not.
+    /// </summary>
+    [TestCase(0, false)]
+    [TestCase(0, true)]
+    [TestCase(50, false)]
+    [TestCase(50, true)]
+    public async Task The_commit_of_a_debug_run_follows_its_own_rule_however_the_run_started(int level, bool changesFirst)
+    {
+        var capabilities = changesFirst ? Capable.Append(BrainCellCapabilities.ApprovalChanges).ToList() : Capable;
+        var r = await RefusedAsync();
+        var refusal = Execute(r, P.Green).Refusal!;
+        r = await NextAsync(r, P.Green, Dispute(refusal.RefusalId, Verification(refusal.RefusalId, D.Upheld, D.BlobDiffers, D.RefusalAgreed, D.RealBug) with
+        {
+            Measured = new RefusalMeasurement { TestsTotal = 9, TestsFailed = 2, FailedChecks = new(), RedTestsSha256 = RedSha },
+        }));
+        var click = Wait(r).Options!.Single(o => o.Id == D.RealBug);
+        click.Label.Should().Be("It is a bug: find the cause and repair it");
+        click.ActionKey.Should().BeNull("it stands for no action");
+        r = Value(await AnswerAsync(r, D.RealBug, AnsweredBy.User));
+        await EditStateAsync(r.ElsaInstanceId, state => (state["commitApproved"]?.GetValue<bool>() ?? false).Should().BeFalse());
+
+        var clicked = await AtFixAsync(Start(DesktopDebugPolicy.WorkflowId, capabilities, Wait(r).MeasuredFailure!), capabilities);
+        var byHand = await AtFixAsync(Start(DesktopDebugPolicy.WorkflowId, capabilities), capabilities);
+        foreach (var run in new[] { clicked, byHand })
+        {
+            var step = Execute(run, DesktopDebugPolicy.Fix);
+            step.ExactCalls!.OfType<ExactCall.GitAction>().Should().ContainSingle(c => c.ActionKey == "commit");
+            step.Brief.Should().NotContain("approved");
+        }
+
+        // What the client answers for the commit at this level: it asks, or it makes it. A denied one is its own case at every level.
+        foreach (var outcome in new[] { level == 0 ? ActionOutcome.NeedsApproval : ActionOutcome.Done, ActionOutcome.Denied })
+        {
+            var receipt = BrainCellWire.Deserialize<StepReceipt>(DesktopDebugPolicyTests.FixReceipt());
+            var json = System.Text.Json.Nodes.JsonNode.Parse(BrainCellWire.Serialize(receipt))!;
+            json["action_outcome"] = JsonSerializer.Serialize(outcome, BrainCellWire.Options).Trim('"');
+            json["autonomy_dial"] = level;
+            var sent = json.ToJsonString();
+            var afterClick = await NextAsync(await AtFixAsync(Start(DesktopDebugPolicy.WorkflowId, capabilities, Wait(r).MeasuredFailure!), capabilities), DesktopDebugPolicy.Fix, BrainCellWire.Deserialize<StepReceipt>(sent), capabilities);
+            var afterHand = await NextAsync(await AtFixAsync(Start(DesktopDebugPolicy.WorkflowId, capabilities), capabilities), DesktopDebugPolicy.Fix, BrainCellWire.Deserialize<StepReceipt>(sent), capabilities);
+            // Without the change-first capability the client keeps the commit's outcome to itself, in both.
+            Shape(afterClick).Should().Be(Shape(afterHand), outcome.ToString());
+            if (outcome == ActionOutcome.Done) Execute(afterClick, DesktopDebugPolicy.Verify);
+            else if (changesFirst)
+            {
+                var asked = Wait(afterClick);
+                asked.ReasonCode.Should().Be(outcome == ActionOutcome.Denied ? "action_denied" : "action_approval_required");
+                asked.ActionKey.Should().Be("commit");
+                foreach (var by in new[] { AnsweredBy.Auto, AnsweredBy.User })
+                {
+                    var (one, two) = (await AnswerAsync(afterClick, "approve", by, capabilities), await AnswerAsync(afterHand, "approve", by, capabilities));
+                    (one.StatusCode, one.Error).Should().Be((two.StatusCode, two.Error));
+                    if (one.Ok) { Shape(one.Value!).Should().Be(Shape(two.Value!)); break; }
+                }
+            }
+        }
+
+        static string Shape(InternalCellDirectiveResponse r) => r.Decision switch
+        {
+            InternalCellDecision.Execute e => $"step {e.Step.StageId}",
+            InternalCellDecision.AwaitHuman w => BrainCellWire.Serialize(w.Wait),
+            var other => BrainCellWire.Serialize(other),
+        };
+    }
+
+    private async Task<InternalCellDirectiveResponse> AtFixAsync(InternalCellStartRequest start, List<string> capabilities)
+    {
+        var r = Value(await Bridge(b => b.StartAsync(start, default)));
+        foreach (var (stage, receipt) in new[]
+        {
+            (DesktopDebugPolicy.Intake, DesktopDebugPolicyTests.Intake(DesktopDebugPolicy.VerdictReady, DesktopDebugPolicy.EnvLocal)),
+            (DesktopDebugPolicy.Gather, DesktopDebugPolicyTests.Gathered(DesktopDebugPolicy.EvidenceEnough)),
+            (DesktopDebugPolicy.Reproduce, DesktopDebugPolicyTests.Repro(true)),
+            (DesktopDebugPolicy.Hypothesize, DesktopDebugPolicyTests.Hypotheses("h1")),
+            (DesktopDebugPolicy.Experiment, DesktopDebugPolicyTests.Results(("h1", DesktopDebugPolicy.Confirmed))),
+            (DesktopDebugPolicy.RootCauseStage, DesktopDebugPolicyTests.RootCauseDoc()),
+            (DesktopDebugPolicy.RootCauseReview, DesktopDebugPolicyTests.Approved(true)),
+        }) r = await NextAsync(r, stage, BrainCellWire.Deserialize<StepReceipt>(receipt), capabilities);
+        return r;
+    }
+
+    [Test]
+    public async Task Another_automation_level_while_a_question_is_open_changes_nothing_about_who_answers()
+    {
+        var r = await RefusedAsync();
+        var refusal = Execute(r, P.Green).Refusal!;
+        r = await NextAsync(r, P.Green, Dispute(refusal.RefusalId, Verification(refusal.RefusalId, D.Upheld, D.BlobDiffers, D.RefusalAgreed, D.Unsettled)));
+        (await AnswerAsync(r, "abort", AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+        var louder = BrainCellWire.Deserialize<StepReceipt>(BrainCellWire.Serialize(Edited(30))[..^1] + ",\"autonomy_dial\":100}")!;
+        (await SendAsync(r, P.Green, louder)).Ok.Should().BeFalse("the run waits for an answer");
+        (await AnswerAsync(r, "abort", AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+        (await AnswerAsync(r, "abort", AnsweredBy.User)).Ok.Should().BeTrue();
     }
 
     [Test]
@@ -533,11 +632,18 @@ public class DesktopCodingDisputeBridgeTests
         ElsaInstanceId = c.ElsaInstanceId, BookmarkToken = c.BookmarkToken, WorkflowVersion = "x", PackVersion = "x", Decision = new InternalCellDecision.Execute(c.Step),
     };
 
-    private Task<BrainCellResult<InternalCellDirectiveResponse>> JoinAsync(InternalCellDirectiveResponse parent, string childId, ChildOutcome outcome)
+    /// <summary>The receipt that brings a flow's result to the run: one that counts (null), one with a word that refuses it, or one sent as failed.</summary>
+    private static StepReceipt Join(string? how) => how == SentFailed
+        ? new() { Status = ReceiptStatus.Failed }
+        : new() { Status = ReceiptStatus.Succeeded, Result = "available", Notes = how };
+
+    private const string SentFailed = "sent as failed";
+
+    private Task<BrainCellResult<InternalCellDirectiveResponse>> JoinAsync(InternalCellDirectiveResponse parent, string childId, ChildOutcome outcome, string? how = null)
         => Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
         {
             RunId = "run", Caller = Caller(), ElsaInstanceId = parent.ElsaInstanceId, BookmarkToken = parent.BookmarkToken, StepSeq = 1, StageId = FlowStage,
-            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, Result = "available" },
+            Receipt = Join(how),
             Children = new() { new InternalChildResult { ElsaInstanceId = childId, Outcome = outcome } },
         }, default));
 
@@ -613,6 +719,227 @@ public class DesktopCodingDisputeBridgeTests
         var r = await FlowEndsAsync(await ToolMissingAsync(await GreenAsync()), "not_available");
         Wait(r).ReasonCode.Should().Be(P.RefusalDisputed);
         (await AnswerAsync(r, D.RefusalAgreed, AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+        Execute(Value(await AnswerAsync(r, D.ToolMissing, AnsweredBy.User)), P.Green);
+    }
+
+    // What the flow's own record says holds, whatever the receipt says that brings it to the run. Such a receipt can only take away a good result.
+
+    [Test]
+    public async Task Not_available_asks_the_person_whatever_the_receipt_says([Values(null, "step.failed", "sub_flow.a_new_word", SentFailed)] string? how)
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync(await GreenAsync());
+        var flow = At(Spawned(r));
+        await NextAsync(flow, "look", Look("not_available"));
+        r = Value(await JoinAsync(r, flow.ElsaInstanceId, ChildOutcome.Completed, how));
+        Wait(r).ReasonCode.Should().Be(P.RefusalDisputed);
+        (await AnswerAsync(r, D.RefusalAgreed, AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+        Execute(Value(await AnswerAsync(r, D.ToolMissing, AnsweredBy.User)), P.Green);
+    }
+
+    [Test]
+    public async Task The_persons_stop_ends_the_run_whatever_the_receipt_says([Values(null, "step.failed", "sub_flow.a_new_word", SentFailed)] string? how, [Values] bool byPerson)
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync(await GreenAsync());
+        var at = At(Spawned(r));
+        if (byPerson) await AnswerAsync(await NextAsync(at, "look", Look("ask")), "yes", AnsweredBy.User);
+        else await NextAsync(at, "look", Look("stopped_by_person"));
+        r = Value(await JoinAsync(r, at.ElsaInstanceId, ChildOutcome.Completed, how));
+        if (byPerson) r.Decision.Should().BeOfType<InternalCellDecision.Escalate>();
+        else Execute(r, P.Green);
+    }
+
+    /// <summary>The client took its support for these flows back after the person had answered.</summary>
+    [Test]
+    public async Task The_persons_stop_ends_the_run_also_after_a_cut_off_request([Values] bool disputes, [Values] bool child, [Values] bool joined)
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync(child ? (await ChildAtGreenAsync(WithFlows)).Child : await GreenAsync());
+        var at = At(Spawned(r));
+        await AnswerAsync(await NextAsync(at, "look", Look("ask")), "yes", AnsweredBy.User);
+        var now = disputes ? Capable : Older;
+        await CutOffAsync(r, now);
+        if (joined) await JoinAsync(r, at.ElsaInstanceId, ChildOutcome.Completed);
+        else await SendAsync(r, FlowStage, Look("available"), now);
+        await ShouldBeStoppedAsync(r, child);
+    }
+
+    /// <summary>A coding run below an issue ends as cancelled, which stops the issue too.</summary>
+    private async Task ShouldBeStoppedAsync(InternalCellDirectiveResponse r, bool child)
+    {
+        var coding = await StoredAsync(r.ElsaInstanceId);
+        var at = DesktopStepMailbox.Read(coding.Properties[DesktopStepMailbox.DirectiveProperty])!;
+        (coding.Status, at.Kind, at.ReasonCode).Should().Be(child
+            ? (WorkflowStatus.Finished, DesktopDirectiveKinds.Halt, "cancelled") : (WorkflowStatus.Finished, DesktopDirectiveKinds.Escalate, P.RefusalDisputed));
+    }
+
+    /// <summary>
+    /// The flow had ended before the client went on without the support, in one request and at once. What the person stopped is stopped. All else
+    /// the flow brought counts for nothing there, also where that is <c>not_available</c>.
+    /// </summary>
+    [Test]
+    public async Task A_stop_on_record_holds_when_the_client_goes_on_without_the_support(
+        [Values("stop", "not_available", "available")] string ending, [Values] bool child, [Values] bool disputes, [Values("start", "step", "flow")] string by)
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var start = Start(child ? C.RootWorkflowId : P.WorkflowId, WithFlows);
+        var r = await ToolMissingAsync(child ? (await ChildAtGreenAsync(start)).Child : await GreenAsync(start));
+        var flow = At(Spawned(r));
+        if (ending == "stop") await AnswerAsync(await NextAsync(flow, "look", Look("ask")), "yes", AnsweredBy.User);
+        else await NextAsync(flow, "look", Look(ending));
+
+        var now = disputes ? Capable : Older;
+        if (by == "start") await Bridge(b => b.StartAsync(Start(start.WorkflowId, now, runId: start.RunId), default));
+        else if (by == "step") await SendAsync(r, FlowStage, Look("available"), now);
+        else await SendAsync(flow, "look", Look("available"), now);
+
+        if (ending == "stop")
+        {
+            await ShouldBeStoppedAsync(r, child);
+            return;
+        }
+        var coding = await StoredAsync(r.ElsaInstanceId);
+        var at = DesktopStepMailbox.Read(coding.Properties[DesktopStepMailbox.DirectiveProperty])!;
+        (coding.Status, at.Kind, at.StageId).Should().Be((WorkflowStatus.Running, DesktopDirectiveKinds.Execute, P.Green));
+        at.StepJson.Should().NotContain("(available)");
+    }
+
+    /// <summary>
+    /// The person's answer in the flow was accepted between the moment the support was taken off and the end of the flow, and the cell was cut
+    /// off before it carried the answer out. A stop is a stop. Any other answer only leads to the flow's next question, which ends as always.
+    /// </summary>
+    [Test]
+    public async Task An_answer_accepted_in_the_flow_while_the_support_is_taken_off_is_carried_out_first([Values] bool stop, [Values] bool child, [Values] bool disputes)
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync(child ? (await ChildAtGreenAsync(WithFlows)).Child : await GreenAsync());
+        var asked = await NextAsync(At(Spawned(r)), "look", Look(stop ? "ask" : "ask_twice"));
+        using (var scope = _provider.CreateScope())
+        {
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            bridge.AfterSupportTakenOffForTesting = () =>
+            {
+                Task other;
+                // Another request: it has none of this one's locks.
+                using (ExecutionContext.SuppressFlow()) other = Task.Run(() => AcceptOnlyAsync(asked, stop ? "yes" : "on"));
+                other.GetAwaiter().GetResult();
+            };
+            await bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
+                StepSeq = 1, StageId = FlowStage, Receipt = Look("available"), Capabilities = disputes ? Capable : Older,
+            }, default);
+        }
+        var flow = await StoredAsync(asked.ElsaInstanceId);
+        (flow.Status, flow.SubStatus).Should().Be((WorkflowStatus.Finished, stop ? WorkflowSubStatus.Finished : WorkflowSubStatus.Cancelled));
+        _fence.HasStoredInput(asked.ElsaInstanceId).Should().BeFalse();
+        if (stop) await ShouldBeStoppedAsync(r, child);
+        else (await StoredDirectiveAsync(r)).Should().Match<DesktopStepDirective>(d => d.Kind == DesktopDirectiveKinds.Execute && d.StageId == P.Green);
+    }
+
+    /// <summary>The person cancels everything, so an answer that was still to be carried out in the flow changes nothing: it ends as cancelled.</summary>
+    [Test]
+    public async Task A_person_who_cancels_ends_a_flow_with_an_accepted_answer_as_cancelled()
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync(await GreenAsync());
+        var asked = await NextAsync(At(Spawned(r)), "look", Look("ask"));
+        await AcceptOnlyAsync(asked, "yes");
+        Value(await Bridge(b => b.CancelAsync(new InternalCellCancelRequest { RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId }, default)));
+        (await StoredAsync(asked.ElsaInstanceId)).SubStatus.Should().Be(WorkflowSubStatus.Cancelled);
+        (await StoredAsync(r.ElsaInstanceId)).SubStatus.Should().Be(WorkflowSubStatus.Cancelled);
+    }
+
+    /// <summary>The cell takes the person's answer and is cut off before it carries it out.</summary>
+    private async Task AcceptOnlyAsync(InternalCellDirectiveResponse asked, string choice)
+    {
+        using var scope = _provider.CreateScope();
+        var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+        bridge.AfterBookmarkClaimForTesting = () => throw new InvalidOperationException("cut off");
+        await FluentActions.Awaiting(() => bridge.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = asked.ElsaInstanceId, BookmarkToken = asked.BookmarkToken,
+            WaitId = Wait(asked).WaitId, Choice = choice, AnsweredBy = AnsweredBy.User, Capabilities = WithFlows,
+        }, default)).Should().ThrowAsync<InvalidOperationException>();
+        _fence.HasStoredInput(asked.ElsaInstanceId).Should().BeTrue();
+    }
+
+    private async Task<DesktopStepDirective> StoredDirectiveAsync(InternalCellDirectiveResponse r)
+        => DesktopStepMailbox.Read((await StoredAsync(r.ElsaInstanceId)).Properties[DesktopStepMailbox.DirectiveProperty])!;
+
+    /// <summary>The store says that another run is below this one's flow, and that run's own record does not. Neither it nor what it started is touched.</summary>
+    [Test]
+    public async Task A_run_that_does_not_name_this_parent_is_left_alone_with_all_below_it([Values] bool cancel)
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync(await GreenAsync(Start(P.WorkflowId, WithFlows, runId: "run")));
+        var other = await ToolMissingAsync(await GreenAsync(Start(P.WorkflowId, WithFlows, runId: "other")));
+        using (var scope = _provider.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var saved = (await store.FindAsync(new WorkflowInstanceFilter { Id = other.ElsaInstanceId }))!;
+            saved.ParentWorkflowInstanceId = saved.WorkflowState.ParentWorkflowInstanceId = Spawned(r).ElsaInstanceId;
+            await store.SaveAsync(saved);
+        }
+        var before = (await StoredAsync(other.ElsaInstanceId)).Properties[ElsaBrainCellBridgeService.PropRefusalFlows].ToString();
+
+        if (cancel) Value(await Bridge(b => b.CancelAsync(new InternalCellCancelRequest { RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId }, default)));
+        else await SendAsync(r, FlowStage, Look("available"), Older);
+
+        (await StoredAsync(Spawned(r).ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Finished);
+        var left = await StoredAsync(other.ElsaInstanceId);
+        (left.Status, left.Properties[ElsaBrainCellBridgeService.PropRefusalFlows].ToString()).Should().Be((WorkflowStatus.Running, before));
+        (await StoredAsync(Spawned(other).ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Running);
+    }
+
+    /// <summary>A flow that names a good result as an escalation did not complete, so nothing is made of it. The person who chose it is asked.</summary>
+    [Test]
+    public async Task A_good_result_of_a_flow_that_escalated_is_not_used([Values(null, "step.failed", SentFailed)] string? how)
+    {
+        await SeedFlowsAsync(23, InstallTool(stop: "escalate"), Question());
+        var r = await ToolMissingAsync(await GreenAsync());
+        var at = At(Spawned(r));
+        await AnswerAsync(await NextAsync(at, "look", Look("ask")), "yes", AnsweredBy.User);
+        r = Value(await JoinAsync(r, at.ElsaInstanceId, ChildOutcome.Escalated, how));
+        Wait(r).ReasonCode.Should().Be(P.RefusalDisputed);
+        (await AnswerAsync(r, D.ToolMissing, AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+    }
+
+    /// <summary>No advice comes of it. That no tool is vouched for either is tested with the policy.</summary>
+    [Test]
+    public async Task A_good_result_is_not_used_when_the_receipt_does_not_count(
+        [Values("available", "alternative", "proceed_without")] string result, [Values("step.failed", "sub_flow.a_new_word", SentFailed)] string how)
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync(await GreenAsync());
+        var flow = At(Spawned(r));
+        await NextAsync(flow, "look", Look(result));
+        r = Value(await JoinAsync(r, flow.ElsaInstanceId, ChildOutcome.Completed, how));
+        Execute(r, P.Green).Brief.Should().NotContain(result);
+    }
+
+    /// <summary>The person had answered, and the answer could not be used: they are asked, and the question does not say more than is known.</summary>
+    [TestCase("step.failed", AnsweredBy.User, true)]
+    [TestCase(SentFailed, AnsweredBy.User, true)]
+    [TestCase("step.failed", AnsweredBy.Auto, false)]
+    [TestCase(null, AnsweredBy.User, false)]
+    public async Task A_person_who_answered_in_the_flow_is_asked_when_the_receipt_does_not_count(string? how, AnsweredBy by, bool asked)
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync(await GreenAsync());
+        var at = Value(await AnswerAsync(await NextAsync(At(Spawned(r)), "look", Look("ask_next")), "on", by));
+        await NextAsync(at, "close", Look("proceed_without"));
+        r = Value(await JoinAsync(r, at.ElsaInstanceId, ChildOutcome.Completed, how));
+        if (!asked)
+        {
+            Execute(r, P.Green);
+            return;
+        }
+        var wait = Wait(r);
+        (wait.ReasonCode, wait.Question!.Contains("not available"), wait.Question.Contains("could not be used")).Should().Be((P.RefusalDisputed, false, true));
+        (await AnswerAsync(r, D.ToolMissing, AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+        // It ends: the person's answer goes to the stage and starts no second flow.
         Execute(Value(await AnswerAsync(r, D.ToolMissing, AnsweredBy.User)), P.Green);
     }
 
@@ -1139,6 +1466,7 @@ public class DesktopCodingDisputeBridgeTests
         {
             RunId = "run", Caller = Caller(), ElsaInstanceId = current.ElsaInstanceId, BookmarkToken = current.BookmarkToken,
             StepSeq = 1, StageId = stage, Receipt = receipt, Capabilities = capabilities,
+            ApprovalChanges = capabilities?.Contains(BrainCellCapabilities.ApprovalChanges),
         }, default));
 
     private async Task<InternalCellDirectiveResponse> NextAsync(InternalCellDirectiveResponse current, string stage, StepReceipt receipt, List<string>? capabilities = null)
@@ -1150,6 +1478,7 @@ public class DesktopCodingDisputeBridgeTests
         {
             RunId = "run", Caller = Caller(), ElsaInstanceId = asked.ElsaInstanceId, BookmarkToken = asked.BookmarkToken,
             WaitId = Wait(asked).WaitId, Choice = choice, AnsweredBy = by, Capabilities = capabilities,
+            ApprovalChanges = capabilities?.Contains(BrainCellCapabilities.ApprovalChanges),
         }, default));
 
     private static InternalAwaitHuman Wait(InternalCellDirectiveResponse r) => r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;

@@ -154,9 +154,11 @@ public static class BrainCellEndpoints
 
     /// <summary>
     /// 503 with a <c>reason</c> until the definitions are seeded and the cell has a flow set.
-    /// <c>flows.seq</c> is the number of the set it runs.
+    /// <c>flows.seq</c> is the number of the set it runs. <c>recurring_tasks_failing</c> is there only while such a task fails:
+    /// it is retried for as long as that lasts and does not make the cell unready.
     /// </summary>
-    public static IResult Health(BrainCellOptions options, BrainFlowStoreState flows, Tamma.ElsaServer.WorkflowSeedReadiness seeding)
+    public static IResult Health(BrainCellOptions options, BrainFlowStoreState flows, Tamma.ElsaServer.WorkflowSeedReadiness seeding,
+        Tamma.ElsaServer.Scheduling.RecurringTaskFailures recurring)
     {
         var reason = seeding.IsReady ? flows.Unavailable : seeding.HasFailed ? (seeding.FailureReason ?? "seeding_failed") : "seeding";
         var body = new Dictionary<string, object?>
@@ -169,6 +171,8 @@ public static class BrainCellEndpoints
             ["flows"] = BrainReleaseManifest.StoreOf(flows),
         };
         if (reason is not null) body["reason"] = reason;
+        if (recurring.Now is { Count: > 0 } failing)
+            body["recurring_tasks_failing"] = failing.Select(f => new { task = f.Task, failures = f.Failures, since = f.Since }).ToList();
         return Results.Json(body, statusCode: reason is null ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable);
     }
 
