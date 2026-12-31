@@ -461,18 +461,25 @@ internal static class BlockServer
         return Judge(after, AboutRun(after, id)).Whole is null ? ("record_damaged", null) : (null, new BlockChange { Saved = (id, row, note), RemovedEnds = h.Own });
     }
 
+    /// <summary>So many bytes are read at most to see what a note proves: about a second of work.</summary>
+    private const long MostCompared = 512L * 1024 * 1024;
+
     /// <summary>
     /// What the note that is there says against the record: it names another person, or it was written about this very record with another end
     /// or on another version, or both. Every version of which anything is left is tried with every end that is known of its flow or of the
     /// record's: a version's own definition may be the one that was exchanged. What fits is a proof, so to try more never refuses what is
     /// right. A hash that fits none of these proves nothing, and nobody can tell what was changed.
+    /// A deletion of an account waits while this runs, so it ends after <see cref="MostCompared"/>: then nobody can tell either, and the note
+    /// stays as it is.
     /// </summary>
     private static string? Disproved(BlockStore t, string id, BlockRunRow row)
     {
         if (t.Note(id) is not { } note) return null;
         if (note.Person != row.Person) return "note_names_another_person";
-        if (BlockStored.NotesLike(id, row) is not { } hashOf) return null;
-        bool About(BlockKey key, string hash, string? ended) => hashOf(key, hash, ended) == note.Hash;
+        if (BlockStored.NotesLike(id, row) is not var (hashOf, bytes)) return null;
+        var left = MostCompared;
+        // Beside what it reads, each comparison costs about as much as a thousand bytes more. Once nothing is left, nothing is compared any more.
+        bool About(BlockKey key, string hash, string? ended) => left > 0 && (left -= bytes + 1024) > 0 && hashOf(key, hash, ended) == note.Hash;
         if (About(row.Key, row.Hash, row.Ended)) return null;
         var outcomes = t.Shop.Flows.ToLookup(f => f.Key.Flow, f => f.Value.Flow?.Outcomes ?? []);
         var known = new Dictionary<string, List<string?>>(StringComparer.Ordinal);
@@ -484,6 +491,7 @@ internal static class BlockServer
             // Of one that is only in the list the content is lost; it may have been the same.
             var hashes = new[] { t.Marks.TryGetValue(key, out var mark) ? mark.Hash : null, t.Flows.TryGetValue(key, out var there) ? there.Hash : null, row.Hash }.OfType<string>().Distinct().ToList();
             if (EndsOf(key.Flow).Any(e => hashes.Any(h => About(key, h, e)))) return "note_proves_another_version";
+            if (left <= 0) return "too_much_to_compare";
         }
         return null;
     }

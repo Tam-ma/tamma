@@ -107,6 +107,7 @@ They use the cell's own connection string, make no tables, and say ids, versions
   - `note_names_another_person`: the note is another person's than the record.
   - `note_proves_another_end`: the note was written about this very record with another end, for example a cancelled one.
   - `note_proves_another_version`: the note was written about this very record on another version, with the same end or another one.
+  - `too_much_to_compare`: there are so many versions and ends, and the record is so big, that not all of them could be tried. A deletion of an account waits meanwhile, so the comparison ends after a fixed amount of work. Whether the note proves something isn't known, and it stays.
   - `account_being_deleted`, `account_deleted`: see above. `record_changed`: somebody changed the record meanwhile, so ask again.
 
   There is no way to force it. Put the record right as the note says, then it is written. If the note is lost, or its hash fits no such record, it proves nothing: then **the backup has to prove whose the run is and how it ended** before you write the note.

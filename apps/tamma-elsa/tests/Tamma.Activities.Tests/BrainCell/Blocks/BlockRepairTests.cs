@@ -208,6 +208,34 @@ public class BlockRepairTests
         _tables.Now.Should().BeSameAs(on);
     }
 
+    /// <summary>
+    /// As many versions as there may be, each with an end of its own, so each version is to be tried with every end. Nobody waits for that: it
+    /// is refused after a fixed amount of work, and nothing is written. With few versions a record of the same size is compared to the end.
+    /// </summary>
+    [TestCase(1), TestCase(200_000)]
+    public async Task A_note_is_compared_only_so_long(int size)
+    {
+        var row = _whole.Runs[0].Run;
+        row = row with { State = row.State.Insert(1, $"\"filler\":\"{new string('x', size)}\",") };
+        foreach (var (versions, answer) in new[] { (3, (1, "nothing written: record_damaged")), (BlockServer.MostVersions - 1, (1, "nothing written: too_much_to_compare")) })
+        {
+            var many = Enumerable.Range(1, versions).ToDictionary(n => new BlockKey(Flow, $"3.0.{n}"), n => Sample.Replace("\"completed\"", $"\"completed_{n}\""));
+            var on = _whole with
+            {
+                Flows = _whole.Flows.SetItems(many),
+                Marks = _whole.Marks.SetItems(many.Select(m => KeyValuePair.Create(m.Key, new BlockMarkRow(m.Key.Flow, m.Key.Version, BlockDefinition.Read(m.Value).Hash!, false)))),
+                Runs = [(_run, row)],
+                Notes = _whole.Notes.SetItem(_run, new("me", new string('0', 64))),
+            };
+            _tables.Now = on;
+            await Asked("check");
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            (await Asked("write-note", _run)).Should().Be(answer);
+            TestContext.Out.WriteLine($"{versions} versions with an end each, {row.State.Length} characters | {watch.Elapsed.TotalMilliseconds:F0} ms");
+            _tables.Now.Should().BeSameAs(on);
+        }
+    }
+
     /// <summary>Prints how long it takes to compare a note with as many versions as there may be, for a small record and for a big one.</summary>
     [TestCase(1), TestCase(200_000)]
     public async Task Prints_how_long_a_note_is_compared_with_as_many_versions_as_there_may_be(int size)
