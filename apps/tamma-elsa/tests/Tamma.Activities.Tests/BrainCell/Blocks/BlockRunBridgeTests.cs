@@ -1205,6 +1205,61 @@ public class BlockRunBridgeTests
         TestContext.Out.WriteLine($"first were: {string.Join(", ", firsts.Select(f => f ? "the old one" : "the new one"))}");
     }
 
+    /// <summary>
+    /// Two tenants begin with one id at the same moment, each in another form. Then both runs are there. Each person reaches only their own,
+    /// whatever they send, and each run is listed, counted and deleted once and by itself.
+    /// </summary>
+    [Test]
+    public async Task Two_tenants_with_one_id_in_both_forms_each_have_their_own_run()
+    {
+        var theirs = Other(tenant: "another-tenant");
+        var send = OldStart(RunId) with { Caller = theirs };
+        BrainCellResult<InternalCellDirectiveResponse>? old = null;
+        _tables.BeforeSave = async _ => { _tables.BeforeSave = null; old = await _cell.Bridge(b => b.StartAsync(send, default)); };
+        await Good("start", Start());
+        old!.Ok.Should().BeTrue();
+        var instance = (await InstancesAsync()).Should().ContainSingle().Which.Id;
+
+        async Task ListsAsync(string[] inOldForm)
+        {
+            (await ListedAsync()).Should().Equal(RunId);
+            (await ListedAsync(theirs)).Should().BeEmpty();
+            (await _tables.CountOpenAsync(default)).Should().Be(1);
+            foreach (var (who, runs) in new[] { (Me, Array.Empty<string>()), (theirs, inOldForm) })
+            {
+                (await _cell.Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = who }, default))).Value!.Runs.Select(r => r.RunId).Should().Equal(runs);
+                (await _cell.Bridge(b => b.OpenRunsAsync(new InternalCellOpenRunsRequest { Caller = who }, default))).Value!.Runs.Select(r => r.RunId).Should().Equal(runs);
+            }
+        }
+        await ListsAsync([RunId]);
+
+        // The other tenant's messages in blocks, and mine in the other form, are refused and change nothing.
+        var before = _tables.Now;
+        foreach (var (what, message) in new[] { ("start", Start()), ("report", Looked()), ("where", Only()), ("end", Only()) })
+        {
+            var (status, _, answer) = await SendAsync(what, message, theirs);
+            (status is 404 or 409, answer).Should().Be((true, null), what);
+        }
+        _tables.Now.Should().BeSameAs(before);
+        InternalCellCancelRequest Cancel(InternalCaller who, string? id) => new() { RunId = RunId, Caller = who, ElsaInstanceId = id };
+        InternalCellEventsRequest Events(InternalCaller who) => new() { RunId = RunId, Caller = who, ElsaInstanceId = instance };
+        (await _cell.Bridge(b => b.StartAsync(OldStart(RunId), default))).StatusCode.Should().Be(409);
+        foreach (var id in new[] { null, instance }) (await _cell.Bridge(b => b.CancelAsync(Cancel(Me, id), default))).StatusCode.Should().BeOneOf(403, 404);
+        (await _cell.Bridge(b => b.EventsAsync(Events(Me), default))).StatusCode.Should().BeOneOf(403, 404);
+        await ListsAsync([RunId]);
+
+        // Each goes on with their own.
+        ((int)(await Good("where", Only()))["number"]!).Should().Be(1);
+        ((int)(await Good("report", Looked()))["number"]!).Should().Be(2);
+        (await _cell.Bridge(b => b.StartAsync(send, default))).Value!.ElsaInstanceId.Should().Be(instance);
+        (await _cell.Bridge(b => b.EventsAsync(Events(theirs), default))).Ok.Should().BeTrue();
+        (await _cell.Bridge(b => b.CancelAsync(Cancel(theirs, null), default))).Ok.Should().BeTrue();
+        await ListsAsync([]);
+        (await In(s => s.GetRequiredService<BrainCellSeatEraser>().EraseAsync(theirs, default))).Ok.Should().BeTrue();
+        (await InstancesAsync()).Should().BeEmpty();
+        ((int)(await Good("where", Only()))["number"]!).Should().Be(2);
+    }
+
     /// <summary>Both locks are taken in one order before anything is looked for, and by whoever writes.</summary>
     [Test]
     public async Task A_start_takes_both_its_locks_always_in_the_same_order()
@@ -1398,11 +1453,26 @@ public class BlockRunBridgeTests
         var tables = _tables;
         await _cell.DisposeAsync();
         _cell = await CellOnAsync(tables, piece, Old());
-        tables.BeforeAsk = _ => throw new IOException("MARKER");
+        var asked = 0;
+        tables.BeforeAsk = _ => { asked++; throw new Npgsql.NpgsqlException("MARKER", new IOException("MARKER")); };
         Task<BrainCellResult<InternalCellDirectiveResponse>> Begin() => _cell.Bridge(b => b.StartAsync(OldStart(), default));
-        if (piece == 0) await FluentActions.Awaiting(() => Begin()).Should().ThrowAsync<IOException>();
+        if (piece == 0) await FluentActions.Awaiting(() => Begin()).Should().ThrowAsync<Npgsql.NpgsqlException>();
         else (await Begin()).StatusCode.Should().Be(503);
         (await InstancesAsync()).Should().BeEmpty();
+        asked.Should().Be(2, "what can pass is asked once more");
+    }
+
+    /// <summary>The first question fails for a reason that can pass, for example because a kept connection has ended. The second one says that there are no tables, and the run begins.</summary>
+    [TestCase(0), TestCase(1)]
+    public async Task If_only_the_first_question_fails_the_other_start_begins(int piece)
+    {
+        await _cell.DisposeAsync();
+        var tables = new MemoryBlockTables { Clock = () => _clock, State = BlockTablesState.Absent, Found = BlockTablesState.Absent };
+        _cell = await CellOnAsync(tables, piece, Old());
+        var asked = 0;
+        tables.BeforeAsk = _ => asked++ == 0 ? throw new Npgsql.NpgsqlException("MARKER", new IOException("MARKER")) : Task.CompletedTask;
+        (await _cell.Bridge(b => b.StartAsync(OldStart(), default))).Ok.Should().BeTrue();
+        (asked, (await InstancesAsync()).Count).Should().Be((2, 1));
     }
 
     /// <summary>Another cell has made the tables and begun a run after this one had looked.</summary>

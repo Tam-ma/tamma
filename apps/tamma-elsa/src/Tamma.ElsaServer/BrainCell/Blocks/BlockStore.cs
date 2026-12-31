@@ -80,9 +80,14 @@ internal static class BlockStored
     /// </summary>
     public static Func<BlockKey, string, string?, string>? NotesLike(string id, BlockRunRow r)
     {
-        if (NoteOf(id, r) is null) return null;
-        // The writing of a record with a word of its own in each place that is exchanged; what stands between them stays.
-        var places = new[] { "flow", "version", "hash", "ended" }.Select(p => $"{p}-{Guid.NewGuid():N}").ToArray();
+        if (SaidOf(id, r) is not { } own) return null;
+        // The writing of a record with a word of its own in each place that is exchanged; what stands between them stays. None of these words
+        // is anywhere in the record: one that is would be made anew.
+        string Word(string place)
+        {
+            while (true) if ($"{place}-{Guid.NewGuid():N}" is var word && !own.Contains(word, StringComparison.Ordinal)) return word;
+        }
+        var places = new[] { "flow", "version", "hash", "ended" }.Select(Word).ToArray();
         var said = SaidOf(id, r with { Flow = places[0], Version = places[1], Hash = places[2], Ended = places[3] })!;
         var parts = new List<(byte[] Before, int Place)>();
         var at = 0;
@@ -318,6 +323,13 @@ internal sealed class BlockTablesUnreadableException(Exception why) : Exception(
 
 internal static class BlockTablesLook
 {
+    /// <summary>Asks, and once more if that fails for a reason that can pass, for example because a kept connection has ended.</summary>
+    public static async Task<T> OnceMoreAsync<T>(Func<Task<T>> ask, CancellationToken ct)
+    {
+        try { return await ask().ConfigureAwait(false); }
+        catch (Npgsql.NpgsqlException ex) when (ex.IsTransient && !ct.IsCancellationRequested) { return await ask().ConfigureAwait(false); }
+    }
+
     /// <summary>One operation that writes nothing.</summary>
     public static Task<T> LookAsync<T>(this IBlockTables tables, BlockReads what, Func<BlockStore, T> look, CancellationToken ct)
         => tables.WorkAsync<T>(what, t => (look(t), null), ct);

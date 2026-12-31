@@ -102,11 +102,13 @@ public class PostgresBlockTablesTests
             r => (r.GetString(0), new BlockRunRow(r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetString(5), r.GetString(6), r.GetInt32(7), r.GetString(8), r.IsDBNull(9) ? null : r.GetString(9), r.GetString(10), r.GetString(11), r.GetString(12))), schema)).ToImmutableList(),
         Notes = (await RowsAsync("SELECT run_id::text, person, hash FROM {run_notes}", r => (Id: r.GetString(0), Note: new BlockNoteRow(r.GetString(1), r.GetString(2))), schema)).ToImmutableDictionary(n => n.Id, n => n.Note, StringComparer.Ordinal),
         Ends = (await RowsAsync("SELECT run_key::text, run::text, person, hash FROM {run_ends} ORDER BY id", r => new BlockEndRow(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3)), schema)).ToImmutableList(),
+        Openings = (await RowsAsync("SELECT flow, open, since, index_seq FROM {flow_openings}", r => (Flow: r.GetString(0), Row: (Open: r.GetBoolean(1), Since: r.GetFieldValue<DateTimeOffset>(2), Seq: r.GetInt64(3))), schema)).ToImmutableDictionary(o => o.Flow, o => o.Row, StringComparer.Ordinal),
         Erased = (await RowsAsync("SELECT person_hash, erased_at FROM {erased}", r => (Hash: r.GetString(0), At: r.GetFieldValue<DateTimeOffset>(1)), schema)).ToImmutableDictionary(e => e.Hash, e => e.At, StringComparer.Ordinal),
     };
 
     /// <summary>All that is stored, to be compared. Whose account was deleted is in it; when, only where <see cref="ErasedAsync"/> is asked too.</summary>
-    private static string Kept(BlockContents c) => $"{BlockStoresTests.Pack.Kept(c)} {string.Join(' ', c.Erased.Keys.Order(StringComparer.Ordinal))}";
+    private static string Kept(BlockContents c) => $"{BlockStoresTests.Pack.Kept(c)} {string.Join(' ', c.Erased.Keys.Order(StringComparer.Ordinal))} "
+        + string.Join(' ', c.Openings.OrderBy(o => o.Key, StringComparer.Ordinal).Select(o => $"{o.Key} {o.Value.Open} {o.Value.Since:O} {o.Value.Seq}"));
     private async Task<string> ErasedAsync() => string.Join('\n', await RowsAsync("SELECT person_hash || ' ' || erased_at FROM {erased} ORDER BY 1", r => r.GetString(0)));
 
     /// <summary>Ends the session that holds this lock and waits until the lock is free. <paramref name="name"/>: as <see cref="PostgresAdvisoryDistributedLockProvider"/> takes it.</summary>
@@ -151,6 +153,8 @@ public class PostgresBlockTablesTests
                 """, id, r.Person, r.Computer, r.Flow, r.Version, r.Hash, r.Inputs, r.Number, r.Block, r.Ended, r.Loops, r.Taken, r.State, began++);
         foreach (var (id, n) in c.Notes) Add("INSERT INTO {run_notes} (run_id, person, hash) VALUES ($1::uuid, $2, $3)", id, n.Person, n.Hash);
         foreach (var e in c.Ends) Add("INSERT INTO {run_ends} (run_key, run, person, hash) VALUES ($1::uuid, $2::uuid, $3, $4)", e.Key, e.Run, e.Person, e.Hash);
+        foreach (var (flow, o) in c.Openings) Add("INSERT INTO {flow_openings} (flow, open, since, index_seq) VALUES ($1, $2, $3, $4)", flow, o.Open, o.Since, o.Seq);
+        foreach (var (hash, at) in c.Erased) Add("INSERT INTO {erased} (person_hash, erased_at) VALUES ($1, $2)", hash, at);
         try
         {
             await all.ExecuteNonQueryAsync();
@@ -159,6 +163,24 @@ public class PostgresBlockTablesTests
         }
         catch (PostgresException ex) { return ex.SqlState; }
         catch (Exception ex) when (ex is EncoderFallbackException || ex.InnerException is EncoderFallbackException) { return "half a character"; }
+    }
+
+    /// <summary>Each table of the list, and there is no other one, changes what is compared when its rows are gone.</summary>
+    [Test]
+    public async Task Every_table_is_in_what_is_compared()
+    {
+        var run = await RunOfSampleAsync();
+        await _tables.WorkAsync(BlockReads.FlowsAlone, t => (true, BlockServer.Open(t, 1, [(Flow, true)])), default);
+        var now = await NowAsync();
+        var whole = now with { Withdrawn = [new(Flow, First)], Ends = [BlockStored.EndOf(run, Me.Person)], Erased = now.Erased.SetItem(BlockErased.HashOf(Me.Person), now.Openings[Flow].Since) };
+        (await RowsAsync($"SELECT tablename::text FROM pg_tables WHERE schemaname = '{_schema}'", r => r.GetString(0))).Should().BeEquivalentTo(PostgresBlockTables.Tables);
+        foreach (var table in PostgresBlockTables.Tables)
+        {
+            (await LayAsync(whole, _schema)).Should().BeNull();
+            Kept(await NowAsync()).Should().Be(Kept(whole));
+            await RunAsync($"SET LOCAL session_replication_role = replica; DELETE FROM \"{_schema}\".{table}");
+            Kept(await NowAsync()).Should().NotBe(Kept(whole), table);
+        }
     }
 
     /// <summary>The fields of a new run and its note; each can be exchanged for another piece of SQL. The rest is as in a run that is there.</summary>
@@ -811,6 +833,24 @@ public class PostgresBlockTablesTests
         (now.Runs.Count, now.Notes.Count, now.Ends.Count).Should().Be((0, 0, 0));
     }
 
+    // ── Whether there are tables ────────────────────────────────────────────
+
+    /// <summary>The connection that was kept for the next question has ended on the server's side. The question is asked once more on a new one.</summary>
+    [Test]
+    public async Task Whether_there_are_tables_is_asked_once_more_when_the_kept_connection_has_ended()
+    {
+        var name = $"kept-{Guid.NewGuid():N}"[..20];
+        var conn = new NpgsqlConnectionStringBuilder(_conn) { ApplicationName = name, MaxPoolSize = 1 }.ConnectionString;
+        foreach (var (schema, there) in new[] { (NewSchema(), false), (_schema, true) })
+        {
+            var cell = Cell(schema, conn);
+            (await cell.AskAsync(BlockReads.Run(NewId()), _ => true, default)).Should().Be((there, there));
+            (await RowsAsync($"SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE application_name = '{name}'", r => r.GetInt64(0))).Should().Equal(1);
+            for (var n = 0; (await RowsAsync($"SELECT 1 FROM pg_stat_activity WHERE application_name = '{name}'", r => r.GetInt32(0))).Count > 0; n++) { n.Should().BeLessThan(500); await Task.Delay(20); }
+            (await cell.AskAsync(BlockReads.Run(NewId()), _ => true, default)).Should().Be((there, there));
+        }
+    }
+
     // ── Under locks ─────────────────────────────────────────────────────────
 
     /// <summary>Each start holds its locks while the other form's store is asked over another connection. There are four for the one and four for the other, and all of forty starts end.</summary>
@@ -863,8 +903,8 @@ public class PostgresBlockTablesTests
         (await _tables.PublishAsync(BlockContract.Text("other-flow.json"), "1.0.0", second)).Should().BeNull();
         await _tables.WorkAsync(BlockReads.FlowsAlone, t => (true, BlockServer.Open(t, 1, [(Flow, true), (second, true)])), default);
         await DoAsync("UPDATE {flow_openings} SET since = since - interval '10 minutes'; ALTER TABLE {flow_openings} DROP CONSTRAINT tamma_brain_block_flow_openings_since_check");
-        await DoAsync($"UPDATE {{flow_openings}} SET since = '{moment}' WHERE flow = '{second}'");
         var marks = (await NowAsync()).Marks;
+        await DoAsync($"UPDATE {{flow_openings}} SET since = '{moment}' WHERE flow = '{second}'");
         BlockPublished Said(string flow) => marks.Values.Single(m => m.Flow == flow) is var m ? new(m.Version, m.Hash, null) : null!;
 
         (await _tables.WhyAsync(NewId(), said: Said(Flow))).Should().Be((200, null));
@@ -889,7 +929,7 @@ public class PostgresBlockTablesTests
 
     // ── All of it or nothing ────────────────────────────────────────────────
 
-    public enum Op { Publish, PutBack, Withdraw, Start, Report, End, EndOfDamaged, Erase }
+    public enum Op { Publish, PutBack, Withdraw, Open, Start, Report, End, EndOfDamaged, Erase }
 
     /// <summary>What the operation needs, and the operation.</summary>
     private async Task<Func<PostgresBlockTables, Task>> ReadyFor(Op op)
@@ -907,6 +947,7 @@ public class PostgresBlockTablesTests
             Op.Publish => async t => (await t.PublishAsync(Sample, "2.1.0")).Should().BeNull(),
             Op.PutBack => async t => (await t.PublishAsync(Sample)).Should().BeNull(),
             Op.Withdraw => async t => (await t.WithdrawAsync()).Should().BeNull(),
+            Op.Open => async t => (await t.WorkAsync(BlockReads.FlowsAlone, s => BlockServer.Open(s, 1, [(Flow, true)]) is var c ? (c is not null, c) : default, default)).Should().BeTrue(),
             Op.Start when NewId() is var id => async t => Good(await t.StartAsync(id)).Number.Should().Be(1),
             Op.Report => async t => Good(await t.ReportAsync(run, Report(3))).Ended.Should().Be("completed"),
             Op.End or Op.EndOfDamaged => async t => Good(await t.EndAsync(run)).Ended.Should().Be(BlockFlow.Cancelled),
@@ -944,7 +985,7 @@ public class PostgresBlockTablesTests
             if (hit) touched++;
             await DoAsync($"DROP TRIGGER breaks ON {name}");
         }
-        touched.Should().Be(op switch { Op.PutBack or Op.EndOfDamaged => 1, Op.Erase => 3, _ => 2 });
+        touched.Should().Be(op switch { Op.PutBack or Op.Open or Op.EndOfDamaged => 1, Op.Erase => 3, _ => 2 });
 
         _tables.BeforeCommit = () => throw new IOException("stopped");
         await BreaksAsync(_tables, "before the end");

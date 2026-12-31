@@ -186,6 +186,28 @@ public class BlockRepairTests
         on.Marks.Should().ContainKey(second);
     }
 
+    /// <summary>
+    /// The definition of the version that the note is about was exchanged for one with other ends, and only its mark still says what was in it.
+    /// Every end that is known of the flow is tried with that mark.
+    /// </summary>
+    [Test]
+    public async Task No_note_is_written_against_one_whose_version_has_a_definition_with_other_ends()
+    {
+        var finished = Sample.Replace("\"completed\"", "\"finished\"");
+        (await _tables.PublishAsync(Sample, "2.1.0")).Should().BeNull();
+        (await _tables.PublishAsync(finished, "2.2.0")).Should().BeNull();
+        Good(await _tables.ReportAsync(_run, Report(3))).Ended.Should().Be("completed");
+        var (now, third) = (_tables.Now, new BlockKey(Flow, "2.2.0"));
+        var on = now with
+        {
+            Runs = [(_run, now.Runs[0].Run with { Version = third.Version, Ended = "finished", Hash = now.Marks[third].Hash })],
+            Flows = now.Flows.SetItem(new(Flow, First), finished),
+        };
+        _tables.Now = on;
+        (await Asked("write-note", _run)).Should().Be((1, "nothing written: note_proves_another_version"));
+        _tables.Now.Should().BeSameAs(on);
+    }
+
     /// <summary>Prints how long it takes to compare a note with as many versions as there may be, for a small record and for a big one.</summary>
     [TestCase(1), TestCase(200_000)]
     public async Task Prints_how_long_a_note_is_compared_with_as_many_versions_as_there_may_be(int size)

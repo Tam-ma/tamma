@@ -228,19 +228,32 @@ internal sealed partial class PostgresBlockTables : IBlockTables
 
     public async Task<(bool There, T? Found)> AskAsync<T>(BlockReads what, Func<BlockStore, T> look, CancellationToken ct)
     {
-        await using var conn = new NpgsqlConnection(_connectionString);
-        await conn.OpenAsync(ct).ConfigureAwait(false);
-        // This waits for no lock on a table, and it takes as long as any other question to this database does.
-        await using (var there = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM unnest(@names) AS n WHERE to_regclass(format('%I.%I', @schema, n)) IS NOT NULL)", conn))
-        {
-            there.Parameters.Add(Parameter("names", Tables.ToArray()));
-            there.Parameters.Add(Parameter("schema", _schema));
-            if (await there.ExecuteScalarAsync(ct).ConfigureAwait(false) is not true) return (false, default);
-        }
+        var (asked, there) = await BlockTablesLook.OnceMoreAsync(() => WithAnyTableAsync(ct), ct).ConfigureAwait(false);
+        await using var conn = asked;
+        if (!there) return (false, default);
         using var soon = CancellationTokenSource.CreateLinkedTokenSource(ct);
         soon.CancelAfter(AsksFor);
         try { return (true, await InOneAsync<T>(conn, what, t => (look(t), null), soon.Token).ConfigureAwait(false)); }
         catch (Exception ex) when (!ct.IsCancellationRequested) { throw new BlockTablesUnreadableException(ex); }
+    }
+
+    /// <summary>A new connection, and whether any of the tables is there. This waits for no lock on a table, and it takes as long as any other question to this database does.</summary>
+    private async Task<(NpgsqlConnection Conn, bool There)> WithAnyTableAsync(CancellationToken ct)
+    {
+        var conn = new NpgsqlConnection(_connectionString);
+        try
+        {
+            await conn.OpenAsync(ct).ConfigureAwait(false);
+            await using var look = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = @schema AND c.relname = ANY(@names))", conn);
+            look.Parameters.Add(Parameter("schema", _schema));
+            look.Parameters.Add(Parameter("names", Tables.ToArray()));
+            return (conn, await look.ExecuteScalarAsync(ct).ConfigureAwait(false) is true);
+        }
+        catch
+        {
+            await conn.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
     }
 
     public async Task<T> WorkAsync<T>(BlockReads what, IReadOnlyList<string> locks, Func<CancellationToken, Task<Func<BlockStore, (T Answer, BlockChange? Change)>>> held, CancellationToken ct)

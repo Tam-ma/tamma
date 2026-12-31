@@ -122,8 +122,11 @@ internal sealed class MemoryBlockTables : IBlockTables
 
     public async Task<(bool There, T? Found)> AskAsync<T>(BlockReads what, Func<BlockStore, T> look, CancellationToken ct)
     {
-        if (BeforeAsk is { } first) await first(ct).ConfigureAwait(false);
-        var there = Found ?? State;
+        var there = await BlockTablesLook.OnceMoreAsync(async () =>
+        {
+            if (BeforeAsk is { } first) await first(ct).ConfigureAwait(false);
+            return Found ?? State;
+        }, ct).ConfigureAwait(false);
         if (there == BlockTablesState.Absent) return (false, default);
         try
         {

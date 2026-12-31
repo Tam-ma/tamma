@@ -81,6 +81,8 @@ Both forms use the same kind of run id, so the other form's start asks the table
 - There are no tables: the id is free. The cell asks anew for each start, because another cell may have made them.
 - The tables are there and can't be read within two seconds: the start is answered with 503 `instance_unavailable` and begins nothing. The app sends the same again.
 
+The same id is kept to one form within a tenant: if two tenants begin with one id in the two forms at the same moment, both runs are there, and each person reaches only their own.
+
 ## The list of flows while the tables can't be used
 
 An app that asks for this form gets `blocks_v1_workflows` and `withdrawn_versions` together. With the form switched on, both are left out while the tables can't be read or aren't there, and never sent empty: the gateway then answers that app with 503. With the form switched off, and for an app that doesn't ask, the list is as always.
