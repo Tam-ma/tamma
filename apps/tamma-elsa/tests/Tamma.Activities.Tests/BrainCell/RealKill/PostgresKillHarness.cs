@@ -503,7 +503,7 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         return BrainFlowCatalog.Parse(json.ToJsonString());
     }
 
-    private static async Task WriteKeptFlowsAsync(string connStr, IReadOnlyList<BrainFlowFile> files)
+    internal static async Task WriteKeptFlowsAsync(string connStr, IReadOnlyList<BrainFlowFile> files)
     {
         var flowsObj = new JsonObject();
         foreach (var group in files.GroupBy(f => f.FlowId, StringComparer.Ordinal))
@@ -576,6 +576,25 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
     }
 
     // ── PostgreSQL advisory-lock trigger traps (zero product hooks) ─────
+
+    /// <summary>Blocks a write to one of the tables for runs in blocks, in the middle of its transaction.</summary>
+    public static Task<TriggerTrap> InstallBeforeBlockWriteTrapAsync(string connStr, string table)
+    {
+        var objId = Interlocked.Increment(ref s_nextTrapObjId);
+        var name = $"tamma_rk_blocks_{Guid.NewGuid().ToString("N")[..10]}";
+        return TriggerTrap.InstallAsync(connStr, TriggerAdvisoryClassId, objId, $"""
+            CREATE FUNCTION "Elsa"."{name}"() RETURNS trigger AS $$
+            BEGIN
+                PERFORM pg_advisory_xact_lock({TriggerAdvisoryClassId}, {objId});
+                RETURN NEW;
+            END;
+            $$ LANGUAGE plpgsql;
+            CREATE TRIGGER "{name}" BEFORE INSERT OR UPDATE ON "Elsa".{table} FOR EACH ROW EXECUTE FUNCTION "Elsa"."{name}"();
+            """, $"""
+            DROP TRIGGER IF EXISTS "{name}" ON "Elsa".{table};
+            DROP FUNCTION IF EXISTS "Elsa"."{name}"();
+            """);
+    }
 
     /// <summary>
     /// Installs a <c>BEFORE DELETE</c> trigger on <c>"Elsa"."Bookmarks"</c> that blocks on a

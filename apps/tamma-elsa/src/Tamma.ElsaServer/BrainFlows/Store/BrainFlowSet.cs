@@ -13,6 +13,18 @@ public sealed record BrainFlowSet(
     /// <summary>The hash of every prompt that <see cref="Files"/> name.</summary>
     public IReadOnlyDictionary<string, string> Prompts { get; init; } = new Dictionary<string, string>();
 
+    /// <summary>
+    /// Verified versions in the form <c>blocks.v1</c>, also those that need a later piece of it or are written in another version of it:
+    /// a start has to say so. They stand apart, so that nothing written for the other form meets one.
+    /// </summary>
+    public IReadOnlyList<BrainFlowFile> Blocks { get; init; } = Array.Empty<BrainFlowFile>();
+
+    /// <summary>
+    /// Versions that the index names and this cell doesn't have whole: a new run in the form <c>blocks.v1</c> never takes an older one
+    /// instead, because nobody can tell what the newer one is.
+    /// </summary>
+    public IReadOnlyList<LostFlowVersion> Lost { get; init; } = Array.Empty<LostFlowVersion>();
+
     /// <summary>Verified and valid versions that are not for this cell's pool. They never run here.</summary>
     public IReadOnlyList<BrainFlowFile> OtherPool { get; init; } = Array.Empty<BrainFlowFile>();
 
@@ -51,10 +63,17 @@ public sealed record BrainFlowSet(
                 Versions = entries,
                 FlowIds = files.Select(f => f.FlowId).ToHashSet(StringComparer.Ordinal),
             },
-            files.Where(f => f.RequiresEngine <= BrainEngine.ApiVersion).OrderBy(f => f.FlowId, StringComparer.Ordinal).ThenBy(f => f.Version).ToList(),
-            entries.Where(e => e.RequiresEngine > BrainEngine.ApiVersion).ToList(), Complete: true);
+            files.Where(f => f.BlocksJson is null && f.RequiresEngine <= BrainEngine.ApiVersion).OrderBy(f => f.FlowId, StringComparer.Ordinal).ThenBy(f => f.Version).ToList(),
+            entries.Where(e => e.RequiresEngine > BrainEngine.ApiVersion).ToList(), Complete: true)
+        {
+            Blocks = files.Where(f => f.BlocksJson is not null && f.RequiresEngine <= BrainEngine.ApiVersion).ToList(),
+        };
     }
 }
+
+/// <param name="IsMissing">The file isn't here; the next check fetches it. Otherwise it is here and can't be used.</param>
+/// <param name="IsBlocks">It is surely one in the form <c>blocks.v1</c>. Another one counts only for a flow that has such versions.</param>
+public sealed record LostFlowVersion(string FlowId, FlowSemVer Version, bool IsMissing, bool IsBlocks = false);
 
 /// <summary>The flows the cell runs on. Starts read it from memory.</summary>
 public sealed class BrainFlowStoreState(BrainFlowStoreOptions options)
@@ -63,7 +82,8 @@ public sealed class BrainFlowStoreState(BrainFlowStoreOptions options)
     private volatile Check? _last;
     private readonly ConcurrentDictionary<string, BrainFlowFacts> _facts = new(StringComparer.Ordinal);
 
-    public sealed record Check(DateTimeOffset At, string? Failure);
+    /// <param name="Flow">The version whose file the store doesn't have as the index says.</param>
+    public sealed record Check(DateTimeOffset At, string? Failure, string? Flow = null);
 
     public string Channel => options.Channel;
 
@@ -76,7 +96,11 @@ public sealed class BrainFlowStoreState(BrainFlowStoreOptions options)
     internal BrainFlowFacts FactsOf(BrainFlowFile file) => _facts.GetOrAdd(file.Sha256, static (_, f) => new BrainFlowFacts(f), file);
 
     internal void Activate(BrainFlowSet set) => _active = set;
-    internal void Record(DateTimeOffset at, string? failure) => _last = new Check(at, failure);
+    internal void Record(DateTimeOffset at, string? failure, string? flow = null) => _last = new Check(at, failure, flow);
+
+    /// <summary>Versions in the form <c>blocks.v1</c>, as <c>flow@version</c>, of which the cell's tables say something else than the store, or two things.</summary>
+    public IReadOnlyList<string> UnclearBlocks { get => _unclearBlocks; internal set => _unclearBlocks = value; }
+    private volatile IReadOnlyList<string> _unclearBlocks = [];
 
     /// <summary>Why the cell can run no flow at all; null when it has a version to run.</summary>
     public string? Unavailable => _active switch

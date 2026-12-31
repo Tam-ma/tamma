@@ -3,6 +3,7 @@ using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Management.Models;
 using Medallion.Threading;
+using Tamma.ElsaServer.BrainCell.Blocks;
 
 namespace Tamma.ElsaServer.BrainCell;
 
@@ -62,10 +63,43 @@ public sealed class BrainCellSeatEraser(
             }
         }
 
+        var (inBlocks, unclear) = await EraseInBlocksAsync(caller, ct).ConfigureAwait(false);
+        deleted += inBlocks;
+        unreadable += unclear;
+
         logger.LogInformation("Seat erase deleted {Count} workflow instance(s); {Busy} run(s) were busy, {Unreadable} could not be read.", deleted, busy, unreadable);
         return busy > 0 ? BrainCellResult<EraseSeatResponse>.Fail(503, BusyError)
             : unreadable > 0 ? BrainCellResult<EraseSeatResponse>.Fail(503, NotCompleteError)
             : BrainCellResult<EraseSeatResponse>.Success(new EraseSeatResponse { Deleted = deleted });
+    }
+
+    /// <summary>
+    /// The seat's runs in the form <c>blocks.v1</c>: record, note and separate end of each go together. What may be the seat's and can't be
+    /// told apart from somebody else's stays as it is, its id is logged for whoever runs the server, and the answer is not "complete".
+    /// </summary>
+    private async Task<(int Deleted, int Unclear)> EraseInBlocksAsync(InternalCaller caller, CancellationToken ct)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        if (scope.ServiceProvider.GetService<IBlockTables>() is not { } tables) return default;
+        try
+        {
+            if (tables.State != BlockTablesState.Ready) await tables.EnsureAsync(ct).ConfigureAwait(false);
+            // They are surely not there, so nothing in them is the seat's.
+            if (tables.State == BlockTablesState.Absent) return default;
+            var person = ElsaBrainCellBridgeService.PersonOf(caller);
+            var (count, left) = await tables.WorkAsync(new BlockReads([], Person: person, Alone: BlockAlone.Ends), t =>
+            {
+                var (change, stays) = BlockServer.Erase(t, person);
+                return ((change?.RemovedRuns.Count ?? 0, stays), change);
+            }, ct).ConfigureAwait(false);
+            foreach (var id in left) logger.LogError("Seat erase left run {RunId} as it is: nobody can tell whose it is until it is put right.", id);
+            return (count, left.Count);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogWarning("Seat erase could not look into the runs in blocks ({Error}).", ex.GetType().Name);
+            return (0, 1);
+        }
     }
 
     private bool Owns(WorkflowInstance instance, InternalCaller caller)

@@ -103,6 +103,13 @@ if (!brainCell.Enabled && connectionString is null)
 if (string.IsNullOrWhiteSpace(connectionString))
     throw new InvalidOperationException("Connection string 'DefaultConnection' is required.");
 
+// For whoever runs the server: look at the tables for runs in blocks, or put one entry right, and stop.
+if (args is ["blocks", .. var asked])
+{
+    Environment.ExitCode = await Tamma.ElsaServer.BrainCell.Blocks.BlockRepair.RunAsync(asked, connectionString, Console.Out, CancellationToken.None);
+    return;
+}
+
 // Downstream services read the resolved name from IConfiguration too.
 builder.Configuration["ConnectionStrings:DefaultConnection"] = connectionString;
 
@@ -128,6 +135,9 @@ builder.Services.AddSingleton(distributedLockProvider);
 // transactions so a cell whose advisory lock dropped cannot write stale state, bookmarks,
 // child instances, or events after another cell took over.
 var runClaimFence = new Tamma.ElsaServer.BrainCell.PostgresRunClaimFence(connectionString);
+if (brainCell is { Enabled: true, Pool: Tamma.ElsaServer.BrainCell.CellPool.Desktop })
+    builder.Services.AddSingleton<Tamma.ElsaServer.BrainCell.Blocks.IBlockTables>(sp => new Tamma.ElsaServer.BrainCell.Blocks.PostgresBlockTables(
+        connectionString, sp.GetRequiredService<ILogger<Tamma.ElsaServer.BrainCell.Blocks.PostgresBlockTables>>()));
 var runClaimSaveInterceptor = new Tamma.ElsaServer.BrainCell.RunClaimFencingSaveChangesInterceptor();
 var runClaimCommandInterceptor = new Tamma.ElsaServer.BrainCell.RunClaimFencingCommandInterceptor();
 builder.Services.AddSingleton<Tamma.ElsaServer.BrainCell.IRunClaimFence>(runClaimFence);

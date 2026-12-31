@@ -26,7 +26,7 @@ jobs:
   build:
     name: Build Cell Server & Kill Suite
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: apps/tamma-elsa
@@ -46,6 +46,16 @@ jobs:
 
       - name: Publish Tamma.ElsaServer once
         run: dotnet publish src/Tamma.ElsaServer/Tamma.ElsaServer.csproj --no-restore -c Release -o out/server
+
+      # The way back: the engine before the form blocks.v1, on the same database.
+      - name: Publish the older Tamma.ElsaServer
+        env:
+          OLDER_ENGINE: f2467278282cf4e98f2c6a87ac831cf4182735e1
+        run: |
+          set -euo pipefail
+          git fetch --depth 1 origin "$OLDER_ENGINE"
+          git worktree add --detach "$RUNNER_TEMP/older" "$OLDER_ENGINE"
+          dotnet publish "$RUNNER_TEMP/older/apps/tamma-elsa/src/Tamma.ElsaServer/Tamma.ElsaServer.csproj" -c Release -o out/older
 
       - name: Build real-kill test assembly once
         run: dotnet build tests/Tamma.Activities.Tests/Tamma.Activities.Tests.csproj --no-restore -c Release -o out/tests
@@ -117,6 +127,9 @@ jobs:
           - suite: upgrade-gate
             filter: TestCategory=RealKillUpgradeGate
             expected_count: 4
+          - suite: blocks
+            filter: TestCategory=RealKillBlocks
+            expected_count: 4
     services:
       postgres:
         image: postgres:16-alpine
@@ -150,6 +163,7 @@ jobs:
           EXPECTED_COUNT: ${{ matrix.expected_count }}
           EXPECTED_TESTS: ${{ matrix.expected_tests }}
           TAMMA_CELL_SERVER_DLL: ${{ github.workspace }}/out/server/Tamma.ElsaServer.dll
+          TAMMA_OLDER_CELL_SERVER_DLL: ${{ github.workspace }}/out/older/Tamma.ElsaServer.dll
           TAMMA_PG_TEST_CONN: Host=127.0.0.1;Port=5432;Database=tamma_cell_test;Username=postgres;Password=tamma_cell_pg_test;Pooling=true
           TAMMA_PG_RESTART_CMD: "cid=$(docker ps --filter ancestor=postgres:16-alpine --format '{{.ID}}' | head -n1); test -n \"$cid\" && docker restart \"$cid\" >/dev/null && for i in $(seq 1 60); do docker exec \"$cid\" pg_isready -U postgres -d tamma_cell_test >/dev/null 2>&1 && exit 0; sleep 0.5; done; exit 1"
         run: |
@@ -234,7 +248,7 @@ jobs:
           merge-multiple: true
         continue-on-error: true
 
-      - name: Verify build and all 11 real-kill suites passed
+      - name: Verify build and all 12 real-kill suites passed
         env:
           BUILD_RESULT: ${{ needs.build.result }}
           MATRIX_RESULT: ${{ needs.real-kill.result }}
@@ -253,6 +267,7 @@ jobs:
             "nested-scripts-a=8"
             "nested-scripts-b=8"
             "upgrade-gate=4"
+            "blocks=4"
           )
           missing=0
           for entry in "${required[@]}"; do

@@ -1,0 +1,285 @@
+{
+ "form": "blocks.v1",
+ "about": "Made up. State that a later block and a route use, a counter that goes on when the block is opened again, and one input.",
+ "settings": {
+  "file_tries": {
+   "default": 3,
+   "max": 9
+  }
+ },
+ "inputs": {
+  "mode": {
+   "type": "word",
+   "values": [
+    "file_only",
+    "file_and_link"
+   ],
+   "used_by": [
+    "file_issue"
+   ],
+   "why": "after the issue is filed the run ends or goes on to the link"
+  }
+ },
+ "outcomes": [
+  "completed",
+  "stopped"
+ ],
+ "says_done": [
+  "completed"
+ ],
+ "on_message": "beside",
+ "stages": [
+  {
+   "stage_id": "look",
+   "options": [
+    "ready",
+    "stopped"
+   ],
+   "routes": {
+    "ready": "next",
+    "stopped": {
+     "end": "stopped"
+    }
+   },
+   "state": {
+    "tracker": {
+     "type": "word",
+     "values": [
+      "not_known",
+      "there",
+      "none"
+     ],
+     "default": "not_known",
+     "used_by": [
+      "file_issue",
+      "link"
+     ],
+     "why": "without a tracker nothing is linked"
+    }
+   },
+   "inside": {
+    "stages": [
+     {
+      "stage_id": "read_target",
+      "kind": "look",
+      "allowed_tools": [
+       "read",
+       "tracker_read"
+      ],
+      "options": [
+       "there",
+       "none"
+      ],
+      "routes": {
+       "there": {
+        "end": "ready",
+        "because": "tracker_there",
+        "set": {
+         "tracker": "there"
+        }
+       },
+       "none": {
+        "end": "ready",
+        "because": "no_tracker",
+        "set": {
+         "tracker": "none"
+        }
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "stage_id": "file_issue",
+   "options": [
+    "filed",
+    "stopped"
+   ],
+   "routes": {
+    "filed": {
+     "if": {
+      "field": "mode",
+      "is": "file_only"
+     },
+     "then": {
+      "end": "completed"
+     },
+     "else": {
+      "if": {
+       "field": "tracker",
+       "is": "there"
+      },
+      "then": {
+       "goto": "link"
+      },
+      "else": {
+       "end": "completed"
+      }
+     }
+    },
+    "stopped": {
+     "end": "stopped"
+    }
+   },
+   "state": {
+    "filed": {
+     "type": "bool",
+     "default": false,
+     "used_by": [
+      "file_issue"
+     ],
+     "why": "opened again, the issue is not filed twice"
+    },
+    "file_tries": {
+     "type": "number",
+     "min": 0,
+     "max": 9,
+     "default": 0,
+     "used_by": [
+      "file_issue"
+     ],
+     "why": "opened again, the limit of tries goes on counting"
+    }
+   },
+   "inside": {
+    "loops": {
+     "tries": {
+      "max": {
+       "setting": "file_tries"
+      },
+      "state": "file_tries"
+     }
+    },
+    "stages": [
+     {
+      "stage_id": "made_before",
+      "kind": "look",
+      "options": [
+       "read"
+      ],
+      "routes": {
+       "read": {
+        "if": {
+         "field": "filed",
+         "is": true
+        },
+        "then": {
+         "goto": "read_back"
+        },
+        "else": {
+         "goto": "make",
+         "loop": "tries",
+         "else": {
+          "end": "stopped",
+          "because": "no_tries_left"
+         }
+        }
+       }
+      }
+     },
+     {
+      "stage_id": "make",
+      "kind": "record",
+      "options": [
+       "saved"
+      ],
+      "routes": {
+       "saved": "next"
+      }
+     },
+     {
+      "stage_id": "read_back",
+      "kind": "look",
+      "options": [
+       "arrived",
+       "not_there",
+       "cannot_tell"
+      ],
+      "routes": {
+       "arrived": {
+        "end": "filed",
+        "set": {
+         "filed": true
+        }
+       },
+       "not_there": {
+        "goto": "make",
+        "loop": "tries",
+        "else": {
+         "end": "stopped",
+         "because": "no_tries_left"
+        },
+        "set": {
+         "filed": false
+        }
+       },
+       "cannot_tell": {
+        "end": "stopped",
+        "because": "cannot_tell"
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "stage_id": "link",
+   "options": [
+    "done",
+    "stopped"
+   ],
+   "routes": {
+    "done": {
+     "end": "completed"
+    },
+    "stopped": {
+     "end": "stopped"
+    }
+   },
+   "state": {},
+   "inside": {
+    "stages": [
+     {
+      "stage_id": "compare",
+      "kind": "look",
+      "reads_state": [
+       "tracker"
+      ],
+      "options": [
+       "same",
+       "behind"
+      ],
+      "routes": {
+       "same": {
+        "end": "done",
+        "because": "it_is_the_same"
+       },
+       "behind": {
+        "goto": "write_it"
+       }
+      }
+     },
+     {
+      "stage_id": "write_it",
+      "kind": "record",
+      "brief": "Writes the link down on this computer.",
+      "options": [
+       "saved"
+      ],
+      "routes": {
+       "saved": {
+        "end": "done",
+        "because": "written_down"
+       }
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "texts": {},
+ "form_version": "4.0",
+ "workflow_id": "sample-flow",
+ "title": "Sample"
+}

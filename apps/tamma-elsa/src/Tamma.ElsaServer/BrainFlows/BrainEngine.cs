@@ -9,7 +9,7 @@ namespace Tamma.ElsaServer.BrainFlows;
 public static class BrainEngine
 {
     /// <summary>This cell's engine API version.</summary>
-    public const int ApiVersion = 29;
+    public const int ApiVersion = 30;
 
     /// <summary>Bridge protocol versions this cell speaks (<c>/internal/brain/v1/*</c>).</summary>
     public static readonly IReadOnlyList<string> ProtocolVersions = new[]
@@ -49,6 +49,9 @@ public static class BrainEngine
         [RequirementsInitTypeName + ".untilAnswered"] = 25,
         [RequirementsInitTypeName + ".maxChangeRounds"] = 25,
     };
+
+    /// <summary>The first engine that has flows in the form <c>blocks.v1</c>. They have no activity that would say it.</summary>
+    public const int BlocksSince = 30;
 
     /// <summary>The <c>reads_stages</c> field of a catalog spec stage.</summary>
     public const string SpecReadsStages = "stages.reads_stages";

@@ -28,6 +28,8 @@ public static class BrainFlowKeys
     public const string Pools = "tamma:pools";
     /// <summary>Declarative catalog flow specification (<see cref="CatalogFlowSpec"/> JSON) editable in Studio.</summary>
     public const string CatalogSpec = "tamma:catalogSpec";
+    /// <summary>The flow in the form <c>blocks.v1</c>. The new way of starting a run takes only versions with it, the other way only versions without. Such a version has no activity and is no workflow of Elsa's.</summary>
+    public const string Blocks = "tamma:blocks";
     /// <summary>Stamped on definition rows only: the SHA-256 of the file a row was seeded from.</summary>
     public const string FileSha256 = "tamma:fileSha256";
     /// <summary>
@@ -60,6 +62,9 @@ public sealed record BrainFlowFile
     /// <summary>Optional declarative catalog flow specification from <c>customProperties["tamma:catalogSpec"]</c>.</summary>
     public string? CatalogSpecJson { get; init; }
 
+    /// <summary>The flow in the form <c>blocks.v1</c> from <c>customProperties["tamma:blocks"]</c>.</summary>
+    public string? BlocksJson { get; init; }
+
     /// <summary><c>flowId@major.minor.patch</c>.</summary>
     public string Key => $"{FlowId}@{Version}";
 
@@ -72,6 +77,9 @@ public sealed record BrainFlowFile
 /// </summary>
 public static class BrainFlowCatalog
 {
+    /// <summary>The characters stay as they stand in the file; what reads this is no page.</summary>
+    private static readonly JsonSerializerOptions AsWritten = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
     /// <summary>
     /// Reads every <c>&lt;id&gt;/&lt;semver&gt;.json</c> under <paramref name="definitionsDir"/>. The exact
     /// versions of their children come from <c>../subflows/lock.json</c> when there is one, which is where
@@ -158,6 +166,8 @@ public static class BrainFlowCatalog
             Path = expectedPath,
             Sha256 = Sha256Of(text),
             CatalogSpecJson = catalogSpecJson,
+            // Whatever is written there makes it a version of the new way; the check says whether it is a good one.
+            BlocksJson = props.ContainsKey(BrainFlowKeys.Blocks) ? props[BrainFlowKeys.Blocks]?.ToJsonString(AsWritten) ?? "null" : null,
         };
     }
 

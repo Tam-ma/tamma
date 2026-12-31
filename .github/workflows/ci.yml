@@ -588,11 +588,12 @@ jobs:
   # Real PostgreSQL 16 tests for the Brain cell (claim fencing, real SIGKILL recovery,
   # two-process startup, restricted-role schema init, retry/recovery suites).
   # Matches TestCategory=Postgres and any *PostgresTests fixture (e.g. #912's
-  # TemporaryErrorRetryPostgresTests). Never deploys or publishes anything.
+  # TemporaryErrorRetryPostgresTests), and so the tables for runs in blocks.
+  # Never deploys or publishes anything.
   dotnet-cell-postgres:
     name: Brain Cell PostgreSQL Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: read
     services:
@@ -660,6 +661,14 @@ jobs:
           print(f"TRX summary: total={total} executed={executed} passed={passed} failed={failed} notExecuted={not_executed} skipped={skipped}")
           if total == 0 or failed > 0 or not_executed > 0 or skipped > 0 or passed != total:
               sys.exit(f"ERROR: PostgreSQL test suite must run and pass every test with zero skips (total={total}, passed={passed}, failed={failed}, skipped={skipped}, notExecuted={not_executed})")
+
+          # The tables for runs in blocks: all of their tests were among them.
+          least = 45
+          methods = root.findall(".//t:TestMethod", ns) if ns else root.findall(".//TestMethod")
+          blocks = sum(m.attrib.get("className", "").split(",")[0].endswith(".PostgresBlockTablesTests") for m in methods)
+          print(f"Tables for runs in blocks: {blocks} tests")
+          if blocks < least:
+              sys.exit(f"ERROR: only {blocks} of at least {least} tests of the tables for runs in blocks were run")
           PY
 
       - name: Upload test results

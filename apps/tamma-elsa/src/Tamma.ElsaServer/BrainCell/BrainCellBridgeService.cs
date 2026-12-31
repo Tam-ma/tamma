@@ -32,6 +32,9 @@ public sealed record BrainCellResult<T>(T? Value, int StatusCode, string? Error,
     public static BrainCellResult<T> Success(T value) => new(value, 200, null);
     public static BrainCellResult<T> Fail(int status, string error) => new(default, status, error);
 
+    /// <summary>500 without a code: what this cell keeps can't be read, so it guesses nothing.</summary>
+    public static BrainCellResult<T> Unreadable() => new(default, 500, null);
+
     /// <summary>409 <c>needs_newer_cell</c>: the run or flow needs cell engine <paramref name="requiredEngine"/> or later.</summary>
     public static BrainCellResult<T> NeedsNewerCell(int requiredEngine) => new(default, 409, "needs_newer_cell", requiredEngine);
 
@@ -66,6 +69,12 @@ public interface IBrainCellBridgeService
     Task<BrainCellResult<InternalCellTriggerDecision>> FireTriggerAsync(InternalCellFireTriggerRequest request, CancellationToken ct);
     Task<BrainCellResult<PendingTriggersResponse>> PendingTriggersAsync(InternalCellPendingTriggersRequest request, CancellationToken ct);
     Task<BrainCellResult<InternalCellDirectiveResponse>> InterveneAsync(InternalCellInterveneRequest request, CancellationToken ct);
+
+    // A run in the form blocks.v1. A run keeps the way it was started.
+    Task<BrainCellResult<Blocks.BlockRunResponse>> StartRunAsync(Blocks.BlockStartRequest request, CancellationToken ct);
+    Task<BrainCellResult<Blocks.BlockRunResponse>> ReportAsync(Blocks.BlockReportRequest request, CancellationToken ct);
+    Task<BrainCellResult<Blocks.BlockRunResponse>> WhereAsync(Blocks.BlockRunRequest request, CancellationToken ct);
+    Task<BrainCellResult<Blocks.BlockRunResponse>> EndAsync(Blocks.BlockRunRequest request, CancellationToken ct);
 }
 
 /// <summary>Serialises resumes of one instance inside this process (the bookmark claim covers other processes).</summary>
@@ -138,7 +147,7 @@ public sealed class BrainCellInstanceLocks
 /// instance ids leak nothing. The <c>bookmark_token</c> is the Elsa bookmark id the step mailbox
 /// names; a stale token is 409.</para>
 /// </summary>
-public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
+public sealed partial class ElsaBrainCellBridgeService : IBrainCellBridgeService
 {
     public const string PropTenant = Tamma.Activities.Core.EventPersistenceMiddleware.BrainCellTenantProperty;
     public const string PropSeat = "Tamma:BrainCell:SeatId";
@@ -395,8 +404,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         ICellCapabilityPolicy? capabilities = null,
         BrainPrompts? prompts = null,
         IRunClaimFence? runClaimFence = null,
-        IWorkflowScheduler? workflowScheduler = null)
+        IWorkflowScheduler? workflowScheduler = null,
+        IServiceProvider? services = null)
     {
+        _blockTables = services?.GetService<Blocks.IBlockTables>();
         _events = events;
         _prompts = prompts;
         _capabilities = capabilities;
@@ -546,6 +557,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return await RespondToStartAsync(existingClient, existingState, ct, isReplay: true, tempRetryOn: IsTempRetryEnabled(existingState, request.Capabilities)).ConfigureAwait(false);
             }
 
+            if (await TakenInBlocksAsync(request.Caller, request.RunId, ct).ConfigureAwait(false) is { } taken) return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, taken);
+
             // The version this run keeps (D14-1 AC5): v3 only when the cell's EnableFullV3 gate is
             // on and the client declared full_v3; otherwise a v3 request runs exactly as v2, so the
             // gate off means no v3 behaviour anywhere (roles, review votes, split panel, waits).
@@ -562,6 +575,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return BrainCellResult<InternalCellDirectiveResponse>.NeedsNewerCell(flow.RequiresEngine);
             if (flow is not { Row: { } flowRow })
             {
+                // The flow is here, in a form that only a newer client can run.
+                if (flows?.Blocks.Any(f => f.FlowId == definitionId) == true) return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 var reason = _flowStore.ReasonFor(definitionId);
                 _logger.LogWarning("Brain cell cannot start {Flow}: {Reason}", definitionId, reason);
                 return BrainCellResult<InternalCellDirectiveResponse>.FlowUnavailable(reason);
@@ -874,9 +889,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 Available = !IsSwitchedOff(flows, id) && await SwitchedOffBelowAsync(flows, flow, ct, loaded, settlesRequirements: SettlesRequirements(request.Capabilities)).ConfigureAwait(false) is null,
             });
         }
+        var blocks = request.BlocksV1 ? await BlockFlowsInAsync(flows, ct).ConfigureAwait(false) : default;
         return BrainCellResult<WorkflowCatalogResponse>.Success(new WorkflowCatalogResponse
         {
             PackVersion = _options.PackVersion, Workflows = workflows, StartWithoutText = _options.Pool == CellPool.Desktop,
+            BlockWorkflows = blocks.Flows, WithdrawnVersions = blocks.Withdrawn,
         });
     }
 
@@ -1816,6 +1833,16 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             || (request.ThreadId is not null && !RunContextRules.IsValidId(request.ThreadId))
             || (request.ProjectId is not null && !RunContextRules.IsValidProjectId(request.ProjectId)))
             return BrainCellResult<ActiveRunsResponse>.Fail(400, RunContextRules.InvalidCode);
+        // An app that doesn't know the form sends neither field. One that is there has to be right, null too.
+        (List<Blocks.OpenBlockRun>? Runs, bool? More) blocks = default;
+        if (request.BlocksV1.ValueKind != JsonValueKind.Undefined || request.Computer.ValueKind != JsonValueKind.Undefined)
+        {
+            if (request.BlocksV1.ValueKind != JsonValueKind.True || request.Computer.ValueKind != JsonValueKind.String || !Blocks.BlockWords.IsId(request.Computer.GetString()))
+                return BrainCellResult<ActiveRunsResponse>.Fail(400, Blocks.BlockRefusals.InvalidState);
+            var (open, further, no) = await OpenBlockRunsAsync(request.Caller, request.Computer.GetString()!, ct).ConfigureAwait(false);
+            if (no is not null) return no;
+            blocks = (open, further);
+        }
 
         var instances = await _instances.FindManyAsync(new WorkflowInstanceFilter
         {
@@ -1850,7 +1877,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (runs.Count == MaxActiveRuns) break;
         }
 
-        return BrainCellResult<ActiveRunsResponse>.Success(new ActiveRunsResponse { Runs = runs, More = more });
+        return BrainCellResult<ActiveRunsResponse>.Success(new ActiveRunsResponse { Runs = runs, More = more, BlockRuns = blocks.Runs, MoreBlockRuns = blocks.More });
     }
 
     /// <summary>

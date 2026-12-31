@@ -156,7 +156,11 @@ public sealed class IdleRulesComparisonTests
                 "engine_29_boundary/retention_sweep",
                 "engine_29_boundary/client_expiry",
                 "engine_29_boundary/startup_recovery",
-            }, "exactly the eight declared engine > 27 boundary operations may differ from 7b9904a13");
+                "engine_30_boundary/idle_sweep",
+                "engine_30_boundary/retention_sweep",
+                "engine_30_boundary/client_expiry",
+                "engine_30_boundary/startup_recovery",
+            }, "exactly the twelve declared engine > 27 boundary operations may differ from 7b9904a13");
     }
 
     [Test]
@@ -375,6 +379,7 @@ public sealed class IdleRulesComparisonTests
             {
                 "engine_28_boundary",
                 "engine_29_boundary",
+                "engine_30_boundary",
                 "retention_one_slot_engine29_locked_child_then_healthy_root",
             },
             "only the declared engine-boundary fixtures and the locked-child retention fixture carry RequiresEngine in (27, ApiVersion]");
@@ -383,7 +388,7 @@ public sealed class IdleRulesComparisonTests
         var lockedEngine29Child = lockedChildFixture.Instances.Single(r => RequiredEngineOf(r) == 29);
         lockedChildFixture.HeldLockInstanceIds.Should().Contain(lockedEngine29Child.Id);
 
-        foreach (var (name, expectedEngine) in new[] { ("engine_28_boundary", 28), ("engine_29_boundary", 29) })
+        foreach (var (name, expectedEngine) in new[] { ("engine_28_boundary", 28), ("engine_29_boundary", 29), ("engine_30_boundary", 30) })
         {
             var st = states.Single(s => s.Name == name);
             st.Pool.Should().Be("desktop");
@@ -404,13 +409,13 @@ public sealed class IdleRulesComparisonTests
 
     private static OperationOutcome? ExpectedEngineBoundaryOutcome(StateFixture state, OperationOutcome baseOp)
     {
-        if (state.Name is not ("engine_28_boundary" or "engine_29_boundary"))
+        if (state.Name is not ("engine_28_boundary" or "engine_29_boundary" or "engine_30_boundary"))
             return null;
         if (state.Instances.Count != 1)
             return null;
         var root = state.Instances[0];
         var reqEngine = RequiredEngineOf(root);
-        if (reqEngine != (state.Name == "engine_28_boundary" ? 28 : 29))
+        if (reqEngine != int.Parse(state.Name.AsSpan("engine_".Length, 2)))
             return null;
 
         var id = root.Id;

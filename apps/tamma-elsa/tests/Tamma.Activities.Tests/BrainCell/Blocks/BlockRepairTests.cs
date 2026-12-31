@@ -1,0 +1,162 @@
+using System.Collections.Immutable;
+using FluentAssertions;
+using NUnit.Framework;
+using Tamma.ElsaServer.BrainCell.Blocks;
+using static Tamma.Activities.Tests.BrainCell.Blocks.BlockSends;
+
+namespace Tamma.Activities.Tests.BrainCell.Blocks;
+
+/// <summary>What whoever runs the server can look at and put right with <c>blocks …</c>, and what is refused to them too.</summary>
+[TestFixture]
+public class BlockRepairTests
+{
+    private static readonly BlockKey Key = new(Flow, First);
+    private readonly MemoryBlockTables _tables = new();
+    private string _file = null!, _run = null!;
+    private BlockContents _whole = null!;
+
+    [SetUp]
+    public async Task SetUp()
+    {
+        _tables.State = BlockTablesState.Ready;
+        _tables.Now = new();
+        (await _tables.PublishAsync(Sample)).Should().BeNull();
+        await _tables.RunAsync(_run = NewId(), 2);
+        _whole = _tables.Now;
+        _file = FileOf(BlockRunBridgeTests.Blocks().Json);
+    }
+
+    [TearDown]
+    public void TearDown() => File.Delete(_file);
+
+    private static string FileOf(string text)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"flow-{Guid.NewGuid():N}.json");
+        File.WriteAllText(path, text);
+        return path;
+    }
+
+    private async Task<(int Exit, string Said)> Asked(params string[] asked)
+    {
+        var said = new StringWriter { NewLine = "\n" };
+        return (await BlockRepair.RunAsync(asked, _tables, said, default), said.ToString().TrimEnd());
+    }
+
+    private void Change(Func<BlockRunRow, BlockRunRow> change) => _tables.Now = _tables.Now with { Runs = _tables.Now.Runs.Select(r => (r.Id, change(r.Run))).ToImmutableList() };
+
+    [Test]
+    public async Task The_check_names_what_is_damaged_by_id_and_version_and_says_nothing_of_the_content()
+    {
+        (await Asked("check")).Should().Be((0, "open runs: 1; damaged runs: 0; damaged versions: 0"));
+        Change(r => r with { State = """{"MARKER": 1}""" });
+        (await Asked("check")).Should().Be((1, $"run {_run}\nopen runs: 1; damaged runs: 1; damaged versions: 0"));
+        _tables.Now = _whole with { Marks = _whole.Marks.Clear() };
+        (await Asked("check")).Should().Be((1, $"flow {Flow}@{First}\nopen runs: 1; damaged runs: 0; damaged versions: 1"), "a run knows itself which flow it began on");
+        _tables.Now = _whole with { Flows = _whole.Flows.Clear() };
+        (await Asked("check")).Should().Be((1, $"run {_run}\nflow {Flow}@{First}\nopen runs: 1; damaged runs: 1; damaged versions: 1"));
+    }
+
+    [TestCase(false), TestCase(true)]
+    public async Task A_lost_or_wrong_mark_is_written_from_the_definition_that_lies_there(bool withdrawn)
+    {
+        if (withdrawn) await _tables.WithdrawAsync();
+        var whole = _tables.Now;
+        foreach (var marks in new[] { whole.Marks.Clear(), whole.Marks.SetItem(Key, whole.Marks[Key] with { Hash = new string('0', 64) }), whole.Marks.SetItem(Key, whole.Marks[Key] with { Withdrawn = !withdrawn }) })
+        {
+            _tables.Now = whole with { Marks = marks };
+            (await _tables.StartAsync(NewId())).StatusCode.Should().Be(500);
+            (await Asked("write-mark", Flow, First, _file)).Should().Be((0, "written"));
+            _tables.Now.Marks.Should().Equal(whole.Marks);
+            (await Asked("check")).Exit.Should().Be(0);
+        }
+    }
+
+    [Test]
+    public async Task A_mark_is_not_written_against_the_definition_the_file_or_a_run()
+    {
+        var other = BlockRunBridgeTests.Blocks(spec: f => f["title"] = "Another title");
+        var wrong = FileOf(other.Json);
+        var broken = FileOf("{");
+        try
+        {
+            async Task Refused(BlockContents on, string why, params string[] asked)
+            {
+                _tables.Now = on;
+                (await Asked(asked)).Should().Match<(int Exit, string Said)>(a => a.Exit == 1 && a.Said.EndsWith($"nothing written: {why}"));
+                _tables.Now.Should().BeSameAs(on);
+            }
+            var lost = _whole with { Marks = _whole.Marks.Clear() };
+            await Refused(lost, "other_content", "write-mark", Flow, First, wrong);
+            await Refused(lost with { Flows = lost.Flows.Clear() }, "definition_lost", "write-mark", Flow, First, _file);
+            await Refused(lost with { Flows = lost.Flows.SetItem(Key, other.BlocksJson!) }, "a_run_says_otherwise", "write-mark", Flow, First, wrong);
+            foreach (var file in new[] { broken, Path.Combine(Path.GetTempPath(), NewId()) }) await Refused(lost, "wrong_flow_file", "write-mark", Flow, First, file);
+            await Refused(lost, "wrong_flow_file", "write-mark", Flow, "2.1.0", _file);
+            await Refused(lost, "wrong_flow_file", "write-mark", "other-flow", First, _file);
+        }
+        finally
+        {
+            File.Delete(wrong);
+            File.Delete(broken);
+        }
+    }
+
+    [Test]
+    public async Task The_note_is_written_from_a_record_that_was_put_right()
+    {
+        foreach (var notes in new[] { _whole.Notes.Clear(), _whole.Notes.SetItem(_run, new("me", new string('0', 64))), _whole.Notes.SetItem(_run, new("somebody else", _whole.Notes[_run].Hash)) })
+        {
+            _tables.Now = _whole with { Notes = notes };
+            (await _tables.WhereAsync(_run)).Value.Should().BeNull();
+            (await Asked("write-note", _run)).Should().Be((0, "written"));
+            _tables.Now.Notes.Should().Equal(_whole.Notes);
+            Good(await _tables.ReportAsync(_run, Report(3))).Ended.Should().Be("completed");
+        }
+    }
+
+    [Test]
+    public async Task A_run_that_was_ended_while_it_was_damaged_stays_ended()
+    {
+        _tables.Now = _whole with { Notes = _whole.Notes.Clear() };
+        Good(await _tables.EndAsync(_run)).Ended.Should().Be(BlockFlow.Cancelled);
+        _tables.Now.Ends.Should().ContainSingle();
+        (await Asked("write-note", _run)).Should().Be((0, "written"));
+        _tables.Now.Ends.Should().BeEmpty();
+        Good(await _tables.WhereAsync(_run)).Ended.Should().Be(BlockFlow.Cancelled);
+        (await Asked("check")).Should().Be((0, "open runs: 0; damaged runs: 0; damaged versions: 0"));
+    }
+
+    [Test]
+    public async Task No_note_is_written_for_a_record_that_is_still_damaged()
+    {
+        foreach (var (why, on) in new[]
+        {
+            ("record_lost", _whole with { Runs = [] }),
+            ("record_damaged", _whole with { Runs = [(_run, _whole.Runs[0].Run with { Number = 2 })] }),
+            ("record_damaged", _whole with { Runs = [(_run, _whole.Runs[0].Run with { Taken = "[" })] }),
+            ("record_damaged", _whole with { Flows = _whole.Flows.Clear() }),
+            ("record_damaged", _whole with { Ends = [BlockStored.EndOf(_run, "somebody else")] }),
+        })
+        {
+            _tables.Now = on;
+            (await Asked("write-note", _run)).Should().Be((1, $"nothing written: {why}"));
+            _tables.Now.Should().BeSameAs(on);
+        }
+    }
+
+    [Test]
+    public async Task Whatever_else_is_asked_changes_nothing()
+    {
+        foreach (var asked in new string[][] { [], ["help"], ["check", "more"], ["write-note"], ["write-note", "MARKER"], ["write-note", _run.ToUpperInvariant()], ["write-mark", Flow, First] })
+        {
+            var (exit, said) = await Asked(asked);
+            exit.Should().Be(2);
+            said.Should().StartWith("blocks check").And.NotContain("MARKER");
+        }
+        foreach (var state in new[] { BlockTablesState.Absent, BlockTablesState.Unclear })
+        {
+            _tables.State = state;
+            foreach (var asked in new string[][] { ["check"], ["write-note", _run], ["write-mark", Flow, First, _file] }) (await Asked(asked)).Should().Be((2, $"tables: {state.ToString().ToLowerInvariant()}"));
+        }
+        _tables.Now.Should().BeSameAs(_whole);
+    }
+}

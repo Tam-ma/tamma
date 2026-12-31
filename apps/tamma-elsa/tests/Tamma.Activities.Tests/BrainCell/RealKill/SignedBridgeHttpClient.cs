@@ -76,6 +76,13 @@ internal sealed class SignedBridgeHttpClient : IBridgeClient, IDisposable
     public Task<BridgeHttpResponse<InternalCellDirectiveResponse>> CancelAsync(InternalCellCancelRequest req, CancellationToken ct = default)
         => PostAsync<InternalCellCancelRequest, InternalCellDirectiveResponse>("/internal/brain/v1/workflows/cancel", req.Caller.TenantId, req, ct);
 
+    /// <summary>One message as it stands, to any signed endpoint.</summary>
+    public Task<BridgeHttpResponse<System.Text.Json.Nodes.JsonObject>> SendAsync(string path, string tenantId, System.Text.Json.Nodes.JsonObject message, CancellationToken ct = default)
+        => PostAsync<System.Text.Json.Nodes.JsonObject, System.Text.Json.Nodes.JsonObject>($"/internal/brain/v1/{path}", tenantId, message, ct);
+
+    public async Task<System.Text.Json.Nodes.JsonObject> HealthAsync(CancellationToken ct = default)
+        => System.Text.Json.Nodes.JsonNode.Parse(await _http.GetStringAsync("/internal/brain/v1/health?open_runs=1", ct).ConfigureAwait(false))!.AsObject();
+
     public async Task<HttpStatusCode> HealthStatusAsync(CancellationToken ct = default)
     {
         using var resp = await _http.GetAsync("/internal/brain/v1/health", ct).ConfigureAwait(false);

@@ -81,7 +81,7 @@ public sealed class BrainFlowStoreReader
     public Task KeepAsync(BrainFlowSet set, CancellationToken ct) => LockedAsync(async () =>
     {
         if (await ReadAsync(Key("index"), ct).ConfigureAwait(false) is { } kept && SeqOf(kept) > set.Index.Seq) return false;
-        foreach (var file in set.Files.Concat(set.OtherPool).Concat(set.LeftOut.Select(l => l.File))) // A restart must still know which flows are closed, and why.
+        foreach (var file in set.Files.Concat(set.Blocks).Concat(set.OtherPool).Concat(set.LeftOut.Select(l => l.File))) // A restart must still know which flows are closed, and why.
             if (await ReadAsync(FileKey(file.Sha256), ct).ConfigureAwait(false) != file.Json)
                 await WriteAsync(FileKey(file.Sha256), file.Json, ct).ConfigureAwait(false);
         await WriteAsync(Key("index"), set.Index.Envelope, ct).ConfigureAwait(false);
@@ -112,6 +112,8 @@ public sealed class BrainFlowStoreReader
         var files = new List<BrainFlowFile>();
         var needNewer = new List<BrainFlowIndexEntry>();
         var otherPool = new List<BrainFlowFile>();
+        var blocks = new List<BrainFlowFile>();
+        var lost = new List<LostFlowVersion>();
         var complete = true;
         foreach (var entry in index.Versions)
         {
@@ -132,9 +134,10 @@ public sealed class BrainFlowStoreReader
             if (text is null)
             {
                 complete = false;
+                lost.Add(new(entry.FlowId, entry.Version, IsMissing: true));
                 continue;
             }
-            var (file, problems) = BrainFlowValidator.Read(text, $"{entry.FlowId}/{entry.Version}.json", scope.ServiceProvider);
+            var (file, problems) = BrainFlowValidator.Read(text, $"{entry.FlowId}/{entry.Version}.json", scope.ServiceProvider, published: true);
             if (problems.Count == 0 && file!.RequiresEngine != engine)
                 problems = new[] { new BrainFlowProblem(BrainFlowValidator.EngineMismatch, "the file and the index disagree on requires.engine") };
             if (problems.Count > 0)
@@ -142,10 +145,12 @@ public sealed class BrainFlowStoreReader
                 // The rule only: a problem's detail quotes the definition.
                 _logger.LogWarning("Brain flow {Flow} ({Sha256}) skipped: {Problems}",
                     entry.Key, entry.Sha256, string.Join(", ", problems.Select(p => p.Rule).Distinct()));
+                var isBlocks = file?.BlocksJson is not null || text.Contains($"\"{BrainFlowKeys.Blocks}\"", StringComparison.Ordinal);
+                if (isBlocks || file is null) lost.Add(new(entry.FlowId, entry.Version, IsMissing: false, isBlocks));
                 continue;
             }
             // Keep the exact signed bytes: Parse normalizes line endings, which would change the hash.
-            (file!.RunsIn(_pool) ? files : otherPool).Add(file with { Json = text, Sha256 = entry.Sha256, Calls = entry.Calls });
+            (!file!.RunsIn(_pool) ? otherPool : file.BlocksJson is not null ? blocks : files).Add(file with { Json = text, Sha256 = entry.Sha256, Calls = entry.Calls });
         }
         // First: a flow that starts one without its prompts cannot start either.
         var prompts = await scope.ServiceProvider.GetRequiredService<BrainPrompts>().ResolveAsync(index, files, fetch ? entry => entry.ReadAsync(_store!, _options.Channel, ct) : null, ct).ConfigureAwait(false);
@@ -153,7 +158,7 @@ public sealed class BrainFlowStoreReader
         foreach (var left in refused)
             _logger.LogWarning("Brain flow {Flow} ({Sha256}) skipped: {Problems}", left.File.Key, left.File.Sha256,
                 string.Join(", ", left.Problems.Select(p => BrainFlowSubflows.ShownDetailOf(p) is { } detail ? $"{p.Rule} ({detail})" : p.Rule).Distinct()));
-        return new BrainFlowSet(index, usable, needNewer, complete && prompts.Complete) { Prompts = prompts.Hashes, OtherPool = otherPool, LeftOut = refused };
+        return new BrainFlowSet(index, usable, needNewer, complete && prompts.Complete) { Prompts = prompts.Hashes, OtherPool = otherPool, LeftOut = refused, Blocks = blocks, Lost = lost };
     }
 
     private async Task<string?> KeptFileAsync(BrainFlowIndexEntry entry, CancellationToken ct)

@@ -1304,6 +1304,11 @@ public sealed record InternalCellCatalogRequest
     [JsonPropertyName("capabilities")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? Capabilities { get; init; }
+
+    /// <summary>The app knows the form <c>blocks.v1</c>.</summary>
+    [JsonPropertyName("blocks_v1")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool BlocksV1 { get; init; }
 }
 
 public sealed class WorkflowCatalogResponse
@@ -1317,6 +1322,16 @@ public sealed class WorkflowCatalogResponse
     [JsonPropertyName("start_without_text")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool StartWithoutText { get; init; }
+
+    /// <summary>The flows in the form <c>blocks.v1</c>; only for an app that asked for them. They are never among <see cref="Workflows"/>.</summary>
+    [JsonPropertyName("blocks_v1_workflows")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<Blocks.BlockFlowEntry>? BlockWorkflows { get; init; }
+
+    /// <summary>Every stored version in this form that is withdrawn. For an app that asked it is there whenever <see cref="BlockWorkflows"/> is, also if it is empty; both are missing while nobody can tell.</summary>
+    [JsonPropertyName("withdrawn_versions")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<Blocks.WithdrawnFlowVersion>? WithdrawnVersions { get; init; }
 }
 
 /// <summary>One flow a client may start. Nothing about its stages, briefs, limits or routes, nor why it is off.</summary>
@@ -1362,6 +1377,16 @@ public sealed record InternalCellActiveRequest
     [JsonPropertyName("approval_changes")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? ApprovalChanges { get; init; }
+
+    /// <summary>With <see cref="Computer"/>: the app knows the form <c>blocks.v1</c>. Undefined is a field that isn't there, which null is not.</summary>
+    [JsonPropertyName("blocks_v1")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public JsonElement BlocksV1 { get; init; }
+
+    /// <summary>The id of the app's installation. It only says which of the runs are on this computer.</summary>
+    [JsonPropertyName("computer")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public JsonElement Computer { get; init; }
 }
 
 /// <summary>One unfinished run, with what it is waiting for, so a restarted client can pick it up.</summary>
@@ -1452,6 +1477,15 @@ public sealed class ActiveRunsResponse
 
     /// <summary>A run that fits the request is not in the list: over the bound, or it is just moving. So one that is missing may still be open.</summary>
     [JsonPropertyName("more")] public bool More { get; init; }
+
+    /// <summary>The open runs in the form <c>blocks.v1</c>; only for an app that asked for them.</summary>
+    [JsonPropertyName("blocks_v1_runs")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<Blocks.OpenBlockRun>? BlockRuns { get; init; }
+
+    [JsonPropertyName("blocks_v1_more")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? MoreBlockRuns { get; init; }
 }
 
 /// <summary><c>POST /workflows/open</c>: everything the seat still has open, on whatever computer it was started.</summary>
@@ -3022,6 +3056,9 @@ public static class BrainCellWire
 
     /// <summary><c>tamma_brain_protocol::limits::MAX_BODY_BYTES</c>.</summary>
     public const int MaxBodyBytes = 256 * 1024;
+
+    /// <summary>The most the gateway adds to a <c>start</c> or a <c>report</c> of an app: who asks and what they may. It comes on top of <see cref="MaxBodyBytes"/>.</summary>
+    public const int MaxAddedBytes = 1024;
 
     /// <summary>
     /// Compact, no naming policy (every name is explicit), relaxed escaping off so the

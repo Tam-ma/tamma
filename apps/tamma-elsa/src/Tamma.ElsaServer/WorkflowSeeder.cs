@@ -10,6 +10,7 @@ using Elsa.Workflows.Management.Models;
 using Medallion.Threading;
 using Tamma.Activities.BrainCell;
 using Tamma.ElsaServer.BrainCell;
+using Tamma.ElsaServer.BrainCell.Blocks;
 using Tamma.ElsaServer.BrainFlows;
 using Tamma.ElsaServer.BrainFlows.Store;
 using Elsa.Workflows.Activities;
@@ -131,11 +132,17 @@ public class WorkflowSeeder : BackgroundService
     internal async Task CheckFlowStoreAsync(CancellationToken ct)
     {
         var state = _flowStore!.State;
-        string? failure = null;
+        string? failure = null, flow = null;
         try
         {
             if (await _flowStore.FetchAsync(ct).ConfigureAwait(false) is { } set)
                 await SeedFlowSetAsync(set, state, keep: true, ct).ConfigureAwait(false);
+            // Nothing new there, but the tables may have lost something or be new, or another cell knows more.
+            else if (state.Active is { } active)
+            {
+                await PublishBlocksAsync(active, state, ct).ConfigureAwait(false);
+                await OpenBlocksAsync(active, ct).ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -144,7 +151,10 @@ public class WorkflowSeeder : BackgroundService
         catch (BrainFlowRefusedException ex)
         {
             failure = ex.Reason;
-            _logger.LogWarning("Brain flow store check failed: {Reason} {What}; keeping index {Seq}",
+            // The index names a file that isn't there or is another one. Nobody can start this version until that is put right, so it is seen each time.
+            var isFile = ex.Reason is BrainFlowReasons.MissingDefinition or BrainFlowReasons.WrongHash;
+            if (isFile) flow = ex.What;
+            _logger.Log(isFile ? LogLevel.Error : LogLevel.Warning, "Brain flow store check failed: {Reason} {What}; keeping index {Seq}",
                 ex.Reason, ex.What ?? string.Empty, state.Active?.Index.Seq.ToString() ?? "(none: flows are unavailable)");
         }
         catch (Exception ex)
@@ -154,14 +164,14 @@ public class WorkflowSeeder : BackgroundService
             _logger.LogError("Brain flow store check failed: {Reason} {What}; keeping index {Seq}",
                 failure, ex.GetType().Name, state.Active?.Index.Seq.ToString() ?? "(none: flows are unavailable)");
         }
-        state.Record(_time.GetUtcNow(), failure);
+        state.Record(_time.GetUtcNow(), failure, flow);
     }
 
     /// <summary>Seeds definition files that did not come from the store (the runner, tests) as the set new runs start on.</summary>
     internal async Task SeedLocalFlowsAsync(IReadOnlyList<BrainFlowFile> files, BrainFlowStoreState state, CancellationToken ct = default,
         IReadOnlyDictionary<string, string>? prompts = null)
     {
-        if (BrainFlowSubflows.Check(files, _brainCell?.Pool).Refused.FirstOrDefault() is { } wrong)
+        if (BrainFlowSubflows.Check(files.Where(f => f.BlocksJson is null).ToList(), _brainCell?.Pool).Refused.FirstOrDefault() is { } wrong)
             throw new InvalidOperationException($"{wrong.File.Key} cannot be used with these flows: {wrong.Problems[0].Detail}");
         var set = await WithPromptsAsync(BrainFlowSet.Local(files), prompts ?? new Dictionary<string, string>(), ct).ConfigureAwait(false);
         await SeedFlowSetAsync(set, state, keep: false, ct).ConfigureAwait(false);
@@ -234,11 +244,88 @@ public class WorkflowSeeder : BackgroundService
         }
         // Nothing in the set runs here: the set in use stays. A cell without one takes a set that only
         // needs a newer engine, so a start can say so; it is still not ready.
-        if (usable.Count == 0 && (set.NeedNewerEngine.Count == 0 || state.Active is not null))
+        var blocks = await PublishBlocksAsync(set, state, ct).ConfigureAwait(false);
+        if (usable.Count + blocks == 0 && (set.NeedNewerEngine.Count == 0 || state.Active is not null))
             throw new BrainFlowRefusedException(BrainFlowReasons.NoValidVersion, $"index {set.Index.Seq}");
         if (keep) await _flowStore!.KeepAsync(set, ct).ConfigureAwait(false);
+        await OpenBlocksAsync(set, ct).ConfigureAwait(false);
         state.Activate(set with { Files = usable });
-        _logger.LogInformation("Brain flows: index {Seq} in use, {Count} versions", set.Index.Seq, usable.Count);
+        _logger.LogInformation("Brain flows: index {Seq} in use, {Count} versions", set.Index.Seq, usable.Count + blocks);
+    }
+
+    /// <summary>
+    /// Brings the tables for runs in the form <c>blocks.v1</c> up to a verified set: every version that a run may begin on here, with its
+    /// mark, and what the index says is withdrawn. The signed store says what is published and the tables follow it; what they refuse is
+    /// left as it is, logged and shown in the cell's health, and that flow has no new run until it is put right. Whatever goes wrong here,
+    /// the other flows go on.
+    /// </summary>
+    /// <returns>How many versions a run may begin on.</returns>
+    internal async Task<int> PublishBlocksAsync(BrainFlowSet set, BrainFlowStoreState state, CancellationToken ct)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        if (scope.ServiceProvider.GetService<IBlockTables>() is not { } tables) return 0;
+        var troubles = new SortedSet<string>(StringComparer.Ordinal);
+        var tooMany = new SortedSet<string>(StringComparer.Ordinal);
+        var there = 0;
+        try
+        {
+            await tables.EnsureAsync(ct).ConfigureAwait(false);
+            if (tables.State != BlockTablesState.Ready) return 0;
+            var (shop, alone) = (BlockReads.Flows, BlockReads.FlowsAlone);
+            // One that needs a later piece or is written in another version of the form isn't stored. It stays known, so a start says no and never takes an older one.
+            var fit = set.Blocks.Where(b => BlockDefinition.Read(b.BlocksJson!).Flow is { } flow && flow.Unfit(_brainCell?.BlocksPiece ?? 0) is null).OrderBy(b => b.Version).ToList();
+            var stored = await tables.LookAsync(shop, t => fit.Where(f => BlockServer.Publish(t, f.FlowId, f.Version.ToString(), f.BlocksJson!) is (null, null)).ToHashSet(), ct).ConfigureAwait(false);
+            foreach (var file in fit)
+            {
+                var refused = stored.Contains(file) ? null
+                    : await tables.WorkAsync(alone, t => BlockServer.Publish(t, file.FlowId, file.Version.ToString(), file.BlocksJson!), ct).ConfigureAwait(false);
+                if (refused is null) there++;
+                else (refused == BrainFlowReasons.TooManyVersions ? tooMany : troubles).Add(file.Key);
+            }
+            var off = await tables.LookAsync(shop, t => set.Index.Withdrawn.Where(w => BlockServer.Withdraw(t, w.FlowId, w.Version.ToString()).Change is not null).ToList(), ct).ConfigureAwait(false);
+            foreach (var (flow, version) in off)
+                await tables.WorkAsync(alone, t => BlockServer.Withdraw(t, flow, version.ToString()), ct).ConfigureAwait(false);
+            troubles.UnionWith(await tables.LookAsync(shop, t => BlockServer.Damaged(t).Versions.Select(k => $"{k.Flow}@{k.Version}").ToList(), ct).ConfigureAwait(false));
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _logger.LogError("Brain flows in blocks could not be brought up to index {Seq}: {Kind}", set.Index.Seq, ex.GetType().Name);
+        }
+        state.UnclearBlocks = troubles.Union(tooMany).Order(StringComparer.Ordinal).ToList();
+        if (tooMany.Count > 0)
+            _logger.LogError("Brain flows in blocks that are not published: {Flows}. At most {Most} versions of flows in this form may be stored, all flows together, and so many are there already",
+                string.Join(", ", tooMany), BlockServer.MostVersions);
+        if (troubles.Count > 0) _logger.LogError("Brain flows in blocks that no new run can take, because what is kept of them contradicts itself or the store: {Flows}", string.Join(", ", troubles));
+        return there;
+    }
+
+    /// <summary>
+    /// Tells the shared tables which flows a start takes from now on and which not. If that can't be written, no new run begins until the next
+    /// look has written it; the other flows go on.
+    /// </summary>
+    internal async Task OpenBlocksAsync(BrainFlowSet set, CancellationToken ct)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        if (scope.ServiceProvider.GetService<IBlockTables>() is not { State: BlockTablesState.Ready } tables) return;
+        // A flow that also has a version for a newer engine may be startable there.
+        (string, bool?) Says(string id) => ElsaBrainCellBridgeService.PublishedIn(set, id, _brainCell?.BlocksPiece ?? 0) switch
+        {
+            { Version: not null } => (id, true),
+            { Refused: BlockRefusals.NoBlockVersion } when set.NeedNewerEngine.All(e => e.FlowId != id) => (id, false),
+            _ => (id, null),
+        };
+        BlockChange? Change(BlockStore t) => BlockServer.Open(t, set.Index.Seq, set.Blocks.Select(b => b.FlowId).Union(t.Openings.Keys, StringComparer.Ordinal).Select(Says).ToList());
+        try
+        {
+            if (await tables.LookAsync(BlockReads.Flows, Change, ct).ConfigureAwait(false) is null) return;
+            var change = await tables.WorkAsync(BlockReads.FlowsAlone, t => Change(t) is var c ? (c, c) : default, ct).ConfigureAwait(false);
+            foreach (var (flow, open, _, now) in change?.Openings ?? [])
+                if (now) _logger.LogInformation("Brain flow {Flow} in blocks is {State} since index {Seq}", flow, open ? "startable" : "not startable", set.Index.Seq);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _logger.LogError("Brain flows in blocks: which can be started could not be written for index {Seq}: {Kind}", set.Index.Seq, ex.GetType().Name);
+        }
     }
 
     /// <summary>Elsa's publisher refused a definition. The message can quote it.</summary>
@@ -319,6 +406,8 @@ public class WorkflowSeeder : BackgroundService
     {
         if (_claimFence is not null)
             await _claimFence.EnsureSchemaAsync(ct).ConfigureAwait(false);
+        using (var scope = _scopeFactory.CreateScope())
+            if (scope.ServiceProvider.GetService<IBlockTables>() is { } tables) await tables.EnsureAsync(ct).ConfigureAwait(false);
 
         if (_flowStore is not null)
             await SeedFirstFlowSetAsync(ct).ConfigureAwait(false);

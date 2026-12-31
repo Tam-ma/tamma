@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Tamma.ElsaServer.BrainCell;
+using Tamma.ElsaServer.BrainCell.Blocks;
 using Tamma.ElsaServer.BrainFlows;
 using Tamma.ElsaServer.BrainFlows.Store;
 
@@ -35,7 +36,7 @@ public sealed class BrainCellAuthFilter : IEndpointFilter
         var http = context.HttpContext;
         var request = http.Request;
 
-        var body = await ReadCappedAsync(request, BrainCellWire.MaxBodyBytes, http.RequestAborted).ConfigureAwait(false);
+        var body = await ReadCappedAsync(request, http.GetEndpoint()?.Metadata.GetMetadata<BrainCellBodySize>()?.Most ?? BrainCellWire.MaxBodyBytes, http.RequestAborted).ConfigureAwait(false);
         if (body is null)
         {
             _logger.LogWarning("Brain cell request refused: payload_too_large");
@@ -84,6 +85,9 @@ public sealed class BrainCellAuthFilter : IEndpointFilter
     }
 }
 
+/// <summary>How many bytes a message to this endpoint may have, if not <see cref="BrainCellWire.MaxBodyBytes"/>.</summary>
+internal sealed record BrainCellBodySize(int Most);
+
 /// <summary>
 /// Wave 15A — the tamma-brain cell surface of <c>Tamma.ElsaServer</c>
 /// (<c>/internal/brain/v1/*</c>). Mapped only when <see cref="BrainCellOptions.Enabled"/>, so a
@@ -130,8 +134,12 @@ public static class BrainCellEndpoints
         // What this cell runs (cell, engine and protocol versions, flow versions, the flow store's last check); no secrets.
         group.MapGet("/manifest", (BrainFlowStoreState flows) => Results.Ok(BrainReleaseManifest.For(options, flows)));
 
-        // Readiness probe for the cell orchestrator; carries no secrets.
-        group.MapGet("/health", Health);
+        // Readiness probe for the cell orchestrator; carries no secrets. It is asked again and again, so it counts the open runs in blocks
+        // only for whoever says so: every record is looked at for that.
+        var count = new BlockOpenCount();
+        group.MapGet("/health", async (HttpContext http, BrainFlowStoreState flows, Tamma.ElsaServer.WorkflowSeedReadiness seeding,
+            Tamma.ElsaServer.Scheduling.RecurringTaskFailures recurring, CancellationToken ct)
+            => Health(options, flows, seeding, recurring, await BlocksIn(options, flows, http.RequestServices.GetService<IBlockTables>(), http.Request.Query["open_runs"] == "1" ? count : null, ct)));
 
         var signed = group.MapGroup(string.Empty).AddEndpointFilter<BrainCellAuthFilter>();
         signed.MapPost("/workflows/start", Start);
@@ -144,6 +152,12 @@ public static class BrainCellEndpoints
         signed.MapPost("/workflows/cancel", Cancel);
         signed.MapPost("/workflows/continue", Continue);
         signed.MapPost("/workflows/intervene", Intervene);
+        // An app may fill a message of its own up to the limit, and the gateway passes it on with what it adds.
+        var withWhatIsAdded = new BrainCellBodySize(BrainCellWire.MaxBodyBytes + BrainCellWire.MaxAddedBytes);
+        signed.MapPost("/runs/start", StartRun).WithMetadata(withWhatIsAdded);
+        signed.MapPost("/runs/report", ReportRun).WithMetadata(withWhatIsAdded);
+        signed.MapPost("/runs/where", WhereRun);
+        signed.MapPost("/runs/end", EndRun);
         signed.MapPost("/triggers/fire", FireTrigger);
         signed.MapPost("/triggers/pending", PendingTriggers);
         signed.MapPost("/seats/erase", EraseSeat);
@@ -158,7 +172,7 @@ public static class BrainCellEndpoints
     /// it is retried for as long as that lasts and does not make the cell unready.
     /// </summary>
     public static IResult Health(BrainCellOptions options, BrainFlowStoreState flows, Tamma.ElsaServer.WorkflowSeedReadiness seeding,
-        Tamma.ElsaServer.Scheduling.RecurringTaskFailures recurring)
+        Tamma.ElsaServer.Scheduling.RecurringTaskFailures recurring, IReadOnlyDictionary<string, object?>? blocks = null)
     {
         var reason = seeding.IsReady ? flows.Unavailable : seeding.HasFailed ? (seeding.FailureReason ?? "seeding_failed") : "seeding";
         var body = new Dictionary<string, object?>
@@ -170,10 +184,26 @@ public static class BrainCellEndpoints
             ["protocol_version"] = BrainCellWire.ProtocolVersion,
             ["flows"] = BrainReleaseManifest.StoreOf(flows),
         };
+        if (blocks is not null) body["blocks"] = blocks;
         if (reason is not null) body["reason"] = reason;
         if (recurring.Now is { Count: > 0 } failing)
             body["recurring_tasks_failing"] = failing.Select(f => new { task = f.Task, failures = f.Failures, since = f.Since }).ToList();
         return Results.Json(body, statusCode: reason is null ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable);
+    }
+
+    /// <summary>
+    /// What stands in the tables for runs in the form <c>blocks.v1</c>: whoever moves or deploys a cell has to count these open runs too, and
+    /// asks for it. Without the question there is no <c>open_runs</c>; it is null when nobody can tell. Neither is zero.
+    /// </summary>
+    /// <param name="count">Null: nobody asked for the count.</param>
+    internal static async Task<IReadOnlyDictionary<string, object?>?> BlocksIn(BrainCellOptions options, BrainFlowStoreState flows, IBlockTables? tables, BlockOpenCount? count, CancellationToken ct)
+    {
+        if (tables is null) return null;
+        var state = tables.State;
+        var blocks = new Dictionary<string, object?> { ["piece"] = options.BlocksPiece, ["tables"] = state.ToString().ToLowerInvariant() };
+        if (count is not null) blocks["open_runs"] = state switch { BlockTablesState.Absent => 0, BlockTablesState.Ready => await count.AskAsync(tables, ct).ConfigureAwait(false), _ => null };
+        blocks["unclear_flows"] = flows.UnclearBlocks;
+        return blocks;
     }
 
     public static Task<IResult> Start(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
@@ -215,6 +245,36 @@ public static class BrainCellEndpoints
     public static Task<IResult> Intervene(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellInterveneRequest, InternalCellDirectiveResponse>(
             http, options, r => r.Caller, r => bridge.InterveneAsync(r, ct));
+
+    public static Task<IResult> StartRun(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
+        => HandleRun<BlockStartRequest>(http, options, r => bridge.StartRunAsync(r, ct), ct);
+
+    public static Task<IResult> ReportRun(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
+        => HandleRun<BlockReportRequest>(http, options, r => bridge.ReportAsync(r, ct), ct);
+
+    public static Task<IResult> WhereRun(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
+        => HandleRun<BlockRunRequest>(http, options, r => bridge.WhereAsync(r, ct), ct);
+
+    public static Task<IResult> EndRun(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
+        => HandleRun<BlockRunRequest>(http, options, r => bridge.EndAsync(r, ct), ct);
+
+    /// <summary>
+    /// A plain 500 says that what is kept of a run can't be read. So whatever breaks off here on the way is never one: nobody knows then
+    /// whether the message counted, and the app sends it again.
+    /// </summary>
+    private static async Task<IResult> HandleRun<TRequest>(HttpContext http, BrainCellOptions options, Func<TRequest, Task<BrainCellResult<BlockRunResponse>>> run, CancellationToken ct)
+        where TRequest : BlockMessage
+    {
+        try
+        {
+            return await Handle(http, options, r => r.Caller, run).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(BrainCellEndpoints)).LogError("Brain cell gave no answer to a message about a run in blocks: {Kind}", ex.GetType().Name);
+            return Results.Json(new { error = BlockRefusals.Unavailable }, statusCode: BlockRefusals.StatusOf(BlockRefusals.Unavailable));
+        }
+    }
 
     public static Task<IResult> FireTrigger(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellFireTriggerRequest, InternalCellTriggerDecision>(
@@ -322,6 +382,8 @@ public static class BrainCellEndpoints
                 }, statusCode: result.StatusCode)
                 : result.Reason is { } reason
                     ? Results.Json(new { error = result.Error, reason }, statusCode: result.StatusCode)
-                    : Results.Json(new { error = result.Error }, statusCode: result.StatusCode);
+                    : result.Error is { } code
+                        ? Results.Json(new { error = code }, statusCode: result.StatusCode)
+                        : Results.Json(new { }, statusCode: result.StatusCode);
     }
 }
