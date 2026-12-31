@@ -362,11 +362,11 @@ public class BrainCellSubFlowBridgeTests
                     "wait": {"ask": {"choices": {"on": {"end": "done"}, "stop": {"end": "stopped_by_person"}, "no": {"end": "no"}}}} }
         """)), EndingsContract);
 
-    private static BrainFlowFile ParentOfEndings(string stopped, string escalated = """{"ask": {"answers": "orchestrator"}}""") => SampleSubFlows.File("plan",
+    private static BrainFlowFile ParentOfEndings(string stopped, string no = "\"halt\"") => SampleSubFlows.File("plan",
         Flow(""" "outcomes": {"needs_person": "escalate", "over": "complete"} """,
             S("first"), Sub("run", "sample-child", $$"""
                 "routes": { "done": {"goto": "after"}, "not_available": {"ask": {"choices": {"on": {"goto": "after"} } } }, "stopped_by_person": {{stopped}},
-                            "no": "halt", "completed": "next", "escalated": {{escalated}}, "halted": "halt" }
+                            "no": {{no}}, "completed": "next", "escalated": {"ask": {"answers": "orchestrator"} }, "halted": "halt" }
                 """), S("after")));
 
     private static readonly string?[] Joins = { null, "step.failed", "sub_flow.a_new_word", "sent as failed" };
@@ -404,8 +404,22 @@ public class BrainCellSubFlowBridgeTests
 
     /// <summary>The same for any other choice of theirs that ends the run.</summary>
     [Test]
-    public async Task A_persons_no_in_a_child_ends_the_run_whatever_the_receipt_says([ValueSource(nameof(Joins))] string? how)
-        => (await EndedAsync(ParentOfEndings("\"halt\""), "no", byPerson: true, how)).Decision.Should().BeOfType<InternalCellDecision.Halt>();
+    public async Task A_persons_no_in_a_child_ends_the_run_whatever_the_receipt_says(
+        [ValueSource(nameof(Joins))] string? how, [Values("\"halt\"", "\"escalate\"", """{"end": "needs_person"}""")] string route)
+    {
+        var r = await EndedAsync(ParentOfEndings("\"halt\"", no: route), "no", byPerson: true, how);
+        if (route.Contains("halt")) r.Decision.Should().BeOfType<InternalCellDecision.Halt>();
+        else r.Decision.Should().BeOfType<InternalCellDecision.Escalate>();
+    }
+
+    /// <summary>A choice of theirs that would complete the run or go on is a good result: it needs the receipt, and without it they are asked.</summary>
+    [TestCase("""{"end": "over"}""")]
+    [TestCase("""{"goto": "after"}""")]
+    public async Task A_persons_choice_that_goes_on_is_asked_again_when_the_receipt_does_not_count(string route)
+    {
+        var r = await EndedAsync(ParentOfEndings("\"halt\"", no: route), "no", byPerson: true, "step.failed");
+        r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.Options.Should().NotContain(o => o.Orchestrator == true);
+    }
 
     [Test]
     public async Task A_result_that_is_a_question_is_asked_whatever_the_receipt_says([ValueSource(nameof(Joins))] string? how)
