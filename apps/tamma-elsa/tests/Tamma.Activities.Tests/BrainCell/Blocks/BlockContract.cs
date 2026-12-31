@@ -13,12 +13,16 @@ namespace Tamma.Activities.Tests.BrainCell.Blocks;
 /// </summary>
 internal static class BlockContract
 {
-    private static string Folder([CallerFilePath] string file = "") => Path.Combine(Path.GetDirectoryName(file)!, "contract");
+    /// <summary>Beside the tests as they are built, so they also run where nobody has checked out the repository.</summary>
+    private static string Folder() => Path.Combine(AppContext.BaseDirectory, "BrainCell", "Blocks", "contract");
+
+    /// <summary>Only for a test that looks into the source, so only where the repository is checked out.</summary>
     public static string Repository
     {
         get
         {
-            var root = Folder();
+            static string Here([CallerFilePath] string file = "") => Path.GetDirectoryName(file)!;
+            var root = Here();
             while (!Directory.Exists(Path.Combine(root, ".github"))) root = Path.GetDirectoryName(root)!;
             return root;
         }
