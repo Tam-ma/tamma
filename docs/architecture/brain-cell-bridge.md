@@ -801,7 +801,8 @@ outcome to them. Otherwise the outcome is the person's, and the coding run still
   vouched for. `stopped_by_person` and `not_available` do the same as in the table, from the cell's own record. If a person had answered in the child,
   `refusal_disputed` is asked, and only the person answers.
 - A client that goes on without the support for these flows ends an open one, and the refusal stands. When the flow had already ended with the person's
-  `stopped_by_person`, the run stops as in the table. Every other result counts for nothing there.
+  `stopped_by_person`, the run stops as in the table. Every other result counts for nothing there. An answer the cell had already accepted in the
+  flow, or in one below it, is carried out before that is decided.
 - A child that fails, runs out of time, is cancelled or ends with another result leaves the refusal standing: a normal retry of the stage. None of this costs another attempt. The coding run's own deadline still ends it with `wait_expired`.
 - Each flow starts at most once per stage, code and subject. After that the outcome is the person's.
 - The flows are in `requires.flows` of the coding version and are pinned at its start, so a missing or switched-off one refuses the start, like any other required flow.

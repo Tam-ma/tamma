@@ -97,17 +97,13 @@ public static partial class CatalogFlowPolicy
             Status = taken ? ReceiptStatus.Succeeded : ReceiptStatus.Failed,
             Result = ended.NotTaken ? OutcomeEscalated : ended.Result,
             Outcome = ended.NotTaken ? ended.Result : null,
-            ReasonCode = child.Refusal ?? (child.Stopped ? ReasonCancelled : PersonIn(ended)),
+            ReasonCode = child.Refusal ?? (child.Stopped ? ReasonCancelled : ended.NotTaken ? PersonIn(ended) : null),
             Targets = ended.Usable ? receipt.Targets : null,
         });
     }
 
-    /// <summary>What a person did in children whose results nobody took; null for nothing. They ended it when their choice ended every one.</summary>
-    private static string? PersonIn(params ChildEnding[] children)
-    {
-        var lost = children.Where(c => c.NotTaken).ToList();
-        return !lost.Any(c => c.PersonAnswered) ? null : lost.All(c => c.EndedByPerson) ? ReasonEndedByPerson : ReasonAnsweredByPerson;
-    }
+    /// <summary>What a person did in a child; null for nothing.</summary>
+    private static string? PersonIn(ChildEnding child) => child.EndedByPerson ? ReasonEndedByPerson : child.PersonAnswered ? ReasonAnsweredByPerson : null;
 
     /// <summary>The child ended. It may have changed something already, so the stage never runs again by itself.</summary>
     private static CatalogFlowState ApplyChildResult(CatalogFlowState state, CatalogStageSpec stage, string outcome, StepReceipt? receipt)
@@ -119,12 +115,13 @@ public static partial class CatalogFlowPolicy
     /// <summary>
     /// Where the outcome of a completed child leads although the join does not count, when that still holds: this stage asks somebody, or a
     /// person's choice ended the child and stops this run too. Else null: the run would go on with a result nobody took. The way is
-    /// really taken to see that, so a loop without a round left counts as what comes of it now.
+    /// really taken to see that, so a loop without a round left counts as what comes of it now. What the run keeps for a later <c>when</c> is
+    /// <c>escalated</c>: an answer to the question does not make the result one that somebody took.
     /// </summary>
     private static CatalogFlowState? HeldWithoutJoin(CatalogFlowState state, CatalogStageSpec stage, string ended, bool endedByPerson)
     {
         if (CatalogRouteKeys.IsReserved(ended) || stage.Routes?.ContainsKey(ended) != true) return null;
-        var next = Take(WithResultOf(state, stage, ended), stage, ended);
+        var next = Take(WithResultOf(state, stage, OutcomeEscalated), stage, ended);
         // A question or an end of a later stage is not what this result leads to.
         var asks = next.PendingAsk is not null && next.StageIndex == state.StageIndex;
         var stops = next.FailedStageId == stage.StageId

@@ -805,6 +805,94 @@ public class DesktopCodingDisputeBridgeTests
         at.StepJson.Should().NotContain("(available)");
     }
 
+    /// <summary>
+    /// The person's answer in the flow was accepted between the moment the support was taken off and the end of the flow, and the cell was cut
+    /// off before it carried the answer out. A stop is a stop. Any other answer only leads to the flow's next question, which ends as always.
+    /// </summary>
+    [Test]
+    public async Task An_answer_accepted_in_the_flow_while_the_support_is_taken_off_is_carried_out_first([Values] bool stop, [Values] bool child, [Values] bool disputes)
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync(child ? (await ChildAtGreenAsync(WithFlows)).Child : await GreenAsync());
+        var asked = await NextAsync(At(Spawned(r)), "look", Look(stop ? "ask" : "ask_twice"));
+        using (var scope = _provider.CreateScope())
+        {
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            bridge.AfterSupportTakenOffForTesting = () =>
+            {
+                Task other;
+                // Another request: it has none of this one's locks.
+                using (ExecutionContext.SuppressFlow()) other = Task.Run(() => AcceptOnlyAsync(asked, stop ? "yes" : "on"));
+                other.GetAwaiter().GetResult();
+            };
+            await bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
+                StepSeq = 1, StageId = FlowStage, Receipt = Look("available"), Capabilities = disputes ? Capable : Older,
+            }, default);
+        }
+        var flow = await StoredAsync(asked.ElsaInstanceId);
+        (flow.Status, flow.SubStatus).Should().Be((WorkflowStatus.Finished, stop ? WorkflowSubStatus.Finished : WorkflowSubStatus.Cancelled));
+        _fence.HasStoredInput(asked.ElsaInstanceId).Should().BeFalse();
+        if (stop) await ShouldBeStoppedAsync(r, child);
+        else (await StoredDirectiveAsync(r)).Should().Match<DesktopStepDirective>(d => d.Kind == DesktopDirectiveKinds.Execute && d.StageId == P.Green);
+    }
+
+    /// <summary>The person cancels everything, so an answer that was still to be carried out in the flow changes nothing: it ends as cancelled.</summary>
+    [Test]
+    public async Task A_person_who_cancels_ends_a_flow_with_an_accepted_answer_as_cancelled()
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync(await GreenAsync());
+        var asked = await NextAsync(At(Spawned(r)), "look", Look("ask"));
+        await AcceptOnlyAsync(asked, "yes");
+        Value(await Bridge(b => b.CancelAsync(new InternalCellCancelRequest { RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId }, default)));
+        (await StoredAsync(asked.ElsaInstanceId)).SubStatus.Should().Be(WorkflowSubStatus.Cancelled);
+        (await StoredAsync(r.ElsaInstanceId)).SubStatus.Should().Be(WorkflowSubStatus.Cancelled);
+    }
+
+    /// <summary>The cell takes the person's answer and is cut off before it carries it out.</summary>
+    private async Task AcceptOnlyAsync(InternalCellDirectiveResponse asked, string choice)
+    {
+        using var scope = _provider.CreateScope();
+        var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+        bridge.AfterBookmarkClaimForTesting = () => throw new InvalidOperationException("cut off");
+        await FluentActions.Awaiting(() => bridge.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = asked.ElsaInstanceId, BookmarkToken = asked.BookmarkToken,
+            WaitId = Wait(asked).WaitId, Choice = choice, AnsweredBy = AnsweredBy.User, Capabilities = WithFlows,
+        }, default)).Should().ThrowAsync<InvalidOperationException>();
+        _fence.HasStoredInput(asked.ElsaInstanceId).Should().BeTrue();
+    }
+
+    private async Task<DesktopStepDirective> StoredDirectiveAsync(InternalCellDirectiveResponse r)
+        => DesktopStepMailbox.Read((await StoredAsync(r.ElsaInstanceId)).Properties[DesktopStepMailbox.DirectiveProperty])!;
+
+    /// <summary>The store says that another run is below this one's flow, and that run's own record does not. Neither it nor what it started is touched.</summary>
+    [Test]
+    public async Task A_run_that_does_not_name_this_parent_is_left_alone_with_all_below_it([Values] bool cancel)
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync(await GreenAsync(Start(P.WorkflowId, WithFlows, runId: "run")));
+        var other = await ToolMissingAsync(await GreenAsync(Start(P.WorkflowId, WithFlows, runId: "other")));
+        using (var scope = _provider.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var saved = (await store.FindAsync(new WorkflowInstanceFilter { Id = other.ElsaInstanceId }))!;
+            saved.ParentWorkflowInstanceId = saved.WorkflowState.ParentWorkflowInstanceId = Spawned(r).ElsaInstanceId;
+            await store.SaveAsync(saved);
+        }
+        var before = (await StoredAsync(other.ElsaInstanceId)).Properties[ElsaBrainCellBridgeService.PropRefusalFlows].ToString();
+
+        if (cancel) Value(await Bridge(b => b.CancelAsync(new InternalCellCancelRequest { RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId }, default)));
+        else await SendAsync(r, FlowStage, Look("available"), Older);
+
+        (await StoredAsync(Spawned(r).ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Finished);
+        var left = await StoredAsync(other.ElsaInstanceId);
+        (left.Status, left.Properties[ElsaBrainCellBridgeService.PropRefusalFlows].ToString()).Should().Be((WorkflowStatus.Running, before));
+        (await StoredAsync(Spawned(other).ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Running);
+    }
+
     /// <summary>A flow that names a good result as an escalation did not complete, so nothing is made of it. The person who chose it is asked.</summary>
     [Test]
     public async Task A_good_result_of_a_flow_that_escalated_is_not_used([Values(null, "step.failed", SentFailed)] string? how)

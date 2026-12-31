@@ -12,7 +12,8 @@ namespace Tamma.Activities.Tests.BrainCell;
 /// What has to come of a field is written down here by hand:
 /// <list type="bullet">
 ///   <item>a question somebody has to answer, and a stop or a no of the person, never disappear;</item>
-///   <item>a completed child whose receipt does not count never moves the run on or ends it well.</item>
+///   <item>a completed child whose receipt does not count never moves the run on or ends it well;</item>
+///   <item>after the answer to a question that held without the receipt, no later condition sees a good result.</item>
 /// </list>
 /// Fields that do not exist: a child cancelled from outside, one that ran out of time and one that broke have no named outcome, and no choice of
 /// the person ended them. A child that escalated or halted has nothing the client has to take, so its receipt changes nothing.
@@ -62,9 +63,11 @@ public class ChildEndingTableTests
 
     private const string Top = """ "outcomes": {"over": "complete", "bad": "escalate"}, "loops": {"open": {"max": 1}, "used": {"max": 1}, "spent": {"max": 1} } """;
 
-    private static string[] After => new[]
+    /// <param name="good">What a completed child can have ended with. Of the two stages with a condition, one runs for that and the other for <c>escalated</c>.</param>
+    private static string[] After(string good = "\"completed\"") => new[]
     {
-        S("own", """ "routes": {"failed": {"goto": "undo"} } """), S("fallback"), S("fix"), S("undo", """ "only_on_fail": true """),
+        S("own", """ "routes": {"failed": {"goto": "undo"} } """),
+        S("if_good", $$""" "when": [{"stage": "work", "in": [{{good}}]}] """), S("if_lost", """ "when": [{"stage": "work", "in": ["escalated"]}] """), S("fallback"), S("fix"), S("undo", """ "only_on_fail": true """),
     };
 
     /// <summary>The checker wants a way to every stage. The one to <c>own</c> is never taken here.</summary>
@@ -72,7 +75,7 @@ public class ChildEndingTableTests
 
     private static CatalogFlowState At(string route, string fallback, string? failed)
     {
-        var s = CatalogFlowPolicy.Initial("sample", Flow(Top, After.Prepend(SampleSubFlows.Sub("work", "sample-child", $$"""
+        var s = CatalogFlowPolicy.Initial("sample", Flow(Top, After("\"named\", \"stopped_by_person\", \"completed\"").Prepend(SampleSubFlows.Sub("work", "sample-child", $$"""
             "routes": {"named": {{route}}, "stopped_by_person": {{route}}, "completed": {{route}}, "escalated": {{fallback}}, "halted": "halt"{{Rest(failed)}} }
             """)).ToArray()));
         return Stored(s with { LoopCounts = new() { ["used"] = 1, ["spent"] = 1 } });
@@ -102,6 +105,20 @@ public class ChildEndingTableTests
         _ => s.IsTerminal ? s.TerminalKind != DesktopDirectiveKinds.Complete : s is { CurrentStageId: "undo", FailedStageId: "work" },
     };
 
+    private static CatalogFlowState Passed(CatalogFlowState s)
+        => Stored(CatalogFlowPolicy.Advance(s, "Succeeded", CatalogFlowPolicy.ReceiptJsonFor(new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer })));
+
+    /// <summary>After the answer, whoever gave it, only the stage for what the run really has runs. The Orchestrator's answer counts only where it may give one.</summary>
+    private static bool LaterConditionsSee(CatalogFlowState asked, bool good)
+        => new[] { DesktopLoopSettle.ByPerson, DesktopLoopSettle.ByOrchestrator }.All(by =>
+        {
+            var s = Stored(CatalogFlowPolicy.ApplyHumanResponse(asked, false, "own_choice", by));
+            if (by == DesktopLoopSettle.ByOrchestrator && !asked.PendingAsk!.Orchestrator) return AsksWith(s, "own_choice");
+            if (s is not { CurrentStageId: "own", PendingAsk: null }) return false;
+            s = Passed(s);
+            return s.CurrentStageId == (good ? "if_good" : "if_lost") && Passed(s).CurrentStageId == "fallback";
+        });
+
     private static string Where(CatalogFlowState s)
         => s.IsTerminal ? $"ended {s.TerminalKind} {s.ReasonCode}" : $"at {s.CurrentStageId}, asks {string.Join(",", s.PendingAsk?.Choices?.Keys.ToArray() ?? Array.Empty<string>())}";
 
@@ -124,7 +141,8 @@ public class ChildEndingTableTests
                     ? AsksWith(s, "fallback_choice") && s.PendingAsk!.Orchestrator == (person == Person.None)
                     : fallback.Contains("halt") ? s.IsTerminal && s.TerminalKind == DesktopDirectiveKinds.Halt
                     : !s.IsTerminal && s.CurrentStageId == "fallback";
-            if (!right) wrong.Add($"{person}, {how}, else {fallback}: {Where(s)}");
+            if (right && way == Way.Asks) right = LaterConditionsSee(s, good: how == Reported.Counts);
+            if (!right) wrong.Add($"{person}, {how}, else {fallback}: {Where(s)}, result {s.Results?.GetValueOrDefault("work")}");
         }
         wrong.Should().BeEmpty();
     }
@@ -182,7 +200,7 @@ public class ChildEndingTableTests
         foreach (var counts in new[] { true, false })
         foreach (var fallback in Fallbacks)
         {
-            var s = CatalogFlowPolicy.Initial("sample", Flow(Top, After.Prepend(SampleSubFlows.Sub("work", "sample-child", $$"""
+            var s = CatalogFlowPolicy.Initial("sample", Flow(Top, After().Prepend(SampleSubFlows.Sub("work", "sample-child", $$"""
                 "for_each": {"from_stage": "list", "max": 2, "mode": "parallel"}, "routes": {"completed": {{json}}, "escalated": {{fallback}}, "halted": "halt"{{Rest(failed)}} }
                 """)).Prepend(S("list")).ToArray()));
             s = CatalogFlowPolicy.Advance(s, "Succeeded", CatalogFlowPolicy.ReceiptJsonFor(new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer, Targets = 2 }));
@@ -203,34 +221,89 @@ public class ChildEndingTableTests
                 : fallback.Contains("fallback_choice") ? AsksWith(s, "fallback_choice") && s.PendingAsk!.Orchestrator == (person == Person.None)
                     : fallback.Contains("halt") ? s.IsTerminal && s.TerminalKind == DesktopDirectiveKinds.Halt
                     : !s.IsTerminal && s.CurrentStageId == "fallback";
-            if (!right) wrong.Add($"{person}, counts {counts}, else {fallback}: {Where(s)}");
+            if (right && way == Way.Asks) right = LaterConditionsSee(s, good: counts);
+            if (!right) wrong.Add($"{person}, counts {counts}, else {fallback}: {Where(s)}, result {s.Results?.GetValueOrDefault("work")}");
         }
         wrong.Should().BeEmpty();
     }
 
     /// <summary>The other part has not started yet, or its flow was not ended by the person's choice: the stage as a whole did not complete, or was not stopped by the person.</summary>
-    [TestCase(false, "\"halt\"")]
-    [TestCase(false, Ask)]
-    [TestCase(true, "\"halt\"")]
-    public void A_round_that_is_not_the_whole_stage_does_not_hold(bool last, string route)
+    [TestCase(null, "\"halt\"")]
+    [TestCase(null, Ask)]
+    [TestCase(Person.None, "\"halt\"")]
+    [TestCase(Person.Answered, "\"halt\"")]
+    public void A_round_that_is_not_the_whole_stage_does_not_hold(Person? first, string route)
     {
-        var s = CatalogFlowPolicy.Initial("sample", Flow(Top, After.Prepend(SampleSubFlows.Sub("work", "sample-child", $$"""
-            "for_each": {"from_stage": "list", "max": 2, "mode": "sequential"}, "routes": {"completed": {{route}}, "escalated": {"goto": "fallback"}, "halted": "halt"{{Rest(null)}} }
-            """)).Prepend(S("list")).ToArray()));
-        s = Stored(CatalogFlowPolicy.Advance(s, "Succeeded", CatalogFlowPolicy.ReceiptJsonFor(new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer, Targets = 2 })));
-        if (last) s = Part(s, 0, Person.None, counts: true);
-        s = Part(s, last ? 1 : 0, Person.EndedIt, counts: false);
+        var s = OneAfterTheOther(route);
+        if (first is { } who) s = Part(s, 0, who, counts: true);
+        s = Part(s, first is null ? 0 : 1, Person.EndedIt, counts: false);
         (s.IsTerminal, s.PendingAsk, s.CurrentStageId).Should().Be((false, null, "fallback"));
+    }
 
-        static CatalogFlowState Part(CatalogFlowState s, int target, Person person, bool counts)
+    /// <summary>The person's own choice ended every part, each in its round. A run that was saved before this was kept goes on as it did.</summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public void A_stop_in_every_part_one_after_the_other_holds(bool saved)
+    {
+        var s = Part(OneAfterTheOther("\"halt\""), 0, Person.EndedIt, counts: true);
+        if (saved)
         {
-            s.CurrentStageId.Should().Be("work");
-            var result = new[] { new DesktopChildResult("a", "completed", EndedByPerson: person == Person.EndedIt, AnsweredByPerson: person != Person.None) };
-            var receipt = CatalogFlowPolicy.ChildrenReceiptJson(
-                new StepReceipt { Status = counts ? ReceiptStatus.Succeeded : ReceiptStatus.Failed, Items = new() { new StepReceiptItem { Id = $"target-{target}", Status = "succeeded" } } },
-                new[] { new DesktopChildRequest("sample-child", "developer", "{}", Target: target) }, new[] { "a" }, result, counts);
-            return Stored(CatalogFlowPolicy.Advance(s, WaitForDesktopStepActivity.OutcomeForFanIn(receipt, result, new[] { "a" }), receipt));
+            var state = System.Text.Json.Nodes.JsonNode.Parse(CatalogFlowPolicy.Serialize(s))!;
+            var parts = state.AsObject().Single(p => p.Key.Equals("targets", StringComparison.OrdinalIgnoreCase)).Value!.AsObject()
+                .Single(p => p.Key.Equals("parts", StringComparison.OrdinalIgnoreCase)).Value!["work"]!.AsObject();
+            foreach (var key in parts.Select(p => p.Key).Where(k => k.Contains("person", StringComparison.OrdinalIgnoreCase)).ToList()) parts.Remove(key);
+            s = CatalogFlowPolicy.Deserialize(state.ToJsonString());
         }
+        s = Part(s, 1, Person.EndedIt, counts: false);
+        if (saved) s.CurrentStageId.Should().Be("fallback");
+        else (s.TerminalKind, s.ReasonCode).Should().Be((DesktopDirectiveKinds.Halt, CatalogFlowPolicy.ReasonHalted));
+    }
+
+    /// <summary>A person starts the part that did not finish again. The one that is done is still the one their choice ended.</summary>
+    [TestCase(Person.EndedIt, true)]
+    [TestCase(Person.None, false)]
+    public void What_ended_a_finished_part_is_kept_while_the_other_one_runs_again(Person first, bool stops)
+    {
+        var s = Part(OneAfterTheOther("\"halt\"", """{"ask": {"choices": {"again": "retry", "on": {"goto": "fallback"} } } }"""), 0, first, counts: true);
+        s = Part(s, 1, Person.None, counts: true, outcome: "escalated");
+        s = Stored(CatalogFlowPolicy.ApplyHumanResponse(s, false, "again", DesktopLoopSettle.ByPerson));
+        s = Part(s, 1, Person.EndedIt, counts: false);
+        (s.IsTerminal, AsksWith(s, "again")).Should().Be((stops, !stops));
+    }
+
+    /// <summary>What a person had a say in could not be put together with the rest, so what comes of that is theirs to say.</summary>
+    [Test]
+    public void A_finished_part_that_does_not_fit_is_the_persons_question_when_they_had_answered_in_it([Values] Person person, [Values] bool counts, [Values] bool last)
+    {
+        var s = OneAfterTheOther("\"next\"", """{"ask": {"answers": "orchestrator", "choices": {"on": {"goto": "fallback"} } } }""");
+        if (last) s = Part(s, 0, Person.None, counts: true);
+        s = Part(s, last ? 1 : 0, person, counts, conflict: true);
+        if (!last && counts) s = Part(s, 1, Person.None, counts: true);
+        (AsksWith(s, "on"), s.PendingAsk?.Orchestrator).Should().Be((true, person == Person.None));
+    }
+
+    private static CatalogFlowState OneAfterTheOther(string completed, string escalated = """{"goto": "fallback"}""")
+    {
+        var s = CatalogFlowPolicy.Initial("sample", Flow(Top, After().Prepend(SampleSubFlows.Sub("work", "sample-child", $$"""
+            "for_each": {"from_stage": "list", "max": 2, "mode": "sequential", "on_error": "continue"}, "routes": {"completed": {{completed}}, "escalated": {{escalated}}, "halted": "halt"{{Rest(null)}} }
+            """)).Prepend(S("list")).ToArray()));
+        return Stored(CatalogFlowPolicy.Advance(s, "Succeeded", CatalogFlowPolicy.ReceiptJsonFor(new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer, Targets = 2 })));
+    }
+
+    /// <summary>One part ends, in a round of its own.</summary>
+    private static CatalogFlowState Part(CatalogFlowState s, int target, Person person, bool counts, string outcome = "completed", bool conflict = false)
+    {
+        s.CurrentStageId.Should().Be("work");
+        var result = new[] { new DesktopChildResult("a", outcome, EndedByPerson: person == Person.EndedIt, AnsweredByPerson: person != Person.None) };
+        var fits = outcome == "completed" && !conflict;
+        var receipt = CatalogFlowPolicy.ChildrenReceiptJson(
+            new StepReceipt
+            {
+                Status = counts && fits ? ReceiptStatus.Succeeded : ReceiptStatus.Failed,
+                Items = new() { new StepReceiptItem { Id = $"target-{target}", Status = fits ? "succeeded" : "failed", ReasonCode = fits ? null : conflict ? "merge_conflict" : "failed" } },
+            },
+            new[] { new DesktopChildRequest("sample-child", "developer", "{}", Target: target) }, new[] { "a" }, result, counts);
+        return Stored(CatalogFlowPolicy.Advance(s, WaitForDesktopStepActivity.OutcomeForFanIn(receipt, result, new[] { "a" }), receipt));
     }
 
     /// <summary>The result goes on, and only the next stage asks. That is no question of the child's, so the result is not used.</summary>

@@ -985,7 +985,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         state = afterStored;
         if (state.Status == WorkflowStatus.Finished) return (state, finishedStored is not null);
         // The ones below first, so a request that is cut off here comes back for them.
-        foreach (var child in await ChildrenOfAsync(new[] { instanceId }, ct).ConfigureAwait(false))
+        foreach (var child in (await ChildrenOfAsync(new[] { instanceId }, ct).ConfigureAwait(false)).Where(c => IsChildOf(c.WorkflowState, state)))
             await WithInstanceLockAsync(child.Id, ct, () => EndDisputesAsync(child.Id, lost, ct)).ConfigureAwait(false);
         var directive = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty));
         var moves = PropString(state, PropWorkflowId) == DesktopCodingPolicy.WorkflowId && !IsCatalogRun(state)
@@ -2373,7 +2373,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         {
             // What the child started ends first: once the child is marked, a retry stops at it.
             var child = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false)).FirstOrDefault();
-            if (child is not null)
+            if (child is not null && IsChildOf(child.WorkflowState, parent))
                 foreach (var grandchild in await ChildrenOfAsync(new[] { childId }, ct).ConfigureAwait(false))
                     await CancelChildAsync(child.WorkflowState, grandchild.Id, ending, ct).ConfigureAwait(false);
             await EndChildLockedAsync(parent, childId, ending, ct).ConfigureAwait(false);
@@ -2402,6 +2402,13 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // An earlier cancel that stopped after Elsa cancelled the child is finished here.
         var halfCancelled = childState.Status == WorkflowStatus.Finished && childState.SubStatus == WorkflowSubStatus.Cancelled;
         if (childState.Status == WorkflowStatus.Finished && !halfCancelled) return;
+        // The client only lost its support: an answer the cell had accepted in this run is carried out first, and an end that comes of it stays.
+        // With every other ending the person, or the deadline, ended all of it, so what was still open there no longer matters.
+        if (ending == Ending.ClientUnsupported && !halfCancelled)
+        {
+            (childState, _) = await FinishStoredClaimAsync(childClient, childState, ct).ConfigureAwait(false);
+            if (childState.Status == WorkflowStatus.Finished) return;
+        }
         var childDirective = DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty));
         if (ending == Ending.ParentExpired && await EndRefusedAsync(childClient, childState, childDirective, ct).ConfigureAwait(false)) return;
         await EndAndMarkAsync(childClient, childDirective?.StageId ?? "done", halfCancelled, ending, ct)
