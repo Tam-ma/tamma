@@ -751,16 +751,71 @@ public class DesktopCodingDisputeBridgeTests
     }
 
     /// <summary>The client took its support for these flows back after the person had answered.</summary>
-    [TestCase(true)]
-    [TestCase(false)]
-    public async Task The_persons_stop_ends_the_run_also_after_a_cut_off_request(bool disputes)
+    [Test]
+    public async Task The_persons_stop_ends_the_run_also_after_a_cut_off_request([Values] bool disputes, [Values] bool child, [Values] bool joined)
     {
         await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync(child ? (await ChildAtGreenAsync(WithFlows)).Child : await GreenAsync());
+        var at = At(Spawned(r));
+        await AnswerAsync(await NextAsync(at, "look", Look("ask")), "yes", AnsweredBy.User);
+        var now = disputes ? Capable : Older;
+        await CutOffAsync(r, now);
+        if (joined) await JoinAsync(r, at.ElsaInstanceId, ChildOutcome.Completed);
+        else await SendAsync(r, FlowStage, Look("available"), now);
+        await ShouldBeStoppedAsync(r, child);
+    }
+
+    /// <summary>A coding run below an issue ends as cancelled, which stops the issue too.</summary>
+    private async Task ShouldBeStoppedAsync(InternalCellDirectiveResponse r, bool child)
+    {
+        var coding = await StoredAsync(r.ElsaInstanceId);
+        var at = DesktopStepMailbox.Read(coding.Properties[DesktopStepMailbox.DirectiveProperty])!;
+        (coding.Status, at.Kind, at.ReasonCode).Should().Be(child
+            ? (WorkflowStatus.Finished, DesktopDirectiveKinds.Halt, "cancelled") : (WorkflowStatus.Finished, DesktopDirectiveKinds.Escalate, P.RefusalDisputed));
+    }
+
+    /// <summary>
+    /// The flow had ended before the client went on without the support, in one request and at once. What the person stopped is stopped. All else
+    /// the flow brought counts for nothing there, also where that is <c>not_available</c>.
+    /// </summary>
+    [Test]
+    public async Task A_stop_on_record_holds_when_the_client_goes_on_without_the_support(
+        [Values("stop", "not_available", "available")] string ending, [Values] bool child, [Values] bool disputes, [Values("start", "step", "flow")] string by)
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var start = Start(child ? C.RootWorkflowId : P.WorkflowId, WithFlows);
+        var r = await ToolMissingAsync(child ? (await ChildAtGreenAsync(start)).Child : await GreenAsync(start));
+        var flow = At(Spawned(r));
+        if (ending == "stop") await AnswerAsync(await NextAsync(flow, "look", Look("ask")), "yes", AnsweredBy.User);
+        else await NextAsync(flow, "look", Look(ending));
+
+        var now = disputes ? Capable : Older;
+        if (by == "start") await Bridge(b => b.StartAsync(Start(start.WorkflowId, now, runId: start.RunId), default));
+        else if (by == "step") await SendAsync(r, FlowStage, Look("available"), now);
+        else await SendAsync(flow, "look", Look("available"), now);
+
+        if (ending == "stop")
+        {
+            await ShouldBeStoppedAsync(r, child);
+            return;
+        }
+        var coding = await StoredAsync(r.ElsaInstanceId);
+        var at = DesktopStepMailbox.Read(coding.Properties[DesktopStepMailbox.DirectiveProperty])!;
+        (coding.Status, at.Kind, at.StageId).Should().Be((WorkflowStatus.Running, DesktopDirectiveKinds.Execute, P.Green));
+        at.StepJson.Should().NotContain("(available)");
+    }
+
+    /// <summary>A flow that names a good result as an escalation did not complete, so nothing is made of it. The person who chose it is asked.</summary>
+    [Test]
+    public async Task A_good_result_of_a_flow_that_escalated_is_not_used([Values(null, "step.failed", SentFailed)] string? how)
+    {
+        await SeedFlowsAsync(23, InstallTool(stop: "escalate"), Question());
         var r = await ToolMissingAsync(await GreenAsync());
         var at = At(Spawned(r));
         await AnswerAsync(await NextAsync(at, "look", Look("ask")), "yes", AnsweredBy.User);
-        await CutOffAsync(r, disputes ? Capable : Older);
-        Value(await JoinAsync(r, at.ElsaInstanceId, ChildOutcome.Completed)).Decision.Should().BeOfType<InternalCellDecision.Escalate>();
+        r = Value(await JoinAsync(r, at.ElsaInstanceId, ChildOutcome.Escalated, how));
+        Wait(r).ReasonCode.Should().Be(P.RefusalDisputed);
+        (await AnswerAsync(r, D.ToolMissing, AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
     }
 
     /// <summary>No advice comes of it. That no tool is vouched for either is tested with the policy.</summary>

@@ -859,6 +859,48 @@ public class DesktopCodingDisputeTests
         }
     }
 
+    private static readonly string?[] Endings =
+        { "available", "alternative", "proceed_without", "install_requested", "answered", "declined", "not_available", "stopped_by_person", null };
+
+    /// <summary>
+    /// Every way one of the two flows can end x how the child itself ended x what the person did in it x whether the receipt counts x whether the
+    /// client still supports the flows. What has to come of it is written down here by hand. A halted child has no named outcome.
+    /// What the person stops ends a coding run below an issue as <c>cancelled</c>, which stops the issue, and one of its own as escalated.
+    /// </summary>
+    [Test]
+    public void Whatever_the_flow_brings_a_stop_and_a_question_hold_and_only_a_counting_receipt_brings_a_good_result(
+        [Values("tool_missing", "requirement_unclear")] string outcome, [ValueSource(nameof(Endings))] string? named, [Values("completed", "escalated", "halted")] string how)
+    {
+        if (how == "halted" && named is not null) Assert.Ignore("a halted child has no named outcome");
+        var tool = outcome == "tool_missing";
+        var wrong = new List<string>();
+        foreach (var (answered, ended) in new[] { (false, false), (true, false), (true, true) })
+        foreach (var counts in new[] { true, false })
+        foreach (var support in new[] { "all", "no flows", "no disputes" })
+        foreach (var level in new[] { false, true })
+        {
+            var child = new DesktopChildResult("child", how, FlowOutcome: named, EndedByPerson: ended, AnsweredByPerson: answered);
+            var receipt = CatalogFlowPolicy.ChildReceiptJson(new StepReceipt { Status = counts ? ReceiptStatus.Succeeded : ReceiptStatus.Failed }, child);
+            var s = (tool ? InToolFlow(Cargo, level) : InFlow(outcome, level, install: true)) with
+                { RefusalFlowsSupported = support == "all", RefusalDisputeSupported = support != "no disputes" };
+            s = P.Advance(P.Deserialize(P.Serialize(s)), W.OutcomeForFanIn(receipt, new[] { child }, new[] { "child" }), receipt,
+                JsonSerializer.Serialize(new[] { child }, DesktopStepMailbox.Json));
+
+            var stops = tool && named == "stopped_by_person" && ended;
+            var good = tool ? named is "available" or "alternative" or "proceed_without" || (named == "install_requested" && ended) : named == "answered";
+            var used = good && how == "completed" && counts && support == "all";
+            var asks = support == "all" && ((tool && named == "not_available") || (good && !used && answered));
+            var vouched = used && !answered && named is ("available" or "alternative");
+            var right = stops ? (s.Stage, s.ReasonCode) == (level ? (P.Halt, "cancelled") : (P.Escalate, P.RefusalDisputed))
+                : !s.IsTerminal && s.Stage == P.Green && s.PendingWait is not null == asks
+                  && (!asks || s.PendingWait!.Options.All(o => !o.Orchestrator))
+                  && s.VouchedTools.Count == (vouched ? 1 : 0)
+                  && (asks || named is null || P.StepFor(s).Brief!.Contains($"({named})") == used);
+            if (!right) wrong.Add($"answered {answered}, ended {ended}, counts {counts}, {support}, child run {level}: {s.Stage}, asks {s.PendingWait is not null}, vouched {s.VouchedTools.Count}");
+        }
+        wrong.Should().BeEmpty();
+    }
+
     /// <summary>Nothing was vouched for, so the tool is looked into when it is missing somewhere else.</summary>
     [TestCase("available")]
     [TestCase("alternative")]

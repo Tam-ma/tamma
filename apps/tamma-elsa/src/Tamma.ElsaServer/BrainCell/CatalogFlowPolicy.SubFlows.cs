@@ -91,35 +91,46 @@ public static partial class CatalogFlowPolicy
     public static string ChildReceiptJson(StepReceipt receipt, DesktopChildResult child)
     {
         var taken = WaitForDesktopStepActivity.OutcomeForReceipt(ReceiptJsonFor(receipt)) == WaitForDesktopStepActivity.OutcomeSucceeded;
-        var lost = !taken && child.Outcome == OutcomeCompleted;
+        var ended = ChildEnding.Of(child, taken);
         return BrainCellWire.Serialize(new StepReceipt
         {
             Status = taken ? ReceiptStatus.Succeeded : ReceiptStatus.Failed,
-            Result = lost ? OutcomeEscalated : child.FlowOutcome ?? child.Outcome,
-            Outcome = lost ? child.FlowOutcome : null,
-            ReasonCode = child.Refusal ?? (child.Stopped ? ReasonCancelled
-                : !lost ? null : child.EndedByPerson ? ReasonEndedByPerson : child.AnsweredByPerson ? ReasonAnsweredByPerson : null),
-            Targets = taken && child.Outcome == OutcomeCompleted ? receipt.Targets : null,
+            Result = ended.NotTaken ? OutcomeEscalated : ended.Result,
+            Outcome = ended.NotTaken ? ended.Result : null,
+            ReasonCode = child.Refusal ?? (child.Stopped ? ReasonCancelled : PersonIn(ended)),
+            Targets = ended.Usable ? receipt.Targets : null,
         });
+    }
+
+    /// <summary>What a person did in children whose results nobody took; null for nothing. They ended it when their choice ended every one.</summary>
+    private static string? PersonIn(params ChildEnding[] children)
+    {
+        var lost = children.Where(c => c.NotTaken).ToList();
+        return !lost.Any(c => c.PersonAnswered) ? null : lost.All(c => c.EndedByPerson) ? ReasonEndedByPerson : ReasonAnsweredByPerson;
     }
 
     /// <summary>The child ended. It may have changed something already, so the stage never runs again by itself.</summary>
     private static CatalogFlowState ApplyChildResult(CatalogFlowState state, CatalogStageSpec stage, string outcome, StepReceipt? receipt)
-        => Refused(state, stage, receipt) ?? AfterChildren(state, stage, HoldsWithoutJoin(state, stage, receipt) ? receipt!.Outcome : receipt?.Result,
-            completed: outcome == WaitForDesktopStepActivity.OutcomeSucceeded, stopped: receipt?.ReasonCode == ReasonCancelled,
-            personAnswered: receipt?.ReasonCode is ReasonEndedByPerson or ReasonAnsweredByPerson);
+        => Refused(state, stage, receipt)
+           ?? (receipt?.Outcome is { } own ? HeldWithoutJoin(state, stage, own, receipt.ReasonCode == ReasonEndedByPerson) : null)
+           ?? AfterChildren(state, stage, receipt?.Result, completed: outcome == WaitForDesktopStepActivity.OutcomeSucceeded,
+               stopped: receipt?.ReasonCode == ReasonCancelled, personAnswered: receipt?.ReasonCode is ReasonEndedByPerson or ReasonAnsweredByPerson);
 
     /// <summary>
-    /// Whether the outcome of a completed child takes its own route although the join does not count: it asks somebody, or a person's
-    /// choice ended the child and stops this run too. Any other one would go on with a result nobody took.
+    /// Where the outcome of a completed child leads although the join does not count, when that still holds: this stage asks somebody, or a
+    /// person's choice ended the child and stops this run too. Else null: the run would go on with a result nobody took. The way is
+    /// really taken to see that, so a loop without a round left counts as what comes of it now.
     /// </summary>
-    private static bool HoldsWithoutJoin(CatalogFlowState state, CatalogStageSpec stage, StepReceipt? receipt)
+    private static CatalogFlowState? HeldWithoutJoin(CatalogFlowState state, CatalogStageSpec stage, string ended, bool endedByPerson)
     {
-        if (receipt?.Outcome is not { } ended || stage.Routes?.GetValueOrDefault(ended) is not { } route) return false;
-        return route.Kind == CatalogRouteKind.Ask
-            || (receipt.ReasonCode == ReasonEndedByPerson
-                && (ended == DesktopRefusals.StoppedByPerson || route.Kind is CatalogRouteKind.Halt or CatalogRouteKind.Escalate
-                    || (route.Kind == CatalogRouteKind.End && !IsCompleteOutcome(state.Spec, route.Target))));
+        if (CatalogRouteKeys.IsReserved(ended) || stage.Routes?.ContainsKey(ended) != true) return null;
+        var next = Take(WithResultOf(state, stage, ended), stage, ended);
+        // A question or an end of a later stage is not what this result leads to.
+        var asks = next.PendingAsk is not null && next.StageIndex == state.StageIndex;
+        var stops = next.FailedStageId == stage.StageId
+            || (next.PendingEnd is { } end ? end.StageId == stage.StageId && end.Kind != DesktopDirectiveKinds.Complete
+                : next.IsTerminal && next.TerminalStageId == stage.StageId && next.TerminalKind != DesktopDirectiveKinds.Complete);
+        return asks || (endedByPerson && (ended == DesktopRefusals.StoppedByPerson || stops)) ? next : null;
     }
 
     /// <summary>

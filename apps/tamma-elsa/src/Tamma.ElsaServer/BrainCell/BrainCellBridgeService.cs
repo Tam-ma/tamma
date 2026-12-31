@@ -970,7 +970,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     /// <summary>
     /// Switches disputes, or only the flows they start, off for the rest of the run and the runs below it. An open one ends,
-    /// with its flow: the refusal stands, and the stage runs again as a normal retry. The caller holds the run's lock.
+    /// with its flow: the refusal stands, and the stage runs again as a normal retry. A flow that had ended by itself is still on record, so
+    /// what the person stopped in it stays stopped. The caller holds the run's lock.
     /// </summary>
     /// <returns>The run as it is now, and whether it moved on from the step or question it was at.</returns>
     private async Task<(WorkflowState State, bool Moved)> EndDisputesAsync(string instanceId, LostSupport lost, CancellationToken ct)
@@ -998,6 +999,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (IsAtRefusalFlow(directive))
             foreach (var childId in OpenChildIds(state, directive))
                 await CancelChildAsync(state, childId, Ending.ClientUnsupported, ct).ConfigureAwait(false);
+        var ended = IsAtRefusalFlow(directive) ? await EndedByThemselvesAsync(state, OpenChildIds(state, directive), ct).ConfigureAwait(false) : new List<DesktopChildResult>();
         var input = directive!.Kind == DesktopDirectiveKinds.AwaitHuman
             ? new Dictionary<string, object>
             {
@@ -1008,14 +1010,33 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             : new Dictionary<string, object>
             {
                 [DesktopStepMailbox.InputReceipt] = BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Failed }),
-                // At a flow: it has no result, or never started.
-                [DesktopStepMailbox.InputChildren] = "[]",
+                // At a flow: what it had ended with, if it had; it was cancelled just now, or never started, otherwise.
+                [DesktopStepMailbox.InputChildren] = JsonSerializer.Serialize(ended, DesktopStepMailbox.Json),
                 [DesktopStepMailbox.InputSpawnedChildIds] = "[]",
             };
         if (await ResumeAsync(client, state, directive.BookmarkId!, input, ct, allowUnclaimedWithoutSwitch: true).ConfigureAwait(false) is { } failed)
             throw new InvalidOperationException($"the disputed refusal could not be ended: {failed.Code}");
         return (await client.ExportStateAsync(ct).ConfigureAwait(false), true);
     }
+
+    /// <summary>How the flows a run started ended, of those that came to an end of their own. The caller holds the run's lock; each flow is read under its own.</summary>
+    private async Task<List<DesktopChildResult>> EndedByThemselvesAsync(WorkflowState parent, IReadOnlyList<string> childIds, CancellationToken ct)
+    {
+        var results = new List<DesktopChildResult>();
+        foreach (var childId in childIds)
+        {
+            var child = await WithInstanceLockAsync(childId, ct, async () =>
+                (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false)).FirstOrDefault()?.WorkflowState).ConfigureAwait(false);
+            if (child is { Status: WorkflowStatus.Finished, SubStatus: WorkflowSubStatus.Finished } && IsChildOf(child, parent)) results.Add(SubFlowResultOf(child));
+        }
+        return results;
+    }
+
+    /// <summary>The run was started by this parent, for the same tenant and pool.</summary>
+    private static bool IsChildOf(WorkflowState child, WorkflowState parent)
+        => string.Equals(PropString(child, PropParentInstance), parent.Id, StringComparison.Ordinal)
+           && string.Equals(PropString(child, PropTenant), PropString(parent, PropTenant), StringComparison.Ordinal)
+           && string.Equals(PropString(child, PropPool), PropString(parent, PropPool), StringComparison.Ordinal);
 
     // ── next-step ───────────────────────────────────────────────────────
 
@@ -1215,7 +1236,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     {
         var workflowId = PropString(state, PropWorkflowId);
         if (IsCatalogRun(state) || !RepoGitPolicy.IsRepoWorkflow(workflowId)) return Counted(state, workflowId, sent).Receipt;
-        if (sent.Status != ReceiptStatus.Succeeded) return sent;
         var stage = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty))?.StageId ?? string.Empty;
         var projected = System.Text.Json.Nodes.JsonNode.Parse(RepoGitPolicy.ReceiptJsonFor(stage, sent))!["status"]!.GetValue<string>();
         return WithStatus(sent, projected);
@@ -2372,10 +2392,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // last, so a retry walks the children again) instead of skipping a live child.
         var childClient = await _runtime.CreateClientAsync(childId, ct).ConfigureAwait(false);
         var childState = await childClient.ExportStateAsync(ct).ConfigureAwait(false);
-        if (!string.Equals(PropString(childState, PropParentInstance), parent.Id, StringComparison.Ordinal)
-            || !string.Equals(PropString(childState, PropTenant), PropString(parent, PropTenant), StringComparison.Ordinal)
-            || !string.Equals(PropString(childState, PropPool), PropString(parent, PropPool), StringComparison.Ordinal))
-            return;
+        if (!IsChildOf(childState, parent)) return;
         if (IsCancelledRun(childState) || IsParkedExpiredRun(childState))
         {
             // An earlier try may have stopped between saving this and sending it.

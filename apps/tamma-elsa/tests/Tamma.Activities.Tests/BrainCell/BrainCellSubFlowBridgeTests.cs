@@ -431,6 +431,19 @@ public class BrainCellSubFlowBridgeTests
         StageOf((await AnswerAsync(r, wait.WaitId, "on", AnsweredBy.User)).Value!).Should().Be("after");
     }
 
+    /// <summary>The same for a child that names no outcome.</summary>
+    [Test]
+    public async Task A_child_without_a_named_outcome_is_asked_about_whatever_the_receipt_says([ValueSource(nameof(Joins))] string? how)
+    {
+        await CellAsync(SampleSubFlows.File("plan", Flow("", S("first"), Sub("run", "sample-child", """
+            "routes": { "completed": {"ask": {"choices": {"on": {"goto": "after"} } } }, "escalated": {"goto": "other"}, "halted": "halt" }
+            """), S("after"), S("other"))), Leaf());
+        var parent = await StartAsync();
+        await _cell.NextAsync(ChildOf(parent), "look", Step());
+        var r = (await JoinAsync(parent, ChildOf(parent).ElsaInstanceId, ChildOutcome.Completed, Join(how))).Value!;
+        r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.Options.Select(o => o.Id).Should().Contain("on");
+    }
+
     /// <summary>A good result, and a stop that only a step reported, need a receipt that counts. A person who had answered in the child is asked themselves.</summary>
     [TestCase("done", false, true)]
     [TestCase("done", true, false)]

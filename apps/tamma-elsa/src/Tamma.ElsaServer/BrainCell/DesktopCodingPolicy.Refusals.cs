@@ -544,8 +544,7 @@ public static partial class DesktopCodingPolicy
 
     /// <summary>
     /// The flow ended. An answer sends the work back to the same stage; without one the refusal stands. Neither costs another attempt.
-    /// A good result comes from <paramref name="receipt"/>, which has it only when the client could take it. What the person stopped or
-    /// has to decide comes from the cell's own record in <paramref name="childResultsJson"/>.
+    /// What it brought is the cell's own record in <paramref name="childResultsJson"/>, weighed against <paramref name="receipt"/> by <see cref="ChildEnding"/>.
     /// </summary>
     private static DesktopCodingState AfterRefusalFlow(DesktopCodingState s, string outcome, StepReceipt? receipt, string? childResultsJson)
     {
@@ -554,10 +553,12 @@ public static partial class DesktopCodingPolicy
         if (s.Refusal is not { Flow: { } flow, Outcome: { } settled } r) return Terminal(s, Escalate, "unknown_stage", "No refusal started a flow.");
         // Also when the client went on without the support and the flow was not cancelled: what it brings no longer counts.
         var supported = s.DisputesOn && s.RefusalFlowsSupported;
-        var result = supported ? receipt?.Result : null;
-        var ended = ChildOf(childResultsJson);
-        var recorded = ended?.FlowOutcome;
-        string? NoteOn(string? said) => (flow, said) switch
+        var child = ChildOf(childResultsJson);
+        var ended = child is null ? null : ChildEnding.Of(child, receipt?.Status == ReceiptStatus.Succeeded);
+        var recorded = ended?.Result;
+        // For the run's events only.
+        var said = supported ? receipt?.Result : null;
+        var good = (flow, recorded) switch
         {
             (DesktopRefusals.RequirementQuestion, DesktopRefusals.Answered) => "The question about the requirement was answered (answered). Go on with that answer.",
             (DesktopRefusals.ToolAvailability, DesktopRefusals.Available) => "The missing tool was looked into (available): it can be used. Go on with it.",
@@ -573,11 +574,11 @@ public static partial class DesktopCodingPolicy
             return Stopped(Went(DesktopRefusals.Person, recorded), RefusalDisputed);
         if (flow == DesktopRefusals.ToolAvailability && supported && recorded == DesktopRefusals.NotAvailable)
             return RefusalWait(Went(DesktopRefusals.Person, recorded) with { Refusal = r with { PersonOnly = true } });
-        var note = NoteOn(result);
+        var note = supported && ended is { Usable: true } ? good : null;
         // A person had a say in a result that cannot be used: they are asked, instead of going on as if they had said nothing.
-        if (note is null && supported && ended is ({ EndedByPerson: true } or { AnsweredByPerson: true }) && NoteOn(recorded) is not null)
+        if (note is null && supported && good is not null && ended is { PersonAnswered: true })
         {
-            var again = RefusalWait(Went(DesktopRefusals.Person, result) with { Refusal = r with { PersonOnly = true } });
+            var again = RefusalWait(Went(DesktopRefusals.Person, said) with { Refusal = r with { PersonOnly = true } });
             return again with
             {
                 PendingWait = again.PendingWait! with
@@ -586,14 +587,14 @@ public static partial class DesktopCodingPolicy
                 },
             };
         }
-        if (flow == DesktopRefusals.ToolAvailability && result is DesktopRefusals.Available or DesktopRefusals.Alternative
-            && r.ToolSha256 is { } tool && ended is { EndedByPerson: false, AnsweredByPerson: false } child && s.VouchedTools.All(t => t.ToolSha256 != tool))
-            s = s with { VouchedTools = s.VouchedTools.Append(new VouchedTool(tool, child.InstanceId)).ToList() };
-        s = Went(DesktopRefusals.SameStage, result) with { Stage = r.BackTo, IsRevision = true };
+        if (note is not null && flow == DesktopRefusals.ToolAvailability && recorded is DesktopRefusals.Available or DesktopRefusals.Alternative
+            && r.ToolSha256 is { } tool && ended is { PersonAnswered: false } && s.VouchedTools.All(t => t.ToolSha256 != tool))
+            s = s with { VouchedTools = s.VouchedTools.Append(new VouchedTool(tool, child!.InstanceId)).ToList() };
+        s = Went(DesktopRefusals.SameStage, said) with { Stage = r.BackTo, IsRevision = true };
         return note is null ? s : s with { LastNotes = note, LastNotesBy = null };
 
-        DesktopCodingState Went(string target, string? said)
-            => Say(s, RefusalEvent.Routed, r.Stage, settled, target, ("outcome", settled), ("target", target), ("flow", flow), ("result", said ?? "none"));
+        DesktopCodingState Went(string target, string? result)
+            => Say(s, RefusalEvent.Routed, r.Stage, settled, target, ("outcome", settled), ("target", target), ("flow", flow), ("result", result ?? "none"));
     }
 
     private static DesktopChildResult? ChildOf(string? childResultsJson)

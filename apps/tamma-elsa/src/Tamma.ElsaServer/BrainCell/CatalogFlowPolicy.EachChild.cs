@@ -119,7 +119,7 @@ public static partial class CatalogFlowPolicy
             Status = counts && items.All(i => i.Status == CatalogTargets.Succeeded) ? ReceiptStatus.Succeeded : ReceiptStatus.Failed,
             Items = items,
             ReasonCode = results.Any(r => r.Refusal == ReasonUndoFailed) ? ReasonUndoFailed : results.Select(r => r.Refusal).FirstOrDefault(r => r is not null)
-                ?? (counts ? null : StepErrorClassifier.WrongResult),
+                ?? (counts ? null : PersonIn(results.Select(r => ChildEnding.Of(r, counts)).ToArray()) ?? StepErrorClassifier.WrongResult),
         });
     }
 
@@ -136,7 +136,8 @@ public static partial class CatalogFlowPolicy
             _ => OutcomeHalted,
         });
         var stopped = how[OutcomeHalted].Where(n => receipt?.Items?.Any(i => i.Id == CatalogTargets.IdOf(n) && i.ReasonCode == ReasonCancelled) == true).ToList();
-        var joined = receipt?.ReasonCode != StepErrorClassifier.WrongResult;
+        var person = receipt?.ReasonCode is ReasonEndedByPerson or ReasonAnsweredByPerson ? receipt.ReasonCode : null;
+        var joined = person is null && receipt?.ReasonCode != StepErrorClassifier.WrongResult;
         var parts = PartsOf(before, stage);
         parts = new CatalogParts
         {
@@ -159,14 +160,21 @@ public static partial class CatalogFlowPolicy
         };
         ended = ended with { Targets = targets };
         if (Refused(ended, stage, receipt) is { } refused) return refused;
-        if (!joined) return EndParts(ended, stage, joined: false);
+        if (!joined)
+        {
+            var count = CountFor(before, stage);
+            var all = how[OutcomeCompleted].Union(parts.Done).Count() == count;
+            // The rounds before this one were not ended by the same choice.
+            return EndParts(ended, stage, joined: false, completed: all, endedByPerson: person == ReasonEndedByPerson && round.Count == count, personAnswered: person is not null);
+        }
 
         var next = before with { Targets = targets };
         var stops = stage.ForEach!.OnError == CatalogForEach.Stop && parts.Escalated.Count + parts.Halted.Count > 0;
         return !stops && RoundOf(next, stage).Count > 0 ? next : EndParts(ended, stage);
     }
 
-    private static CatalogFlowState EndParts(CatalogFlowState state, CatalogStageSpec stage, bool joined = true)
+    /// <param name="completed">Only when not <paramref name="joined"/>: every part completed all the same.</param>
+    private static CatalogFlowState EndParts(CatalogFlowState state, CatalogStageSpec stage, bool joined = true, bool completed = false, bool endedByPerson = false, bool personAnswered = false)
     {
         var parts = PartsOf(state, stage);
         var result = parts.Escalated.Count > 0 ? OutcomeEscalated : parts.Halted.Count > 0 ? OutcomeHalted : joined ? OutcomeCompleted : OutcomeEscalated;
@@ -178,6 +186,7 @@ public static partial class CatalogFlowPolicy
                 Parts = new Dictionary<string, CatalogParts>(state.Targets.Parts ?? new(), StringComparer.Ordinal) { [stage.StageId] = new CatalogParts { Done = parts.Done } },
             },
         };
-        return AfterChildren(state, stage, result, completed: result == OutcomeCompleted, stopped: parts.Stopped?.Count == parts.Halted.Count);
+        return (completed ? HeldWithoutJoin(state, stage, OutcomeCompleted, endedByPerson) : null)
+            ?? AfterChildren(state, stage, result, completed: result == OutcomeCompleted, stopped: parts.Stopped?.Count == parts.Halted.Count, personAnswered);
     }
 }

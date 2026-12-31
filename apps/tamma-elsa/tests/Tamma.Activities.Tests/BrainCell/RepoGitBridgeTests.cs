@@ -133,14 +133,20 @@ public class RepoGitBridgeTests
     [TestCase("pushed", "step.failed", GateVerdict.Revise)]
     [TestCase("committed", null, GateVerdict.Revise)]
     [TestCase("blocked-secret", "blocked-secret", GateVerdict.Escalate)]
-    public async Task An_evaluation_judges_the_receipt_as_it_counts(string outcome, string? notes, GateVerdict verdict)
+    [TestCase("pushed", null, GateVerdict.Revise, ReceiptStatus.Failed)]
+    [TestCase("pushed", null, GateVerdict.Revise, ReceiptStatus.Blocked)]
+    [TestCase("pushed", null, GateVerdict.Revise, ReceiptStatus.NeedsRevision)]
+    [TestCase("blocked-secret", null, GateVerdict.Escalate, ReceiptStatus.Failed)]
+    [TestCase("blocked-secret", null, GateVerdict.Escalate, ReceiptStatus.Blocked)]
+    [TestCase("blocked-secret", null, GateVerdict.Escalate, ReceiptStatus.NeedsRevision)]
+    public async Task An_evaluation_judges_the_receipt_as_it_counts(string outcome, string? notes, GateVerdict verdict, ReceiptStatus status = ReceiptStatus.Succeeded)
     {
         var r = await StartAsync(RepoGitPolicy.GitCommitPushId, RepoGitPolicy.AgentPushTrigger);
         var judged = await Bridge(b => b.EvaluateAsync(new InternalCellEvaluateRequest
         {
             RunId = "run-1", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
             Kind = EvaluateKind.Gate, Autonomy = AutonomyLevel.Guided,
-            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, Outcome = outcome, Notes = notes },
+            Receipt = new StepReceipt { Status = status, Outcome = outcome, Notes = notes },
         }, default));
         judged.Value!.Verdict.Should().Be(verdict);
     }
